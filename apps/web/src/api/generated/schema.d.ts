@@ -234,6 +234,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/fixtures/{fixture_id}/venue-routing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 单场三场域策略路由对照卡(竞彩/传统足彩池/Polymarket, 只读)
+         * @description 并列返回同一 Fixture 在三大场域的最优博弈策略路由（严格只读，零下单）。
+         */
+        get: operations["get_fixture_venue_routing_api_v1_fixtures__fixture_id__venue_routing_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/markets/goals": {
         parameters: {
             query?: never;
@@ -1534,6 +1554,29 @@ export interface paths {
          * @description 无锁读取已录制 Polymarket 影子快照（无记录时诚实返回空列表）。
          */
         get: operations["list_polymarket_shadow_api_v1_polymarket_shadow_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/polymarket/markout-lab": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Polymarket 只读 Maker/Taker 双模因果 Markout 回放实验室
+         * @description 只读查询已录制 L2 + ``trades`` 磁带并执行因果延迟防作弊回放。
+         *
+         *     无录制磁带或缺少尖锐书商因果序列时诚实返回 ``status="insufficient_tape"``
+         *     与空成交列表（严禁造假成交）。
+         */
+        get: operations["get_polymarket_markout_lab_api_v1_polymarket_markout_lab_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4071,6 +4114,45 @@ export interface components {
             avg_sources: number | null;
         };
         /**
+         * JingcaiRoutingCardView
+         * @description 竞彩固定赔率场域路由摘要（只读）。
+         */
+        JingcaiRoutingCardView: {
+            /**
+             * Listed
+             * @default false
+             */
+            listed: boolean;
+            /** Sale State */
+            sale_state?: string | null;
+            /**
+             * Is Single
+             * @default false
+             */
+            is_single: boolean;
+            /** Business Date */
+            business_date?: string | null;
+            had_odds?: components["schemas"]["SelectionTriple"] | null;
+            /** Hhad Goal Line */
+            hhad_goal_line?: number | null;
+            hhad_odds?: components["schemas"]["SelectionTriple"] | null;
+            /** Best Ev Lower */
+            best_ev_lower?: number | null;
+            /** Best Selection */
+            best_selection?: string | null;
+            /** Cross Pool Route */
+            cross_pool_route?: ("direct" | "dominant_synthetic_route") | null;
+            /** Cross Pool Advantage Yuan */
+            cross_pool_advantage_yuan?: number | null;
+            /** Parlay Advice */
+            parlay_advice?: string | null;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+        };
+        /**
          * Joint
          * @description Conditional independence point model with conservative dependence sensitivity.
          */
@@ -4896,6 +4978,20 @@ export interface components {
             offensive_skeleton?: components["schemas"]["Pick9OffensiveSkeleton"] | null;
         };
         /**
+         * PolymarketAutoPullView
+         * @description 单次防狙击自动撤单事件。
+         */
+        PolymarketAutoPullView: {
+            /** Triggered At */
+            triggered_at: string;
+            /** Effective At */
+            effective_at: string;
+            /** Reason */
+            reason: string;
+            /** Velocity Pp Per 15M */
+            velocity_pp_per_15m: number;
+        };
+        /**
          * PolymarketDiagnosticReferenceView
          * @description 只读长期盘蒙特卡洛诊断参考（G2 选项 A：不入影子胜率/Markout 分母）。
          */
@@ -4985,6 +5081,132 @@ export interface components {
             size_usdc: number;
         };
         /**
+         * PolymarketMarkoutFillView
+         * @description 单笔回放成交与因果 +10s / +60s / ClosingLine Markout。
+         */
+        PolymarketMarkoutFillView: {
+            /** Mode */
+            mode: string;
+            /** Market Id */
+            market_id: string;
+            /** Side */
+            side: string;
+            /** Filled At */
+            filled_at: string;
+            /** Fill Price */
+            fill_price: number;
+            /** Size Usdc */
+            size_usdc: number;
+            /** Fee Cost */
+            fee_cost: number;
+            /** Mid 10S */
+            mid_10s?: number | null;
+            /** Mid 60S */
+            mid_60s?: number | null;
+            /** Closing Fair Prob */
+            closing_fair_prob?: number | null;
+            /** Markout 10S */
+            markout_10s?: number | null;
+            /** Markout 60S */
+            markout_60s?: number | null;
+            /** Markout Close */
+            markout_close?: number | null;
+            /**
+             * Sniped
+             * @default false
+             */
+            sniped: boolean;
+            /** Trigger Reason */
+            trigger_reason: string;
+            /** Trade Id */
+            trade_id?: string | null;
+        };
+        /**
+         * PolymarketMarkoutLabResponse
+         * @description Polymarket 只读 Maker vs Taker 因果磁带回放实验室读模型。
+         */
+        PolymarketMarkoutLabResponse: {
+            /** Status */
+            status: string;
+            /** Market Id */
+            market_id?: string | null;
+            /** As Of */
+            as_of: string;
+            /** Cancel Latency Seconds */
+            cancel_latency_seconds: number;
+            /** Reaction Delay Seconds */
+            reaction_delay_seconds: number;
+            /**
+             * Recorded Frame Count
+             * @default 0
+             */
+            recorded_frame_count: number;
+            /**
+             * Recorded Trade Count
+             * @default 0
+             */
+            recorded_trade_count: number;
+            maker: components["schemas"]["PolymarketModeMarkoutSummaryView"];
+            taker: components["schemas"]["PolymarketModeMarkoutSummaryView"];
+            /** Auto Pulls */
+            auto_pulls?: components["schemas"]["PolymarketAutoPullView"][];
+            /** Auto Pull Counts */
+            auto_pull_counts?: {
+                [key: string]: number;
+            };
+            /** Fills */
+            fills?: components["schemas"]["PolymarketMarkoutFillView"][];
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+        };
+        /**
+         * PolymarketModeMarkoutSummaryView
+         * @description Maker 或 Taker 单模式聚合统计。
+         */
+        PolymarketModeMarkoutSummaryView: {
+            /** Mode */
+            mode: string;
+            /**
+             * Fill Count
+             * @default 0
+             */
+            fill_count: number;
+            /**
+             * Sniped Fills
+             * @default 0
+             */
+            sniped_fills: number;
+            /**
+             * Turnover Usdc
+             * @default 0
+             */
+            turnover_usdc: number;
+            /** Mean Markout 10S */
+            mean_markout_10s?: number | null;
+            /**
+             * Cumulative Markout 10S Usdc
+             * @default 0
+             */
+            cumulative_markout_10s_usdc: number;
+            /** Mean Markout 60S */
+            mean_markout_60s?: number | null;
+            /**
+             * Cumulative Markout 60S Usdc
+             * @default 0
+             */
+            cumulative_markout_60s_usdc: number;
+            /** Mean Markout Close */
+            mean_markout_close?: number | null;
+            /**
+             * Cumulative Markout Close Usdc
+             * @default 0
+             */
+            cumulative_markout_close_usdc: number;
+        };
+        /**
          * PolymarketOutcomeEquivalenceView
          * @description 单向及互补方向 ``Yes`` vs ``No`` 等价滑点路径对比。
          */
@@ -5018,6 +5240,54 @@ export interface components {
             complement_savings_pp?: number | null;
             /** Net Edge 500 */
             net_edge_500?: number | null;
+        };
+        /**
+         * PolymarketRoutingCardView
+         * @description Polymarket 微观结构场域路由摘要（只读，复用 Ticket 08/09）。
+         */
+        PolymarketRoutingCardView: {
+            /**
+             * Listed
+             * @default false
+             */
+            listed: boolean;
+            /**
+             * Market Count
+             * @default 0
+             */
+            market_count: number;
+            /** Primary Semantics */
+            primary_semantics?: string | null;
+            /**
+             * Comparable To 90M Had
+             * @default false
+             */
+            comparable_to_90m_had: boolean;
+            /** Best Channel */
+            best_channel?: string | null;
+            /** Best Vwap 500 */
+            best_vwap_500?: number | null;
+            /** Net Edge 500 */
+            net_edge_500?: number | null;
+            /** Lag Seconds */
+            lag_seconds?: number | null;
+            /**
+             * Lag Status
+             * @default unavailable
+             */
+            lag_status: string;
+            /**
+             * Maker Status
+             * @default unavailable
+             */
+            maker_status: string;
+            /** Merge Arb Edge */
+            merge_arb_edge?: number | null;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
         };
         /**
          * PolymarketShadowMarketView
@@ -5431,6 +5701,42 @@ export interface components {
             selection_code: string;
             /** Fixture Id */
             fixture_id?: number | null;
+        };
+        /**
+         * PoolRoutingCardView
+         * @description 传统足彩奖池场域路由摘要（只读，复用 Ticket 07 排平 30 与避鬼判据）。
+         */
+        PoolRoutingCardView: {
+            /**
+             * Listed
+             * @default false
+             */
+            listed: boolean;
+            /** Games */
+            games?: string[];
+            /** Period No */
+            period_no?: string | null;
+            /** Match Seq */
+            match_seq?: number | null;
+            /** Share Source */
+            share_source?: string | null;
+            p_over_s?: components["schemas"]["SelectionTriple"] | null;
+            /** Anti Draw Verdict */
+            anti_draw_verdict?: ("anti_draw_split_30" | "anti_draw_shield" | "neutral") | null;
+            /** Recommended Digit Code */
+            recommended_digit_code?: string | null;
+            /**
+             * Is Ghost Favorite
+             * @default false
+             */
+            is_ghost_favorite: boolean;
+            /** Advice */
+            advice?: string | null;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
         };
         /**
          * PoolSelectionView
@@ -6501,6 +6807,40 @@ export interface components {
             recorded_at: string;
         };
         /**
+         * ThreeVenueRoutingView
+         * @description 单场三场域博弈策略路由对照视图（严格只读，零下单）。
+         */
+        ThreeVenueRoutingView: {
+            /** Fixture Id */
+            fixture_id: number;
+            /** Match Code */
+            match_code?: string | null;
+            /** Home Team */
+            home_team: string;
+            /** Away Team */
+            away_team: string;
+            /** Competition */
+            competition: string;
+            /** Kickoff Utc */
+            kickoff_utc: string;
+            /** As Of */
+            as_of: string;
+            /**
+             * Recommended Primary Venue
+             * @default none
+             * @enum {string}
+             */
+            recommended_primary_venue: "jingcai" | "pool" | "polymarket" | "none";
+            /**
+             * Summary Reason
+             * @default
+             */
+            summary_reason: string;
+            jingcai: components["schemas"]["JingcaiRoutingCardView"];
+            pool: components["schemas"]["PoolRoutingCardView"];
+            polymarket: components["schemas"]["PolymarketRoutingCardView"];
+        };
+        /**
          * TicketQuoteRequest
          * @description One exact stake for the authoritative joint price.
          */
@@ -7303,6 +7643,45 @@ export interface operations {
                 content?: never;
             };
             /** @description 笔记正文为空或格式非法 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_fixture_venue_routing_api_v1_fixtures__fixture_id__venue_routing_get: {
+        parameters: {
+            query?: {
+                /** @description PIT 截止时点(带时区 ISO);默认当前时刻 */
+                as_of?: string | null;
+            };
+            header?: never;
+            path: {
+                fixture_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreeVenueRoutingView"];
+                };
+            };
+            /** @description fixture 不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description as_of 缺少时区信息或格式非法 */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -9438,6 +9817,46 @@ export interface operations {
                 };
             };
             /** @description as_of 缺少时区信息或格式非法 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_polymarket_markout_lab_api_v1_polymarket_markout_lab_get: {
+        parameters: {
+            query?: {
+                /** @description 指定 Polymarket market_id */
+                market_id?: string | null;
+                /** @description 按 fixture_id 过滤 */
+                fixture_id?: number | null;
+                /** @description PIT 截止时点(带时区 ISO) */
+                as_of?: string | null;
+                /** @description Maker 撤单物理延迟(秒，必须 > 0) */
+                cancel_latency_seconds?: number;
+                /** @description Taker 吃单物理反应延迟(秒，必须 > 0) */
+                reaction_delay_seconds?: number;
+                /** @description Maker 单笔被动挂单名义规模(USDC) */
+                order_size_usdc?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolymarketMarkoutLabResponse"];
+                };
+            };
+            /** @description 延迟参数非正或 as_of 缺少时区 */
             422: {
                 headers: {
                     [name: string]: unknown;

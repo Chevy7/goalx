@@ -714,3 +714,53 @@ export type SyntheticSplitLeg = Schemas["SyntheticSplitLegView"];
 export function optimizeParlays(payload: ParlayOptimizeRequest): Promise<ParlayOptimizeResponse> {
 	return unwrap(client.POST("/api/v1/bets/parlay-optimize", { body: payload }));
 }
+
+// --- PEVE-10 / Ex-E10: Three-venue routing & Maker/Taker Markout lab ---
+
+export type ThreeVenueRouting = Schemas["ThreeVenueRoutingView"];
+export type JingcaiRoutingCard = Schemas["JingcaiRoutingCardView"];
+export type PoolRoutingCard = Schemas["PoolRoutingCardView"];
+export type PolymarketRoutingCard = Schemas["PolymarketRoutingCardView"];
+export type PolymarketMarkoutLab = Schemas["PolymarketMarkoutLabResponse"];
+export type PolymarketModeMarkoutSummary = Schemas["PolymarketModeMarkoutSummaryView"];
+export type PolymarketMarkoutFill = Schemas["PolymarketMarkoutFillView"];
+export type PolymarketAutoPull = Schemas["PolymarketAutoPullView"];
+
+export function fetchFixtureVenueRouting(fixtureId: number, asOf?: string): Promise<ThreeVenueRouting> {
+	return unwrap(
+		client.GET("/api/v1/fixtures/{fixture_id}/venue-routing", {
+			params: {
+				path: { fixture_id: fixtureId },
+				query: { ...(asOf ? { as_of: asOf } : {}) },
+			},
+		}),
+	);
+}
+
+export function fetchPolymarketMarkoutLab(params?: {
+	marketId?: string | undefined;
+	fixtureId?: number | undefined;
+	asOf?: string | undefined;
+	cancelLatencySeconds?: number | undefined;
+	reactionDelaySeconds?: number | undefined;
+	orderSizeUsdc?: number | undefined;
+}): Promise<PolymarketMarkoutLab> {
+	return unwrap(
+		client.GET("/api/v1/polymarket/markout-lab", {
+			params: {
+				query: {
+					...(params?.marketId ? { market_id: params.marketId } : {}),
+					...(params?.fixtureId === undefined ? {} : { fixture_id: params.fixtureId }),
+					...(params?.asOf ? { as_of: params.asOf } : {}),
+					...(params?.cancelLatencySeconds === undefined
+						? {}
+						: { cancel_latency_seconds: params.cancelLatencySeconds }),
+					...(params?.reactionDelaySeconds === undefined
+						? {}
+						: { reaction_delay_seconds: params.reactionDelaySeconds }),
+					...(params?.orderSizeUsdc === undefined ? {} : { order_size_usdc: params.orderSizeUsdc }),
+				},
+			},
+		}),
+	);
+}

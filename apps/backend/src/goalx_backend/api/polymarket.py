@@ -14,11 +14,13 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 import duckdb
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from goalx_backend.config import Settings, get_settings
 from goalx_backend.data import corpus_duckdb
 from goalx_backend.data.ingest import polymarket as pm
+from goalx_backend.evaluation import polymarket_markout as pmm
 from goalx_backend.modelling import polymarket_derivatives as pmd
 from goalx_backend.modelling.score_matrix import ScoreMatrix
 from goalx_backend.models import IsoTimestamp
@@ -485,3 +487,172 @@ def list_polymarket_shadow(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     with corpus_duckdb.reader() as duck_con:
         return build_shadow_market_views(duck_con, fixture_id=fixture_id, as_of=moment)
+
+
+class PolymarketAutoPullView(BaseModel):
+    """单次防狙击自动撤单事件。"""
+
+    triggered_at: str
+    effective_at: str
+    reason: str
+    velocity_pp_per_15m: float
+
+
+class PolymarketMarkoutFillView(BaseModel):
+    """单笔回放成交与因果 +10s / +60s / ClosingLine Markout。"""
+
+    mode: str
+    market_id: str
+    side: str
+    filled_at: str
+    fill_price: float
+    size_usdc: float
+    fee_cost: float
+    mid_10s: float | None = None
+    mid_60s: float | None = None
+    closing_fair_prob: float | None = None
+    markout_10s: float | None = None
+    markout_60s: float | None = None
+    markout_close: float | None = None
+    sniped: bool = False
+    trigger_reason: str
+    trade_id: str | None = None
+
+
+class PolymarketModeMarkoutSummaryView(BaseModel):
+    """Maker 或 Taker 单模式聚合统计。"""
+
+    mode: str
+    fill_count: int = 0
+    sniped_fills: int = 0
+    turnover_usdc: float = 0.0
+    mean_markout_10s: float | None = None
+    cumulative_markout_10s_usdc: float = 0.0
+    mean_markout_60s: float | None = None
+    cumulative_markout_60s_usdc: float = 0.0
+    mean_markout_close: float | None = None
+    cumulative_markout_close_usdc: float = 0.0
+
+
+class PolymarketMarkoutLabResponse(BaseModel):
+    """Polymarket 只读 Maker vs Taker 因果磁带回放实验室读模型。"""
+
+    status: str
+    market_id: str | None = None
+    as_of: str
+    cancel_latency_seconds: float
+    reaction_delay_seconds: float
+    recorded_frame_count: int = 0
+    recorded_trade_count: int = 0
+    maker: PolymarketModeMarkoutSummaryView
+    taker: PolymarketModeMarkoutSummaryView
+    auto_pulls: list[PolymarketAutoPullView] = Field(default_factory=list)
+    auto_pull_counts: dict[str, int] = Field(default_factory=dict)
+    fills: list[PolymarketMarkoutFillView] = Field(default_factory=list)
+    note: str = ""
+
+
+def _empty_mode_summary(mode: str) -> PolymarketModeMarkoutSummaryView:
+    return PolymarketModeMarkoutSummaryView(mode=mode)
+
+
+@router.get(
+    "/api/v1/polymarket/markout-lab",
+    summary="Polymarket 只读 Maker/Taker 双模因果 Markout 回放实验室",
+    response_model=PolymarketMarkoutLabResponse,
+    responses={422: {"description": "延迟参数非正或 as_of 缺少时区"}},
+)
+def get_polymarket_markout_lab(
+    request: Request,
+    market_id: Annotated[
+        str | None, Query(description="指定 Polymarket market_id")
+    ] = None,
+    fixture_id: Annotated[int | None, Query(description="按 fixture_id 过滤")] = None,
+    as_of: Annotated[
+        IsoTimestamp | None, Query(description="PIT 截止时点(带时区 ISO)")
+    ] = None,
+    cancel_latency_seconds: Annotated[
+        float, Query(gt=0, description="Maker 撤单物理延迟(秒，必须 > 0)")
+    ] = 2.0,
+    reaction_delay_seconds: Annotated[
+        float, Query(gt=0, description="Taker 吃单物理反应延迟(秒，必须 > 0)")
+    ] = 2.0,
+    order_size_usdc: Annotated[
+        float, Query(gt=0, description="Maker 单笔被动挂单名义规模(USDC)")
+    ] = 100.0,
+) -> PolymarketMarkoutLabResponse:
+    """
+    只读查询已录制 L2 + ``trades`` 磁带并执行因果延迟防作弊回放。
+
+    无录制磁带或缺少尖锐书商因果序列时诚实返回 ``status="insufficient_tape"``
+    与空成交列表（严禁造假成交）。
+    """
+    settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
+    try:
+        moment = (
+            pm.normalize_utc_iso(as_of, "as_of")
+            if as_of is not None
+            else datetime.now(UTC).isoformat(timespec="microseconds")
+        )
+        cfg = pmm.MakerTakerReplayConfig(
+            cancel_latency_seconds=cancel_latency_seconds,
+            reaction_delay_seconds=reaction_delay_seconds,
+            order_size_usdc=order_size_usdc,
+        )
+        cfg.validate()
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    with corpus_duckdb.reader(settings) as duck_con:
+        target_ids: list[str] = []
+        if market_id is not None and market_id.strip():
+            target_ids = [market_id.strip()]
+        else:
+            rows = pm.read_polymarket_shadow_rows(
+                duck_con, fixture_id=fixture_id, as_of=moment
+            )
+            target_ids = sorted(
+                {str(r["market_id"]) for r in rows if r.get("market_id")}
+            )
+        hist = (
+            pm.read_polymarket_orderbook_history(
+                duck_con, market_ids=target_ids, as_of=moment
+            )
+            if target_ids
+            else {}
+        )
+        trades = (
+            pm.read_polymarket_trades(duck_con, market_ids=target_ids, as_of=moment)
+            if target_ids
+            else []
+        )
+
+    frame_count = sum(len(v) for v in hist.values())
+    trade_count = len(trades)
+    selected_id = target_ids[0] if target_ids else None
+    note = (
+        "尚无已录制 Polymarket L2 订单簿或逐笔成交磁带（零密钥只读等待录制）"
+        if frame_count == 0 and trade_count == 0
+        else (
+            "已检测到录制磁带，当前尚未绑定同场尖锐书商潜变量因果序列，"
+            "暂不伪造 Markout 成交"
+        )
+    )
+    return PolymarketMarkoutLabResponse(
+        status="insufficient_tape",
+        market_id=selected_id,
+        as_of=moment,
+        cancel_latency_seconds=cfg.cancel_latency_seconds,
+        reaction_delay_seconds=cfg.reaction_delay_seconds,
+        recorded_frame_count=frame_count,
+        recorded_trade_count=trade_count,
+        maker=_empty_mode_summary("maker"),
+        taker=_empty_mode_summary("taker"),
+        auto_pulls=[],
+        auto_pull_counts={
+            "lineup_window_auto_pull": 0,
+            "sharp_velocity_auto_pull": 0,
+        },
+        fills=[],
+        note=note,
+    )

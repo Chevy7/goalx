@@ -46,6 +46,26 @@ export const executionReceiptsKey = ["bets", "execution-receipts"] as const;
 export const taxGroupExposureKey = ["bets", "tax-group-exposure"] as const;
 export const polymarketShadowKey = ["polymarket", "shadow"] as const;
 
+/** PEVE-10: Polymarket Maker/Taker 双模因果 Markout 回放实验室。 */
+export const polymarketMarkoutLabKey = (params?: {
+	marketId?: string | undefined;
+	fixtureId?: number | undefined;
+	asOf?: string | undefined;
+	cancelLatencySeconds?: number | undefined;
+	reactionDelaySeconds?: number | undefined;
+}) =>
+	params
+		? ([
+				"polymarket",
+				"markout-lab",
+				params.marketId ?? null,
+				params.fixtureId ?? null,
+				params.asOf ?? null,
+				params.cancelLatencySeconds ?? 2,
+				params.reactionDelaySeconds ?? 2,
+			] as const)
+		: (["polymarket", "markout-lab"] as const);
+
 // ---- 带参键工厂 ----
 
 /**
@@ -87,6 +107,12 @@ export const fixtureEvidenceKey = (fixtureId: number | null) => ["fixture-eviden
 /** 单场研究视图。 */
 export const fixtureResearchKey = (fixtureId: number, asOf?: string) =>
 	asOf === undefined ? (["fixture-research", fixtureId] as const) : (["fixture-research", fixtureId, asOf] as const);
+
+/** PEVE-10: 单场三场域策略路由对照卡。 */
+export const fixtureVenueRoutingKey = (fixtureId: number, asOf?: string) =>
+	asOf === undefined
+		? (["fixture-venue-routing", fixtureId] as const)
+		: (["fixture-venue-routing", fixtureId, asOf] as const);
 
 /** MD-03: 单场 RPO=0 人工研判笔记。 */
 export const fixtureNotesKey = (fixtureId: number, asOf?: string) =>
