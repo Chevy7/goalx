@@ -63,6 +63,7 @@ from goalx_backend.data.today import (
 from goalx_backend.db import atomic
 from goalx_backend.db import connect as db_connect
 from goalx_backend.evaluation import bucket_face, live_pricing
+from goalx_backend.evaluation import polymarket_replay as pmr
 from goalx_backend.markets import SELECTIONS
 from goalx_backend.modelling import calibrated, team_align
 from goalx_backend.modelling.forecast import (
@@ -187,7 +188,7 @@ def _attach_venue_listings(  # noqa: C901, PLR0912
                 pm_pts: list[tuple[datetime, float]] = []
                 for mid in pm_home_ids:
                     for snap in pm_hist_map.get(mid, ()):
-                        fill = pm.simulate_vwap_fill(snap.asks, 500.0)
+                        fill = pmr.simulate_vwap_fill(snap.asks, 500.0)
                         if fill.vwap_price is not None:
                             pm_pts.append((snap.observed_at, fill.vwap_price))
                 sharp_pts = [
@@ -196,7 +197,7 @@ def _attach_venue_listings(  # noqa: C901, PLR0912
                     if pt.sharp_prob is not None
                     and (t_dt := fx_store.kickoff_to_utc(pt.t)) is not None
                 ]
-                lag_sec, lag_status = pm.compute_sharp_lead_lag(
+                lag_sec, lag_status = pmr.compute_sharp_lead_lag(
                     sharp_pts, pm_pts, as_of_utc=moment_dt_obj
                 )
             elif not pm_home_ids:
@@ -1226,7 +1227,7 @@ def get_fixture_research(  # noqa: C901, PLR0912, PLR0915
             pm_pts: list[tuple[datetime, float]] = []
             for mid in pm_home_ids:
                 for snap in pm_hist_map.get(mid, ()):
-                    fill = pm.simulate_vwap_fill(snap.asks, 500.0)
+                    fill = pmr.simulate_vwap_fill(snap.asks, 500.0)
                     if fill.vwap_price is not None:
                         pm_pts.append((snap.observed_at, fill.vwap_price))
             sharp_pts = [
@@ -1235,7 +1236,7 @@ def get_fixture_research(  # noqa: C901, PLR0912, PLR0915
                 if pt.pinnacle_prob is not None
                 and (t_dt := fx_store.kickoff_to_utc(pt.captured_at)) is not None
             ]
-            lag_sec, lag_status = pm.compute_sharp_lead_lag(
+            lag_sec, lag_status = pmr.compute_sharp_lead_lag(
                 sharp_pts, pm_pts, as_of_utc=moment_dt_obj
             )
             if pm_pts:
@@ -2066,7 +2067,7 @@ def _build_polymarket_routing_card(
             maker_status="unavailable",
             note="本场尚无已录制 Polymarket 合约快照",
         )
-    syn = pm.synthesize_90m_3way_group(raw_rows, fair_probs_90m=fair_probs_90m)
+    syn = pmr.synthesize_90m_3way_group(raw_rows, fair_probs_90m=fair_probs_90m)
     merge_edge: float | None = None
     ref_notional = 500.0
     notional_tol = 0.01
