@@ -1755,13 +1755,13 @@ def mapping_sync(*, settings: Settings | None = None) -> dict[str, object]:
     取源T英文名 → srct_en 别名（队级幂等门兜常态成本）；clubelo 桥以
     srct_en 解饿；尾附竞彩 universe 英文可解析普查。
     """
-    resolved = settings if settings is not None else get_settings()
-    with task_conn(resolved) as conn, corpus_anchor(resolved) as duck_con:
+    conn_cm = task_conn(settings) if settings is not None else task_conn()
+    anchor_cm = corpus_anchor(settings) if settings is not None else corpus_anchor()
+    corpus_root = settings.corpus_root if settings is not None else None
+    with conn_cm as conn, anchor_cm as duck_con:
         trusted_aliases = team_align_trusted_sets(conn)
         # 生产同步要写：当期班库/表缺席照旧建出来、读成已知空（缺省不建）
-        live_rows = _live_mapping_rows(
-            corpus_root=resolved.corpus_root, allow_create=True
-        )
+        live_rows = _live_mapping_rows(corpus_root=corpus_root, allow_create=True)
         controlled_created = 0
         if live_rows:
             pm_sids = mapping.listed_polymarket_srct_sids(conn)
@@ -1781,9 +1781,7 @@ def mapping_sync(*, settings: Settings | None = None) -> dict[str, object]:
             recheck_linked=True,
         )
         aliases = record_srct_aliases(conn, stats.srct_alias_pairs)
-        en_pairs, en_raw_misses = _srct_en_alias_pairs(
-            conn, corpus_root=resolved.corpus_root
-        )
+        en_pairs, en_raw_misses = _srct_en_alias_pairs(conn, corpus_root=corpus_root)
         en_added, en_conflicts = record_srct_en_aliases(conn, en_pairs)
         clubelo_report = sync_clubelo_aliases(conn, clubelo.distinct_clubs(conn))
         census = english_alias_census(conn)
