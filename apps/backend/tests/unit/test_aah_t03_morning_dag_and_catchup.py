@@ -11,12 +11,13 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from goalx_backend import cli, datasets, db, schedules, tasks
+from goalx_backend import cli, datasets, db, schedules, storage_schemas, tasks
 from goalx_backend.config import Settings
 from goalx_backend.data import publications
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import srct_deep, srct_remat
 from goalx_backend.datasets import ScheduledJob
+from goalx_backend.storage_layout import StorageLayout
 
 
 def _stub_job(
@@ -744,3 +745,109 @@ def test_player_impact_remat_cli_parses() -> None:
     assert default_args.lookback_days == 90
     custom_args = parser.parse_args(["player-impact-remat", "--lookback-days", "60"])
     assert custom_args.lookback_days == 60
+
+
+def test_morning_materialize_and_player_impact_write_catalog_in_v2_layout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """v2 five-domain layout: player_impact_remat & morning DAG write catalog peer."""
+    layout = StorageLayout(
+        state_root=tmp_path / "state",
+        lake_root=tmp_path / "lake",
+    )
+    storage_schemas.init_storage_v2(layout)
+    settings = Settings(
+        _env_file=None,
+        state_root=layout.state_root,
+        db_path=layout.workstation_db_path,
+        research_db_path=layout.catalog_db_path,
+        corpus_root=layout.lake_root,
+    )
+    store = CorpusStore(settings.corpus_root)
+    try:
+        store.ensure_tree()
+        _write_deep_silver_parquet(store, sid="9001")
+    finally:
+        store.close()
+
+    standalone = tasks.player_impact_remat_run(settings=settings)
+    assert standalone["mode"] == "built"
+    assert int(str(standalone["rows_written"])) == 2
+
+    call_order: list[str] = []
+    saw_impact_in_gold: list[int] = []
+    _install_morning_dag_fakes(monkeypatch, call_order, saw_impact_in_gold)
+
+    result = tasks.morning_materialize_run(
+        settings=settings,
+        now=datetime(2026, 12, 31, 0, 5, tzinfo=UTC),
+    )
+    assert result["mode"] == "completed"
+    assert saw_impact_in_gold == [2]
+
+    cat = db.connect_catalog(layout.catalog_db_path, readonly=True)
+    try:
+        rows = cat.execute(
+            "SELECT sid, player_id FROM srct_player_impact ORDER BY player_id"
+        ).fetchall()
+    finally:
+        cat.close()
+    assert [(str(r[0]), str(r[1])) for r in rows] == [
+        ("9001", "p_away_1"),
+        ("9001", "p_home_1"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("fault", "expected_mode"),
+    [
+        ("gold_deferred", "deferred"),
+        ("gold_failed", "failed"),
+        ("observe_failed", "failed"),
+        ("observe_deferred", "deferred"),
+    ],
+)
+def test_morning_materialize_reports_honest_mode_on_terminal_stage_issues(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str,
+    expected_mode: str,
+) -> None:
+    """Seam 2 honesty: mode is never 'completed' when gold or observe defers/fails."""
+    settings = _make_settings(tmp_path)
+    call_order: list[str] = []
+    saw_impact_in_gold: list[int] = []
+    _install_morning_dag_fakes(monkeypatch, call_order, saw_impact_in_gold)
+
+    if fault == "gold_deferred":
+        monkeypatch.setattr(
+            tasks,
+            "gold_rebuild",
+            lambda **_kwargs: {"deferred": "deferred_low_headroom: 2.0GiB"},
+        )
+    elif fault == "gold_failed":
+
+        def _boom_gold(**_kwargs: object) -> dict[str, object]:
+            raise RuntimeError("gold boom")
+
+        monkeypatch.setattr(tasks, "gold_rebuild", _boom_gold)
+    elif fault == "observe_failed":
+
+        def _boom_observe(**_kwargs: object) -> dict[str, object]:
+            raise RuntimeError("observe boom")
+
+        monkeypatch.setattr(tasks, "identity_observe_run", _boom_observe)
+    elif fault == "observe_deferred":
+        monkeypatch.setattr(
+            tasks,
+            "identity_observe_run",
+            lambda **_kwargs: {"mode": "deferred", "reason": "upstream_busy"},
+        )
+
+    result = tasks.morning_materialize_run(
+        settings=settings,
+        now=datetime(2026, 12, 31, 0, 5, tzinfo=UTC),
+    )
+    assert result["mode"] == expected_mode
+    assert result["mode"] != "completed"

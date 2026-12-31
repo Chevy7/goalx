@@ -1114,7 +1114,7 @@ def _recompute_in_snapshot(resolved: Settings, store: CorpusStore) -> dict[str, 
         live_rows = _live_mapping_rows(resolved.corpus_root)
         duck_con = corpus_duckdb.connect_lockfree(resolved, attach_sqlite=False)
         try:
-            run_conn = pkg_attr("connect", connect)(run_copy)
+            run_conn = pkg_attr("connect", connect)(run_copy, writable_peers=True)
             rconn = connect_research(research_copy)
             try:
                 published_catalog = jc_srct_identity.catalog_rows(rconn)

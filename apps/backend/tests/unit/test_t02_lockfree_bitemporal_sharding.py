@@ -699,3 +699,36 @@ def test_monthly_bronze_sharding_orders_dedupes_and_preserves_legacy(
             fresh.close()
     finally:
         store.close()
+
+
+@pytest.mark.parametrize(
+    "bad_fetched_at",
+    [None, "", "   ", 1700000000, "not-an-iso-timestamp"],
+)
+def test_bronze_monthly_shard_rejects_missing_or_invalid_fetched_at(
+    tmp_path: Path,
+    bad_fetched_at: object,
+) -> None:
+    """shard_monthly=True must fail loudly on missing/non-string/invalid fetched_at."""
+    store = CorpusStore(tmp_path / "corpus")
+    try:
+        store.ensure_tree()
+        row: dict[str, object] = {
+            "provider": "polymarket",
+            "dataset": "polymarket_markets",
+            "sid": "bad-ts",
+            "parser_version": "v1",
+            "raw_sha": "sha-bad",
+            "payload": {},
+        }
+        if bad_fetched_at is not None:
+            row["fetched_at"] = bad_fetched_at
+        with pytest.raises(ValueError):
+            store.append_bronze(
+                "polymarket",
+                "polymarket_markets",
+                [row],
+                shard_monthly=True,
+            )
+    finally:
+        store.close()

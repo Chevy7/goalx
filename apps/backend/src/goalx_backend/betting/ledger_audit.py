@@ -186,7 +186,7 @@ def _has_locked_quote_evidence_mismatch(
     conn: sqlite3.Connection, bet: sqlite3.Row
 ) -> bool:
     """Verify locked quote evidence via content address (or legacy snapshot_id)."""
-    if not table_exists(conn, "odds_snapshots"):
+    if not quote_evidence.has_snapshot_table(conn):
         return False
     has_snapshot_rows: bool | None = None
     for leg in _parse_audit_legs(bet):
@@ -195,10 +195,7 @@ def _has_locked_quote_evidence_mismatch(
             continue
         if obs_sha is None:
             if has_snapshot_rows is None:
-                has_snapshot_rows = (
-                    conn.execute("SELECT 1 FROM odds_snapshots LIMIT 1").fetchone()
-                    is not None
-                )
+                has_snapshot_rows = quote_evidence.has_any_snapshot(conn)
             if not has_snapshot_rows:
                 continue
         if not _leg_quote_matches(conn, leg):
