@@ -59,6 +59,11 @@ WORKSTATION_FACE_ALIAS = "goalx_workstation"
 # 538 静态表+odds/字典=切片 15/16，四件套齐）
 _SILVER_VIEWS: tuple[tuple[str, str, str], ...] = (
     (srct_silver.FIXTURE_DATASET, srct.SRCT_PROVIDER, srct_silver.FIXTURE_DATASET),
+    (
+        srct_silver.APAC_FIXTURE_DATASET,
+        srct.SRCT_PROVIDER,
+        srct_silver.APAC_FIXTURE_DATASET,
+    ),
     (srct_silver.XG_DATASET, srct.SRCT_PROVIDER, srct_silver.XG_DATASET),
     # 批 1：全赛事轻量目录（raw 日页无 CorpusScope 过滤；身份重建 universe）
     (srct_silver.CATALOG_DATASET, srct.SRCT_PROVIDER, srct_silver.CATALOG_DATASET),
@@ -163,6 +168,7 @@ _UNION_BY_NAME_VIEWS: frozenset[str] = frozenset(
 # without first_materialized_at read cleanly as NULL alongside new shards.
 _HIVE_UNION_BY_NAME_VIEWS: frozenset[str] = frozenset(
     {
+        srct_silver.APAC_FIXTURE_DATASET,
         srct_odds.ODDS_DATASET,
         srct_deep.HALF_STATS_DATASET,
         srct_deep.EVENTS_DATASET,
