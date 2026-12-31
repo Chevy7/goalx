@@ -784,7 +784,7 @@ def _write_dataset(
         }
         for r in rows
     ]
-    store.append_bronze(POLYMARKET_PROVIDER, dataset, bronze_rows)
+    store.append_bronze(POLYMARKET_PROVIDER, dataset, bronze_rows, shard_monthly=True)
 
     ts_field = "traded_at" if dataset == TRADES_DATASET else "observed_at"
     grouped: dict[str, list[dict[str, Any]]] = {}

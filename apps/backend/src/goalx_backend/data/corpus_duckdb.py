@@ -18,8 +18,10 @@ from __future__ import annotations
 import hashlib
 import os
 import queue
+import sqlite3
 import threading
-from collections.abc import Generator
+import uuid
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -156,6 +158,23 @@ _UNION_BY_NAME_VIEWS: frozenset[str] = frozenset(
         polymarket.TRADES_DATASET,
     }
 )
+# Hive-partitioned views whose schema gained first_materialized_at must keep
+# hive_partitioning = true AND enable union_by_name = true so legacy shards
+# without first_materialized_at read cleanly as NULL alongside new shards.
+_HIVE_UNION_BY_NAME_VIEWS: frozenset[str] = frozenset(
+    {
+        srct_odds.ODDS_DATASET,
+        srct_deep.HALF_STATS_DATASET,
+        srct_deep.EVENTS_DATASET,
+        srct_deep.LINEUPS_DEEP_DATASET,
+        srct_deep.INJURIES_DEEP_DATASET,
+        srct_deep.PLAYER_RATINGS_DATASET,
+        srct_deep.DAY_HALFTIME_DATASET,
+        srct_deep.ODDS_ENTITIES_DATASET,
+        srct_deep.ANALYSIS_DEEP_DATASET,
+    }
+)
+_PERSISTENT_VIEW_LOCK_STALE_SECONDS = 6 * 3600
 
 
 # DuckDB 资源帽（memory_limit + spill + threads 帽）自 data.duck_limits 共享：
@@ -450,11 +469,12 @@ def _register_parquet_views(
         sql_glob = _sql_literal(glob)
         # Union-by-name views may mix legacy root data.parquet and obs_date= shards,
         # which raises a hive partition mismatch unless hive_partitioning = false.
-        read_opts = (
-            "hive_partitioning = false, union_by_name = true"
-            if view in _UNION_BY_NAME_VIEWS
-            else "hive_partitioning = true"
-        )
+        if view in _UNION_BY_NAME_VIEWS:
+            read_opts = "hive_partitioning = false, union_by_name = true"
+        elif view in _HIVE_UNION_BY_NAME_VIEWS:
+            read_opts = "hive_partitioning = true, union_by_name = true"
+        else:
+            read_opts = "hive_partitioning = true"
         con.execute(
             # 视图名/路径来自模块常量与语料树根，非用户输入
             f"""
@@ -464,6 +484,61 @@ def _register_parquet_views(
         )
         created += 1
     return created
+
+
+def has_dataset_parquet(store: CorpusStore, provider: str, dataset: str) -> bool:
+    """Return True if a silver/gold dataset directory already has a Parquet shard."""
+    dataset_dir = (
+        CorpusStore.gold_dir(store.root, provider, dataset)
+        if provider == GOLD_PROVIDER
+        else CorpusStore.silver_dir(store.root, provider, dataset)
+    )
+    has_pq, _sig = _scan_dataset_generation(dataset_dir)
+    return has_pq
+
+
+def maybe_init_persistent_views(
+    store: CorpusStore,
+    *,
+    transitioned_datasets: Sequence[tuple[str, str]],
+    stale_after_seconds: float = _PERSISTENT_VIEW_LOCK_STALE_SECONDS,
+) -> Path | None:
+    """
+    Refresh persistent ``corpus.duckdb`` only on 0->1 shard transition under lock.
+
+    High-frequency sync workers (polymarket/fotmob/weather) must never contend
+    on persistent ``corpus.duckdb`` write locks during routine shard appends;
+    in-memory ``connect_lockfree`` / ``reader()`` views discover new shards
+    immediately. If the logical remat lock is busy (or DuckDB/checkpoint is
+    momentarily locked), skip gracefully and return ``None``.
+    """
+    if not transitioned_datasets:
+        return None
+    run_token = uuid.uuid4().hex
+    try:
+        holder = store.try_acquire_remat_lock(
+            stale_after_seconds=stale_after_seconds, run_token=run_token
+        )
+    except sqlite3.Error as exc:
+        logger.warning("corpus.duckdb init lock unavailable, skipping: {}", exc)
+        return None
+    if holder is not None:
+        logger.debug(
+            "corpus.duckdb init skipped (remat lock busy by pid={}) for {}",
+            holder.get("holder_pid"),
+            transitioned_datasets,
+        )
+        return None
+    try:
+        return build_corpus_duckdb(store)
+    except duckdb.Error as exc:
+        logger.warning("corpus.duckdb init skipped due to duckdb lock: {}", exc)
+        return None
+    finally:
+        try:
+            store.release_remat_lock(run_token)
+        except sqlite3.Error as exc:
+            logger.warning("corpus.duckdb init lock release failed: {}", exc)
 
 
 def build_corpus_duckdb(store: CorpusStore) -> Path:

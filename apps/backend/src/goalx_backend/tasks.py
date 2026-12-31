@@ -368,7 +368,7 @@ def baseline_freeze() -> dict[str, int]:
     with task_conn() as conn:
         duck_con = None
         try:
-            duck_con = corpus_duckdb.connect(settings)
+            duck_con = corpus_duckdb.connect_lockfree(settings, attach_sqlite=False)
         except Exception:
             logger.warning("corpus duckdb 缺席：eu_consensus 降级 legacy 行源")
         try:
@@ -413,7 +413,7 @@ def auto_paper() -> dict[str, int]:
     with task_conn() as conn:
         reads = None
         try:
-            duck_con = corpus_duckdb.connect(settings)
+            duck_con = corpus_duckdb.connect_lockfree(settings, attach_sqlite=False)
         except Exception:
             duck_con = None
             logger.warning("corpus duckdb 缺席：auto-v2 资格校验降级 legacy reads")
@@ -866,7 +866,7 @@ def _gold_rebuild_gold_worker(settings: Settings) -> gold.GoldBuildReport:
         face = connect(settings.db_path)
         try:
             migrate(face)  # admin_match_exclusions 缺表即 fail-closed 的前提
-            duck_con = corpus_duckdb.connect(settings)
+            duck_con = corpus_duckdb.connect_lockfree(settings, attach_sqlite=True)
             duck_limits.apply_build_limits(duck_con)
             try:
                 return gold.build_match_features(store, face, duck_con)
@@ -885,7 +885,7 @@ def _gold_rebuild_derivations_worker(settings: Settings) -> dict[str, object]:
         face = connect(settings.db_path)
         try:
             migrate(face)
-            duck_con = corpus_duckdb.connect(settings)
+            duck_con = corpus_duckdb.connect_lockfree(settings, attach_sqlite=False)
             duck_limits.apply_build_limits(duck_con)
             try:
                 out: dict[str, object] = {}
@@ -1087,7 +1087,7 @@ def _gold_inputs(gold: object) -> dict[str, object]:
 def _duck_backlog(resolved: Settings) -> dict[str, object]:
     """Gold 缺口（只读 duck）；桥缺席降级如实标注。"""
     try:
-        duck_con = corpus_duckdb.connect(resolved)
+        duck_con = corpus_duckdb.connect_lockfree(resolved, attach_sqlite=False)
     except (duckdb.Error, OSError):
         return {"degraded": True}
     try:
@@ -1173,7 +1173,7 @@ def _jc_silver_worker(
         try:
             migrate(face)
             try:
-                duck_con = corpus_duckdb.connect(settings)
+                duck_con = corpus_duckdb.connect_lockfree(settings, attach_sqlite=False)
             except (duckdb.Error, OSError) as exc:
                 logger.warning("jc-silver-rebuild 语料桥缺席：{}", exc)
                 return _jc_silver_kickoff_degraded(mapping.BRIDGE_UNAVAILABLE)
@@ -2850,7 +2850,9 @@ def anchor_sentinel_weekly(
         try:
             if srct_reader is None:
                 try:
-                    duck_con = corpus_duckdb.connect(resolved)
+                    duck_con = corpus_duckdb.connect_lockfree(
+                        resolved, attach_sqlite=False
+                    )
                     quote_evidence.assert_odds_change_event_view(duck_con)
                 except (duckdb.Error, OSError) as exc:
                     note = f"corpus_anchor_unavailable: {exc}"
@@ -2939,7 +2941,9 @@ def h8_drift_weekly(
         try:
             if close_rows is None:
                 try:
-                    duck_con = corpus_duckdb.connect(resolved)
+                    duck_con = corpus_duckdb.connect_lockfree(
+                        resolved, attach_sqlite=False
+                    )
                     gold_reader.assert_close_cons_face(duck_con)
                 except (duckdb.Error, OSError) as exc:
                     note = f"corpus_close_face_unavailable: {exc}"
@@ -3232,7 +3236,7 @@ def _identity_reconcile_run(resolved: Settings) -> dict[str, object]:
                 inputs={"next_run_at": _next_run(_IDENTITY_RECONCILE_CRON)},
             )
             return {"mode": "deferred", "detail": str(exc), "at": utc_now_iso()}
-        duck_con = corpus_duckdb.connect(resolved)
+        duck_con = corpus_duckdb.connect_lockfree(resolved, attach_sqlite=False)
         rconn = connect_research(resolved.research_db_path)
         run_conn = connect(resolved.db_path)
         migrate(run_conn)  # 发布账表（v74）在位才落账
@@ -3909,7 +3913,7 @@ def _recompute_in_snapshot(resolved: Settings, store: CorpusStore) -> dict[str, 
         # 只读复算：缺省不建——checkpoint 库或当期班表缺席即当期班未知（sync
         # 记降级），语料树里不留任何东西
         live_rows = _live_mapping_rows(resolved.corpus_root)
-        duck_con = corpus_duckdb.connect(resolved)
+        duck_con = corpus_duckdb.connect_lockfree(resolved, attach_sqlite=False)
         try:
             run_conn = connect(run_copy)
             rconn = connect_research(research_copy)
@@ -4504,7 +4508,7 @@ def _cutover_corpus_conn(
     if settings is None:
         return None
     try:
-        return corpus_duckdb.connect(settings)
+        return corpus_duckdb.connect_lockfree(settings, attach_sqlite=False)
     except (duckdb.Error, OSError) as exc:
         degraded.append(
             f"corpus:{_SRCT_ODDS_SILVER}: 语料桥开不了（{type(exc).__name__}: {exc}）"
@@ -5465,7 +5469,7 @@ def _replay_audit_batch(
             )
             if sid
         }
-        duck_con = corpus_duckdb.connect(resolved)
+        duck_con = corpus_duckdb.connect_lockfree(resolved, attach_sqlite=False)
         try:
             duck_limits.apply_audit_limits(duck_con)
             # 语料读失败具名（空≠无）：原件扫描那一路的原因并入报告的 degraded
@@ -5894,7 +5898,7 @@ def core15_coverage_audit(
     resolved = settings if settings is not None else get_settings()
     store = CorpusStore(resolved.corpus_root)
     rconn = connect(resolved.research_db_path, readonly=True)
-    duck_con = corpus_duckdb.connect(resolved)
+    duck_con = corpus_duckdb.connect_lockfree(resolved, attach_sqlite=True)
     try:
         catalog = jc_srct_identity.catalog_evidence(rconn)
         schedule: list[tuple[str, coverage_reads.ScheduleMember]] = []
@@ -5970,7 +5974,7 @@ def standings_watermark_report(*, settings: Settings | None = None) -> dict[str,
     """逐联赛积分榜水位单出一份（票 04；只读）：重算前后各跑一次即得补齐与新缺。"""
     resolved = settings if settings is not None else get_settings()
     store = CorpusStore(resolved.corpus_root)
-    duck_con = corpus_duckdb.connect(resolved)
+    duck_con = corpus_duckdb.connect_lockfree(resolved, attach_sqlite=True)
     try:
         finished = coverage_reads.load_finished(duck_con)
         report = standings_watermark_view(duck_con, finished)
@@ -5996,7 +6000,7 @@ def odds_time_audit(
     resolved = settings if settings is not None else get_settings()
     conn = connect(resolved.db_path, readonly=True)
     store = CorpusStore(resolved.corpus_root)
-    duck_con = corpus_duckdb.connect(resolved)
+    duck_con = corpus_duckdb.connect_lockfree(resolved, attach_sqlite=False)
     try:
         odds_meta = publications.dataset_meta(
             store, srct.SRCT_PROVIDER, srct_odds.ODDS_DATASET
@@ -6058,7 +6062,7 @@ def ticket_funnel_report(
     store = CorpusStore(resolved.corpus_root)
     rconn = connect(resolved.research_db_path, readonly=True)
     conn = connect(resolved.db_path, readonly=True)
-    duck_con = corpus_duckdb.connect(resolved)
+    duck_con = corpus_duckdb.connect_lockfree(resolved, attach_sqlite=False)
     try:
         # 结算只认竞彩官方终态（整票税后报告规格）：已开奖的数字比分给比分，无效/
         # 取消给 void，未开奖（含赛中截面）不给——这些票留 open，不拿源T 比分顶替
@@ -6159,7 +6163,7 @@ def all_history_funnel_report(
     store = CorpusStore(resolved.corpus_root)
     rconn = connect(resolved.research_db_path, readonly=True)
     conn = connect(resolved.db_path, readonly=True)
-    duck_con = corpus_duckdb.connect(resolved)
+    duck_con = corpus_duckdb.connect_lockfree(resolved, attach_sqlite=False)
     # 全历史是长查询：线程收到 2，内存峰值才压得住（与生产定拍互不挤占）
     duck_con.execute("SET threads=2")
     try:
@@ -6294,6 +6298,16 @@ def polymarket_shadow_sync(
     except sqlite3.Error as exc:
         logger.warning("polymarket link lookup degraded: {}", exc)
     try:
+        pm_datasets = (
+            (polymarket.POLYMARKET_PROVIDER, polymarket.MARKETS_DATASET),
+            (polymarket.POLYMARKET_PROVIDER, polymarket.ORDERBOOK_DATASET),
+            (polymarket.POLYMARKET_PROVIDER, polymarket.TRADES_DATASET),
+        )
+        missing_before = [
+            pair
+            for pair in pm_datasets
+            if not corpus_duckdb.has_dataset_parquet(store, pair[0], pair[1])
+        ]
         with ExitStack() as stack:
             run_client = (
                 client
@@ -6307,7 +6321,14 @@ def polymarket_shadow_sync(
                 linked_markets=linked,
                 limit=limit,
             )
-        corpus_duckdb.build_corpus_duckdb(store)
+        transitioned = [
+            pair
+            for pair in missing_before
+            if corpus_duckdb.has_dataset_parquet(store, pair[0], pair[1])
+        ]
+        corpus_duckdb.maybe_init_persistent_views(
+            store, transitioned_datasets=transitioned
+        )
         return stats
     finally:
         store.close()
@@ -6330,6 +6351,16 @@ def fotmob_sync(
     except sqlite3.Error as exc:
         logger.warning("fotmob link lookup degraded: {}", exc)
     try:
+        fm_datasets = (
+            (fotmob.FOTMOB_PROVIDER, fotmob.EXPECTED_LINEUPS_DATASET),
+            (fotmob.FOTMOB_PROVIDER, fotmob.INJURIES_DATASET),
+            (fotmob.FOTMOB_PROVIDER, fotmob.XG_DATASET),
+        )
+        missing_before = [
+            pair
+            for pair in fm_datasets
+            if not corpus_duckdb.has_dataset_parquet(store, pair[0], pair[1])
+        ]
         with ExitStack() as stack:
             run_client = (
                 client
@@ -6344,7 +6375,14 @@ def fotmob_sync(
                 sid_map=sid_map,
             )
         silver_report = fotmob.build_fotmob_silver(store, sid_map=sid_map)
-        corpus_duckdb.build_corpus_duckdb(store)
+        transitioned = [
+            pair
+            for pair in missing_before
+            if corpus_duckdb.has_dataset_parquet(store, pair[0], pair[1])
+        ]
+        corpus_duckdb.maybe_init_persistent_views(
+            store, transitioned_datasets=transitioned
+        )
         return {
             "fetch": asdict(fetch_stats),
             "silver": asdict(silver_report),
@@ -6382,6 +6420,12 @@ def weather_sync(
     except sqlite3.Error as exc:
         logger.warning("weather upcoming fixture lookup degraded: {}", exc)
     try:
+        wx_datasets = ((weather.WEATHER_PROVIDER, weather.FORECAST_DATASET),)
+        missing_before = [
+            pair
+            for pair in wx_datasets
+            if not corpus_duckdb.has_dataset_parquet(store, pair[0], pair[1])
+        ]
         with ExitStack() as stack:
             run_client = (
                 client
@@ -6391,7 +6435,14 @@ def weather_sync(
             report = weather.collect_prematch_weather(
                 store, resolved, run_client, requests
             )
-        corpus_duckdb.build_corpus_duckdb(store)
+        transitioned = [
+            pair
+            for pair in missing_before
+            if corpus_duckdb.has_dataset_parquet(store, pair[0], pair[1])
+        ]
+        corpus_duckdb.maybe_init_persistent_views(
+            store, transitioned_datasets=transitioned
+        )
         return asdict(report)
     finally:
         store.close()

@@ -128,6 +128,7 @@ _HALF_STATS_SCHEMA = pa.schema(
         pa.field("extra_json", pa.string()),
         pa.field("fetched_at", pa.string()),
         pa.field("timestamp_provenance", pa.string()),
+        pa.field("first_materialized_at", pa.string()),
     ]
 )
 
@@ -143,6 +144,7 @@ _EVENTS_SCHEMA = pa.schema(
         pa.field("player_name", pa.string()),
         pa.field("detail_json", pa.string()),
         pa.field("fetched_at", pa.string()),
+        pa.field("first_materialized_at", pa.string()),
     ]
 )
 
@@ -162,6 +164,7 @@ _LINEUPS_SCHEMA = pa.schema(
         pa.field("site_x", pa.float64()),
         pa.field("site_y", pa.float64()),
         pa.field("fetched_at", pa.string()),
+        pa.field("first_materialized_at", pa.string()),
     ]
 )
 
@@ -174,6 +177,7 @@ _INJURIES_SCHEMA = pa.schema(
         pa.field("reason", pa.string()),
         pa.field("expected_return", pa.string()),
         pa.field("fetched_at", pa.string()),
+        pa.field("first_materialized_at", pa.string()),
     ]
 )
 
@@ -187,6 +191,7 @@ _RATINGS_SCHEMA = pa.schema(
         pa.field("minutes", pa.int16()),
         pa.field("metrics_json", pa.string()),
         pa.field("fetched_at", pa.string()),
+        pa.field("first_materialized_at", pa.string()),
     ]
 )
 
@@ -202,6 +207,7 @@ _DAY_HALFTIME_SCHEMA = pa.schema(
         pa.field("away_yellow_cards", pa.int16()),
         pa.field("fetched_at", pa.string()),
         pa.field("timestamp_provenance", pa.string()),
+        pa.field("first_materialized_at", pa.string()),
     ]
 )
 
@@ -221,6 +227,7 @@ _ODDS_ENTITIES_SCHEMA = pa.schema(
         pa.field("cid1129_json", pa.string()),
         pa.field("fetched_at", pa.string()),
         pa.field("timestamp_provenance", pa.string()),
+        pa.field("first_materialized_at", pa.string()),
     ]
 )
 
@@ -235,6 +242,7 @@ _ANALYSIS_DEEP_SCHEMA = pa.schema(
         pa.field("away_future_count", pa.int32()),
         pa.field("fetched_at", pa.string()),
         pa.field("timestamp_provenance", pa.string()),
+        pa.field("first_materialized_at", pa.string()),
     ]
 )
 
@@ -1239,12 +1247,17 @@ def _stream_stats_deep(
             silver.StreamingDatasetFile(
                 store.silver_path(srct.SRCT_PROVIDER, HALF_STATS_DATASET),
                 _HALF_STATS_SCHEMA,
+                first_materialized_at=report.built_at,
+                stamp_key_columns=("sid", "period"),
             ),
         ),
         (
             EVENTS_DATASET,
             silver.StreamingDatasetFile(
-                store.silver_path(srct.SRCT_PROVIDER, EVENTS_DATASET), _EVENTS_SCHEMA
+                store.silver_path(srct.SRCT_PROVIDER, EVENTS_DATASET),
+                _EVENTS_SCHEMA,
+                first_materialized_at=report.built_at,
+                stamp_key_columns=("sid", "event_idx"),
             ),
         ),
         (
@@ -1252,6 +1265,14 @@ def _stream_stats_deep(
             silver.StreamingDatasetFile(
                 store.silver_path(srct.SRCT_PROVIDER, LINEUPS_DEEP_DATASET),
                 _LINEUPS_SCHEMA,
+                first_materialized_at=report.built_at,
+                stamp_key_columns=(
+                    "sid",
+                    "side",
+                    "is_starter",
+                    "player_id",
+                    "player_name",
+                ),
             ),
         ),
         (
@@ -1259,6 +1280,8 @@ def _stream_stats_deep(
             silver.StreamingDatasetFile(
                 store.silver_path(srct.SRCT_PROVIDER, INJURIES_DEEP_DATASET),
                 _INJURIES_SCHEMA,
+                first_materialized_at=report.built_at,
+                stamp_key_columns=("sid", "side", "player_id", "player_name"),
             ),
         ),
         (
@@ -1266,6 +1289,8 @@ def _stream_stats_deep(
             silver.StreamingDatasetFile(
                 store.silver_path(srct.SRCT_PROVIDER, PLAYER_RATINGS_DATASET),
                 _RATINGS_SCHEMA,
+                first_materialized_at=report.built_at,
+                stamp_key_columns=("sid", "side", "player_id", "player_name"),
             ),
         ),
     )
@@ -1326,7 +1351,12 @@ def _stream_day_halftime(
     store: CorpusStore, report: SilverDeepReport, last_raw_rowid: int
 ) -> None:
     root = store.silver_path(srct.SRCT_PROVIDER, DAY_HALFTIME_DATASET)
-    writer = silver.StreamingDatasetFile(root, _DAY_HALFTIME_SCHEMA)
+    writer = silver.StreamingDatasetFile(
+        root,
+        _DAY_HALFTIME_SCHEMA,
+        first_materialized_at=report.built_at,
+        stamp_key_columns=("sid", "day_key"),
+    )
     raw_dir = store.raw_dir(srct.SRCT_PROVIDER, srct.DAY_DATASET)
     fetched_map = store.raw_fetched_at_map(srct.SRCT_PROVIDER, srct.DAY_DATASET)
     try:
@@ -1395,7 +1425,12 @@ def _stream_odds_entities(
     store: CorpusStore, report: SilverDeepReport, last_raw_rowid: int
 ) -> None:
     root = store.silver_path(srct.SRCT_PROVIDER, ODDS_ENTITIES_DATASET)
-    writer = silver.StreamingDatasetFile(root, _ODDS_ENTITIES_SCHEMA)
+    writer = silver.StreamingDatasetFile(
+        root,
+        _ODDS_ENTITIES_SCHEMA,
+        first_materialized_at=report.built_at,
+        stamp_key_columns=("sid",),
+    )
     raw_dir = store.raw_dir(srct.SRCT_PROVIDER, srct.ODDS_DATASET)
     fetched_map = store.raw_fetched_at_map(srct.SRCT_PROVIDER, srct.ODDS_DATASET)
     selected = _select_best_odds_entity_files(raw_dir, fetched_map)
@@ -1451,7 +1486,12 @@ def _stream_analysis_deep(
     store: CorpusStore, report: SilverDeepReport, last_raw_rowid: int
 ) -> None:
     root = store.silver_path(srct.SRCT_PROVIDER, ANALYSIS_DEEP_DATASET)
-    writer = silver.StreamingDatasetFile(root, _ANALYSIS_DEEP_SCHEMA)
+    writer = silver.StreamingDatasetFile(
+        root,
+        _ANALYSIS_DEEP_SCHEMA,
+        first_materialized_at=report.built_at,
+        stamp_key_columns=("sid",),
+    )
     raw_dir = store.raw_dir(srct.SRCT_PROVIDER, srct.ANALYSIS_DATASET)
     fetched_map = store.raw_fetched_at_map(srct.SRCT_PROVIDER, srct.ANALYSIS_DATASET)
     try:
