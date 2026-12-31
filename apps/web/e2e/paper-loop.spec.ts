@@ -12,7 +12,9 @@ const repoRoot = path.resolve(import.meta.dirname, "../..");
 
 const DB_ENV = {
 	...process.env,
+	GOALX_STORAGE_MODE: "legacy",
 	GOALX_DB_PATH: path.join(import.meta.dirname, "../test-results/loop-e2e.db"),
+	GOALX_RESEARCH_DB_PATH: path.join(import.meta.dirname, "../test-results/loop-e2e-research.db"),
 	GOALX_CORPUS_ROOT: path.join(import.meta.dirname, "../test-results/loop-e2e-corpus"),
 };
 

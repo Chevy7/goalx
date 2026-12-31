@@ -23,6 +23,7 @@ export default function globalSetup(): void {
 		...process.env,
 		GOALX_STORAGE_MODE: "legacy",
 		GOALX_DB_PATH: corpusDbPath,
+		GOALX_RESEARCH_DB_PATH: corpusResearchDbPath,
 		GOALX_CORPUS_ROOT: corpusRootPath,
 	};
 	execSync("uv run --no-sync python -m goalx_backend.cli migrate", {

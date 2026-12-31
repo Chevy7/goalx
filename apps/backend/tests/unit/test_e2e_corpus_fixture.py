@@ -217,3 +217,61 @@ def test_require_isolated_paths_guard(tmp_path: Path) -> None:
         db_path=tmp_path / "iso.db", corpus_root=tmp_path / "tree"
     )
     e2e_corpus.require_isolated_paths(isolated)  # 双显式隔离路径通过
+
+    from goalx_backend.db import resolve_checkpoint_db_path
+
+    # v2 catalog leak via inherited research_db_path must neither steer
+    # checkpoint resolution nor pass e2e-corpus isolation guards.
+    v2_root = tmp_path / "v2-data"
+    v2_workstation = v2_root / "workstation" / "workstation.sqlite"
+    v2_catalog = v2_root / "catalog" / "catalog.sqlite"
+    corpus_tree = tmp_path / "tree"
+
+    for mode in ("legacy", "auto"):
+        leaked = Settings.model_construct(
+            storage_mode=mode,
+            db_path=tmp_path / "iso.db",
+            research_db_path=v2_catalog,
+            corpus_root=corpus_tree,
+        )
+        assert (
+            resolve_checkpoint_db_path(corpus_tree, settings=leaked)
+            == corpus_tree / "checkpoint.db"
+        )
+        with pytest.raises(RuntimeError, match="research_db_path"):
+            e2e_corpus.require_isolated_paths(leaked)
+
+    # Canonical v2 runtime (non-legacy db_path) must still resolve to catalog.sqlite
+    v2_runtime = Settings.model_construct(
+        storage_mode="v2",
+        db_path=v2_workstation,
+        research_db_path=v2_catalog,
+        corpus_root=corpus_tree,
+    )
+    assert (
+        resolve_checkpoint_db_path(corpus_tree, settings=v2_runtime)
+        == v2_catalog.resolve()
+    )
+    with pytest.raises(RuntimeError, match="GOALX_STORAGE_MODE=v2"):
+        e2e_corpus.require_isolated_paths(v2_runtime)
+
+    v2_db_auto = Settings.model_construct(
+        storage_mode="auto",
+        db_path=v2_workstation,
+        research_db_path=tmp_path / "iso-research.db",
+        corpus_root=corpus_tree,
+    )
+    with pytest.raises(RuntimeError, match="db_path"):
+        e2e_corpus.require_isolated_paths(v2_db_auto)
+
+    # storage_mode="legacy" overrides even a v2 db_path during checkpoint resolution
+    v2_db_legacy = Settings.model_construct(
+        storage_mode="legacy",
+        db_path=v2_workstation,
+        research_db_path=tmp_path / "iso-research.db",
+        corpus_root=corpus_tree,
+    )
+    assert (
+        resolve_checkpoint_db_path(corpus_tree, settings=v2_db_legacy)
+        == corpus_tree / "checkpoint.db"
+    )
