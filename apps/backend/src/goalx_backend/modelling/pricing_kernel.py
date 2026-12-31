@@ -1285,6 +1285,140 @@ def _compute_kernel_sigma(  # noqa: PLR0913 显式赛事流动性分层与开球
     return sigma_p, mean_disp, max_age
 
 
+_ALR_PROB_FLOOR = 1e-9
+
+
+def _alr_from_simplex(probs: tuple[float, float, float]) -> tuple[float, float]:
+    """Map 1X2 simplex probability vector to 2D ALR coordinates (Draw reference)."""
+    c0 = max(probs[0], _ALR_PROB_FLOOR)
+    c1 = max(probs[1], _ALR_PROB_FLOOR)
+    c2 = max(probs[2], _ALR_PROB_FLOOR)
+    total = c0 + c1 + c2
+    p_h, p_d, p_a = c0 / total, c1 / total, c2 / total
+    return math.log(p_h / p_d), math.log(p_a / p_d)
+
+
+def _softmax_from_alr(theta: tuple[float, float]) -> tuple[float, float, float]:
+    """Numerically stable inverse ALR mapping from R^2 back to the 1X2 simplex."""
+    t1, t2 = theta
+    shift = max(t1, 0.0, t2)
+    e_h = math.exp(t1 - shift)
+    e_d = math.exp(-shift)
+    e_a = math.exp(t2 - shift)
+    total = e_h + e_d + e_a
+    return e_h / total, e_d / total, e_a / total
+
+
+def _alr_kalman_step(
+    theta: tuple[float, float],
+    cov: tuple[float, float, float, float],
+    probs: tuple[float, float, float],
+    *,
+    dt_min: float,
+    meas_var: float,
+) -> tuple[tuple[float, float], tuple[float, float, float, float]]:
+    """Single 2D ALR predict + radial soft-thresholding deadband Kalman update."""
+    t1, t2 = theta
+    p00, p01, p10, p11 = cov
+    q_dt = _NOWCAST_PROCESS_VAR_PER_MIN * max(0.0, dt_min)
+    pp00, pp01, pp10, pp11 = p00 + q_dt, p01, p10, p11 + q_dt
+    z1, z2 = _alr_from_simplex(probs)
+    nu1, nu2 = z1 - t1, z2 - t2
+    norm = math.hypot(nu1, nu2)
+    if norm <= _NOWCAST_DEADBAND_LOGIT:
+        return (t1, t2), (pp00, pp01, pp10, pp11)
+
+    scale = (norm - _NOWCAST_DEADBAND_LOGIT) / norm
+    ne1, ne2 = scale * nu1, scale * nu2
+    s00, s01, s10, s11 = pp00 + meas_var, pp01, pp10, pp11 + meas_var
+    inv_det = 1.0 / (s00 * s11 - s01 * s10)
+    si00, si01, si10, si11 = (
+        s11 * inv_det,
+        -s01 * inv_det,
+        -s10 * inv_det,
+        s00 * inv_det,
+    )
+    k00 = pp00 * si00 + pp01 * si10
+    k01 = pp00 * si01 + pp01 * si11
+    k10 = pp10 * si00 + pp11 * si10
+    k11 = pp10 * si01 + pp11 * si11
+    new_theta = (t1 + k00 * ne1 + k01 * ne2, t2 + k10 * ne1 + k11 * ne2)
+    np00 = (1.0 - k00) * pp00 - k01 * pp10
+    np01 = (1.0 - k00) * pp01 - k01 * pp11
+    np10 = -k10 * pp00 + (1.0 - k11) * pp10
+    np11 = -k10 * pp01 + (1.0 - k11) * pp11
+    sym = 0.5 * (np01 + np10)
+    return new_theta, (np00, sym, sym, np11)
+
+
+def _kalman_alr_1x2_filter(
+    events: Sequence[tuple[datetime, AnchorTier, tuple[float, float, float]]],
+) -> tuple[
+    tuple[float, float, float],
+    tuple[float, float, float],
+    tuple[int, int, int],
+    tuple[int, int, int],
+]:
+    """2D ALR simplex radial-deadband Kalman filter over sharp 1X2 quotes."""
+    ordered = sorted(events, key=lambda item: (item[0], _SHARP_FAMILY_ORDER[item[1]]))
+    t0, fam0, p0 = ordered[0]
+    theta = _alr_from_simplex(p0)
+    r0 = _NOWCAST_MEAS_VAR[fam0]
+    cov = (r0, 0.0, 0.0, r0)
+    t_prev = t0
+    traj: list[tuple[datetime, tuple[float, float, float]]] = [
+        (t0, _softmax_from_alr(theta))
+    ]
+    fam_stats: dict[AnchorTier, list[tuple[datetime, tuple[float, float, float]]]] = {
+        fam0: [(t0, p0)]
+    }
+
+    for obs, fam, probs in ordered[1:]:
+        theta, cov = _alr_kalman_step(
+            theta,
+            cov,
+            probs,
+            dt_min=(obs - t_prev).total_seconds() / 60.0,
+            meas_var=_NOWCAST_MEAS_VAR[fam],
+        )
+        t_prev = obs
+        traj.append((obs, _softmax_from_alr(theta)))
+        fam_stats.setdefault(fam, []).append((obs, probs))
+
+    t_end, p_end = traj[-1]
+    t_base, p_base = traj[0]
+    for ts, prob_val in traj:
+        if (t_end - ts).total_seconds() >= 900.0:  # noqa: PLR2004
+            t_base, p_base = ts, prob_val
+        else:
+            break
+    elapsed_min = max(15.0, (t_end - t_base).total_seconds() / 60.0)
+    factor = 100.0 * (15.0 / elapsed_min)
+    vels = (
+        (p_end[0] - p_base[0]) * factor,
+        (p_end[1] - p_base[1]) * factor,
+        (p_end[2] - p_base[2]) * factor,
+    )
+
+    sync_pos = [0, 0, 0]
+    sync_neg = [0, 0, 0]
+    for series in fam_stats.values():
+        if len(series) < 2:  # noqa: PLR2004
+            continue
+        for idx in range(3):
+            delta = series[-1][1][idx] - series[0][1][idx]
+            if delta >= _NOWCAST_SYNC_MIN_PP:
+                sync_pos[idx] += 1
+            elif delta <= -_NOWCAST_SYNC_MIN_PP:
+                sync_neg[idx] += 1
+    return (
+        p_end,
+        vels,
+        (sync_pos[0], sync_pos[1], sync_pos[2]),
+        (sync_neg[0], sync_neg[1], sync_neg[2]),
+    )
+
+
 def _kalman_deadband_filter(
     events: Sequence[tuple[datetime, AnchorTier, float]],
 ) -> tuple[float, float, int, int]:
@@ -1338,15 +1472,11 @@ def _collect_sharp_1x2_events(
     window_start: datetime,
     cutoff: datetime,
 ) -> tuple[
-    list[tuple[datetime, AnchorTier, float]],
-    list[tuple[datetime, AnchorTier, float]],
-    list[tuple[datetime, AnchorTier, float]],
+    list[tuple[datetime, AnchorTier, tuple[float, float, float]]],
     int,
 ]:
     filtered_future = 0
-    ev_h: list[tuple[datetime, AnchorTier, float]] = []
-    ev_d: list[tuple[datetime, AnchorTier, float]] = []
-    ev_a: list[tuple[datetime, AnchorTier, float]] = []
+    events: list[tuple[datetime, AnchorTier, tuple[float, float, float]]] = []
     for q in quotes:
         obs = _require_aware_utc(q.observed_at, "Book1X2Quote.observed_at")
         if obs > cutoff:
@@ -1365,10 +1495,8 @@ def _collect_sharp_1x2_events(
             continue
         tier, _ = classified
         probs = shin_implied((q.home_odds, q.draw_odds, q.away_odds))
-        ev_h.append((obs, tier, probs[0]))
-        ev_d.append((obs, tier, probs[1]))
-        ev_a.append((obs, tier, probs[2]))
-    return ev_h, ev_d, ev_a, filtered_future
+        events.append((obs, tier, (probs[0], probs[1], probs[2])))
+    return events, filtered_future
 
 
 def _collect_sharp_line_events(
@@ -1428,28 +1556,26 @@ def run_sharp_nowcaster(
         raise ValueError(f"window_minutes 必须为正有限数: {window_minutes}")
     window_start = cut_utc - timedelta(minutes=window_minutes)
 
-    ev_h, ev_d, ev_a, f_1x2 = _collect_sharp_1x2_events(
-        quotes_1x2, window_start, cut_utc
-    )
+    ev_1x2, f_1x2 = _collect_sharp_1x2_events(quotes_1x2, window_start, cut_utc)
     ev_ah, f_ah = _collect_sharp_line_events(quotes_ah, window_start, cut_utc)
     ev_ou, f_ou = _collect_sharp_line_events(quotes_ou, window_start, cut_utc)
 
-    active_set = {item[1] for item in (*ev_h, *ev_ah, *ev_ou)}
+    active_set = {item[1] for item in (*ev_1x2, *ev_ah, *ev_ou)}
     active_families = tuple(sorted(active_set, key=lambda t: _SHARP_FAMILY_ORDER[t]))
     velocities: dict[str, float] = {}
     sync_by_channel: list[tuple[float, int, int]] = []
 
     latent_1x2: dict[str, float] | None = None
-    if ev_h:
-        raw_h, vh, ph, nh = _kalman_deadband_filter(ev_h)
-        raw_d, vd, pd, nd = _kalman_deadband_filter(ev_d)
-        raw_a, va, pa, na = _kalman_deadband_filter(ev_a)
-        total = raw_h + raw_d + raw_a
-        latent_1x2 = {"h": raw_h / total, "d": raw_d / total, "a": raw_a / total}
-        velocities["1x2_h"] = round(vh, 6)
-        velocities["1x2_d"] = round(vd, 6)
-        velocities["1x2_a"] = round(va, 6)
-        sync_by_channel.extend([(vh, ph, nh), (vd, pd, nd), (va, pa, na)])
+    if ev_1x2:
+        p_end_1x2, vels_1x2, sync_pos_1x2, sync_neg_1x2 = _kalman_alr_1x2_filter(ev_1x2)
+        latent_1x2 = {"h": p_end_1x2[0], "d": p_end_1x2[1], "a": p_end_1x2[2]}
+        velocities["1x2_h"] = vels_1x2[0]
+        velocities["1x2_d"] = vels_1x2[1]
+        velocities["1x2_a"] = vels_1x2[2]
+        for idx in range(3):
+            sync_by_channel.append(
+                (vels_1x2[idx], sync_pos_1x2[idx], sync_neg_1x2[idx])
+            )
 
     latent_ah: float | None = None
     if ev_ah:
