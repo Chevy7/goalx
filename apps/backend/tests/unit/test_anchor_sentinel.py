@@ -654,13 +654,15 @@ def _write_lock_held_elsewhere(path: Path, seconds: float) -> Iterator[None]:
 _SHORT_WAIT_MS = 200  # 「缺省等待」按比例缩短后的等锁上限（见 _short_wait_connect）
 
 
-def _short_wait_connect(path: Path, *, readonly: bool = False) -> sqlite3.Connection:
+def _short_wait_connect(
+    path: Path, *, readonly: bool = False, writable_peers: bool = False
+) -> sqlite3.Connection:
     """``db.connect`` 的连接，只把缺省等锁等待压到 ``_SHORT_WAIT_MS``。
 
     只给被测那一拍自己开的连接用（它经 ``tasks.connect`` 取连接）——不动
     标准库 ``sqlite3.connect``，测试里的建库连接与持锁连接照常。
     """
-    conn = connect(path, readonly=readonly)
+    conn = connect(path, readonly=readonly, writable_peers=writable_peers)
     conn.execute(f"PRAGMA busy_timeout = {_SHORT_WAIT_MS}")
     return conn
 

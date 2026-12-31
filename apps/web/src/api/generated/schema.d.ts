@@ -2448,6 +2448,29 @@ export interface components {
             hit_rate: number;
         };
         /**
+         * CalibrationHealthView
+         * @description Signed OOF CalibrationArtifact health and expiry sentinel.
+         */
+        CalibrationHealthView: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "healthy" | "expiring_soon" | "expired_fail_closed" | "missing" | "version_mismatch";
+            /** Diagnostic Only */
+            diagnostic_only: boolean;
+            /** Artifact Version */
+            artifact_version: string | null;
+            /** Sha256 */
+            sha256: string | null;
+            /** Expires At */
+            expires_at: string | null;
+            /** Remaining Hours */
+            remaining_hours: number | null;
+            /** Reason */
+            reason: string | null;
+        };
+        /**
          * CanonicalSelectionValuation
          * @description The only priced, versioned fixed-odds selection consumed by the application.
          */
@@ -3154,6 +3177,13 @@ export interface components {
             anchor_book_count: number;
             /** Blocking Reason Code */
             blocking_reason_code: string;
+            /** Reference Source */
+            reference_source?: string | null;
+            /**
+             * Outage Alert
+             * @default false
+             */
+            outage_alert: boolean;
         };
         /**
          * DiskStatusView
@@ -4684,6 +4714,7 @@ export interface components {
             watermarks: components["schemas"]["WatermarkItemView"][];
             quarantine: components["schemas"]["QuarantineSummaryView"];
             disk: components["schemas"]["DiskStatusView"];
+            calibration: components["schemas"]["CalibrationHealthView"];
             channels: components["schemas"]["AlertChannelsView"];
             /** Recent Alerts */
             recent_alerts: components["schemas"]["OpsAlertEventView"][];

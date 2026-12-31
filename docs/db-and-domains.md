@@ -488,8 +488,6 @@ erDiagram
     intel_observations }|--|| fixtures : fixture_id
     market_baseline_snapshots }|--|| fixtures : fixture_id
     match_codes }|--|| fixtures : fixture_id
-    odds_snapshots }|--|| selections : market_code
-    odds_snapshots }|--|| selections : selection_code
     odds_snapshots }o--|| quote_observations : observation_id
     odds_snapshots }|--|| fixtures : fixture_id
     parlay_formula_tables }o--|| quote_observations : first_observation_id
@@ -679,8 +677,8 @@ append-only 触发器：`source_match_link_events_no_delete`、`source_match_lin
 | --- | --- | --- |
 | `id` | INTEGER | PK |
 | `fixture_id` | INTEGER | NOT NULL，FK→fixtures.id |
-| `market_code` | TEXT | NOT NULL，FK→selections.market_code |
-| `selection_code` | TEXT | NOT NULL，FK→selections.code |
+| `market_code` | TEXT | NOT NULL |
+| `selection_code` | TEXT | NOT NULL |
 | `source` | TEXT | NOT NULL |
 | `purpose` | TEXT | NOT NULL，DEFAULT 'live_capture' |
 | `odds` | REAL | NOT NULL |

@@ -424,6 +424,8 @@ test("G5 Option A: Unpriced diagnostic_reference renders grayscale blocking badg
 					raw_price_delta_pct: 0.048,
 					anchor_book_count: 2,
 					blocking_reason_code: "calibration_missing",
+					reference_source: null,
+					outage_alert: false,
 				},
 			},
 		],
