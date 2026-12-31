@@ -495,6 +495,8 @@ def get_today_fixtures(  # noqa: PLR0913
 def prewarm_live_today_cache(settings: Settings) -> None:
     """Populate the default homepage `/fixtures/today` cache entry using readonly DB."""
     start = fx_store.business_date_or_today(None)
+    moment, moment_iso = _resolve_as_of(None)
+    utc_start, utc_end, eff_days = _rolling_window_bounds(moment, "24h", 3)
     conn = db_connect(settings.db_path, readonly=True)
     try:
         cache_key = _live_today_cache_key(
@@ -506,29 +508,27 @@ def prewarm_live_today_cache(settings: Settings) -> None:
             normalized_leagues=(),
             include_all_markets=False,
         )
+        today.cached_live_today_rows(
+            cache_key,
+            lambda: _build_today_pre_venue(
+                conn,
+                settings,
+                start=start,
+                days=3,
+                eff_days=eff_days,
+                moment=moment,
+                moment_iso=moment_iso,
+                as_of=None,
+                utc_start=utc_start,
+                utc_end=utc_end,
+                comp_list=None,
+                include_all_markets=False,
+            ),
+            ttl_seconds=60.0,
+            stale_ttl_seconds=0.0,
+        )
     finally:
         conn.close()
-    today.cached_live_today_rows(
-        cache_key,
-        lambda: _build_today_pre_venue_isolated(
-            settings,
-            start=start,
-            days=3,
-            window="24h",
-            comp_list=None,
-            include_all_markets=False,
-        ),
-        ttl_seconds=60.0,
-        stale_ttl_seconds=900.0,
-        async_builder=lambda: _build_today_pre_venue_isolated(
-            settings,
-            start=start,
-            days=3,
-            window="24h",
-            comp_list=None,
-            include_all_markets=False,
-        ),
-    )
 
 
 @router.get(
@@ -600,7 +600,7 @@ def get_no_candidate_attribution(
                 include_all_markets=False,
             ),
             ttl_seconds=300.0,
-            stale_ttl_seconds=900.0,
+            stale_ttl_seconds=300.0,
             async_builder=lambda: _build_today_pre_venue_isolated(
                 settings,
                 start=start,

@@ -706,6 +706,14 @@ def _run_srct_shift_post_beat(resolved: Settings, payload: dict[str, object]) ->
 
 def _srct_shift_post_beat_worker(settings: Settings) -> dict[str, object]:
     """Run post-beat mapping_sync + incremental remat in an isolated spawn child."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    target = 32768
+    desired = target if hard == resource.RLIM_INFINITY else min(target, hard)
+    if desired > soft:
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (desired, hard))
+        except (ValueError, OSError):
+            pass
     out: dict[str, object] = {}
     try:
         out["mapping_sync"] = mapping_sync(settings=settings)

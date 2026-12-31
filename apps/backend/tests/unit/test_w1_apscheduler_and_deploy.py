@@ -566,6 +566,10 @@ class _NoopScheduler:
         self.store = store
         self.started = False
         self.stopped = False
+        self.post_job_hook: object = None
+
+    def set_post_job_hook(self, hook: object) -> None:
+        self.post_job_hook = hook
 
     def start(self) -> None:
         self.started = True
@@ -621,3 +625,61 @@ def test_ensure_open_file_limit_and_post_job_hook(
         assert seen == ["hook-job"]
     finally:
         store.close()
+
+
+def test_background_prewarmer_coalesces_skips_watchdog_and_rolls_back(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from goalx_backend import main as main_mod
+    from goalx_backend.config import Settings
+
+    settings = Settings(
+        _env_file=None,
+        db_path=tmp_path / "p.db",
+        corpus_root=tmp_path / "corpus",
+        enable_embedded_scheduler=False,
+    )
+    entered = threading.Event()
+    release = threading.Event()
+    calls = 0
+
+    def _fake_prewarm(_cfg: Settings) -> None:
+        nonlocal calls
+        calls += 1
+        entered.set()
+        release.wait(timeout=5.0)
+
+    monkeypatch.setattr(main_mod, "_startup_prewarm", _fake_prewarm)
+    pw = main_mod._BackgroundPrewarmer(settings)
+    pw.trigger("stack-watchdog")
+    assert calls == 0
+
+    pw.trigger("srct-shift")
+    assert entered.wait(timeout=5.0)
+    pw.trigger("polymarket-shadow")
+    pw.trigger("fotmob-sync")
+    release.set()
+    pw.stop(timeout=5.0)
+    # stop() suppresses queued pending run after active call finishes.
+    assert calls == 1
+
+    # Thread.start() failure rolls back _active so subsequent trigger works.
+    pw2 = main_mod._BackgroundPrewarmer(settings)
+    orig_start = threading.Thread.start
+    fail_once = [True]
+
+    def _flaky_start(self: threading.Thread) -> None:
+        if fail_once[0]:
+            fail_once[0] = False
+            raise RuntimeError("can't start new thread")
+        orig_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", _flaky_start)
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        pw2.trigger("srct-shift")
+    assert pw2._active is False
+    monkeypatch.setattr(threading.Thread, "start", orig_start)
+    pw2.trigger("srct-shift")
+    pw2.stop(timeout=5.0)
+    assert calls == 2
