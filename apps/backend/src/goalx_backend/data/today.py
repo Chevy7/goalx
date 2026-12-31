@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Literal, NamedTuple
 
+from loguru import logger
 from pydantic import BaseModel, Field
 
 from goalx_backend import odds_math as om
@@ -349,11 +350,13 @@ _LIVE_CACHE_ENTRIES: OrderedDict[
     LiveTodayCacheKey, tuple[float, list[TodayFixtureView]]
 ] = OrderedDict()
 _LIVE_CACHE_INFLIGHT: dict[LiveTodayCacheKey, _InflightFlight] = {}
+_LIVE_CACHE_EPOCH: list[int] = [0]
 
 
 def reset_live_today_cache() -> None:
     """Clear all cached live `/fixtures/today` snapshots."""
     with _LIVE_CACHE_LOCK:
+        _LIVE_CACHE_EPOCH[0] += 1
         _LIVE_CACHE_ENTRIES.clear()
         _LIVE_CACHE_INFLIGHT.clear()
 
@@ -372,24 +375,85 @@ def _live_cache_get_unlocked(
     return None
 
 
-def cached_live_today_rows(
+def _store_live_cache_entry_unlocked(
+    key: LiveTodayCacheKey,
+    frozen_copy: list[TodayFixtureView],
+    epoch: int,
+) -> None:
+    if _LIVE_CACHE_EPOCH[0] != epoch:
+        return
+    _LIVE_CACHE_ENTRIES[key] = (time.monotonic(), frozen_copy)
+    _LIVE_CACHE_ENTRIES.move_to_end(key)
+    while len(_LIVE_CACHE_ENTRIES) > _LIVE_CACHE_MAXSIZE:
+        _LIVE_CACHE_ENTRIES.popitem(last=False)
+
+
+def _run_swr_refresh(
+    key: LiveTodayCacheKey,
+    async_builder: Callable[[], list[TodayFixtureView]],
+    flight: _InflightFlight,
+    epoch: int,
+) -> None:
+    try:
+        built = async_builder()
+        frozen_copy = [item.model_copy(deep=True) for item in built]
+        with _LIVE_CACHE_LOCK:
+            _store_live_cache_entry_unlocked(key, frozen_copy, epoch)
+    except Exception as exc:
+        flight.error = exc
+        logger.warning("live today background refresh failed: {}", exc)
+    finally:
+        with _LIVE_CACHE_LOCK:
+            if _LIVE_CACHE_INFLIGHT.get(key) is flight:
+                _LIVE_CACHE_INFLIGHT.pop(key, None)
+            flight.event.set()
+
+
+def cached_live_today_rows(  # noqa: C901, PLR0912
     key: LiveTodayCacheKey,
     builder: Callable[[], list[TodayFixtureView]],
     *,
     ttl_seconds: float = 30.0,
+    stale_ttl_seconds: float = 0.0,
+    async_builder: Callable[[], list[TodayFixtureView]] | None = None,
 ) -> list[TodayFixtureView]:
-    """Thread-safe LRU snapshot cache with single-flight cold-miss coalescing."""
+    """Thread-safe LRU snapshot cache with single-flight coalescing & same-key SWR."""
     while True:
         with _LIVE_CACHE_LOCK:
-            cached = _live_cache_get_unlocked(key, ttl_seconds)
-            if cached is not None:
-                return cached
+            hit = _LIVE_CACHE_ENTRIES.get(key)
+            if hit is not None:
+                created_at, stored = hit
+                age = time.monotonic() - created_at
+                if age <= ttl_seconds:
+                    _LIVE_CACHE_ENTRIES.move_to_end(key)
+                    return [item.model_copy(deep=True) for item in stored]
+                if (
+                    stale_ttl_seconds > 0.0
+                    and async_builder is not None
+                    and age <= (ttl_seconds + stale_ttl_seconds)
+                ):
+                    stale_copy = [item.model_copy(deep=True) for item in stored]
+                    _LIVE_CACHE_ENTRIES.move_to_end(key)
+                    if key not in _LIVE_CACHE_INFLIGHT:
+                        flight = _InflightFlight(event=threading.Event())
+                        _LIVE_CACHE_INFLIGHT[key] = flight
+                        epoch = _LIVE_CACHE_EPOCH[0]
+                        threading.Thread(
+                            target=_run_swr_refresh,
+                            args=(key, async_builder, flight, epoch),
+                            name="goalx-today-swr",
+                            daemon=True,
+                        ).start()
+                    return stale_copy
+                _LIVE_CACHE_ENTRIES.pop(key, None)
             flight = _LIVE_CACHE_INFLIGHT.get(key)
             if flight is None:
                 flight = _InflightFlight(event=threading.Event())
                 _LIVE_CACHE_INFLIGHT[key] = flight
+                epoch = _LIVE_CACHE_EPOCH[0]
                 is_leader = True
             else:
+                epoch = _LIVE_CACHE_EPOCH[0]
                 is_leader = False
         if not is_leader:
             if flight.event.wait(timeout=30.0) and flight.error is not None:
@@ -403,17 +467,15 @@ def cached_live_today_rows(
             built = builder()
             frozen_copy = [item.model_copy(deep=True) for item in built]
             with _LIVE_CACHE_LOCK:
-                _LIVE_CACHE_ENTRIES[key] = (time.monotonic(), frozen_copy)
-                _LIVE_CACHE_ENTRIES.move_to_end(key)
-                while len(_LIVE_CACHE_ENTRIES) > _LIVE_CACHE_MAXSIZE:
-                    _LIVE_CACHE_ENTRIES.popitem(last=False)
+                _store_live_cache_entry_unlocked(key, frozen_copy, epoch)
             return [item.model_copy(deep=True) for item in frozen_copy]
         except BaseException as exc:
             flight.error = exc
             raise
         finally:
             with _LIVE_CACHE_LOCK:
-                _LIVE_CACHE_INFLIGHT.pop(key, None)
+                if _LIVE_CACHE_INFLIGHT.get(key) is flight:
+                    _LIVE_CACHE_INFLIGHT.pop(key, None)
                 flight.event.set()
 
 

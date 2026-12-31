@@ -7,6 +7,7 @@ import contextlib
 import importlib
 import multiprocessing
 import os
+import resource
 import threading
 import time
 from collections.abc import Callable
@@ -27,6 +28,22 @@ __all__ = [
 DEFAULT_SUBPROCESS_MAX_WORKERS: Final[int] = 2
 MAX_SUBPROCESS_WORKERS: Final[int] = 4
 DEFAULT_SUBPROCESS_MAX_TASKS_PER_CHILD: Final[int] = 10
+DEFAULT_NOFILE_SOFT_LIMIT: Final[int] = 32768
+
+
+def ensure_open_file_limit(target: int = DEFAULT_NOFILE_SOFT_LIMIT) -> tuple[int, int]:
+    """Raise child process RLIMIT_NOFILE soft limit up to `min(target, hard)`."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft >= target:
+        return soft, hard
+    desired = target if hard == resource.RLIM_INFINITY else min(target, hard)
+    if desired <= soft:
+        return soft, hard
+    try:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (desired, hard))
+    except (ValueError, OSError):
+        return soft, hard
+    return desired, hard
 
 
 def _configured_max_workers() -> int:
@@ -53,6 +70,7 @@ def _configured_max_tasks_per_child() -> int:
 
 def run_entrypoint(entrypoint: str) -> dict[str, object]:
     """Import `module:attr` in a child process and call it with zero arguments."""
+    ensure_open_file_limit()
     module_name, sep, attr_name = entrypoint.partition(":")
     if not sep or not module_name or not attr_name:
         raise ValueError(f"invalid entrypoint {entrypoint!r}: expected 'module:attr'")

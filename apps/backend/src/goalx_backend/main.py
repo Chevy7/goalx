@@ -147,6 +147,48 @@ class StatusResponse(BaseModel):
     environment: Environment
 
 
+class _BackgroundPrewarmer:
+    """Coalesce startup & post-job read-cache prewarm onto at most one thread."""
+
+    def __init__(self, resolved: Settings) -> None:
+        self._resolved = resolved
+        self._lock = threading.Lock()
+        self._active = False
+        self._pending = False
+        self._stopped = False
+
+    def trigger(self, job_key: str) -> None:
+        if job_key == "stack-watchdog":
+            return
+        with self._lock:
+            if self._stopped:
+                return
+            if self._active:
+                self._pending = True
+                return
+            self._active = True
+            self._pending = False
+        threading.Thread(
+            target=self._run_loop,
+            name="goalx-cache-prewarm",
+            daemon=True,
+        ).start()
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stopped = True
+            self._pending = False
+
+    def _run_loop(self) -> None:
+        while True:
+            _startup_prewarm(self._resolved)
+            with self._lock:
+                if self._stopped or not self._pending:
+                    self._active = False
+                    return
+                self._pending = False
+
+
 def _startup_prewarm(resolved: Settings) -> None:
     """Best-effort daemon prewarm for homepage and sentinel read caches."""
     try:
@@ -169,6 +211,7 @@ async def _run_lifespan(app: FastAPI, resolved: Settings) -> AsyncGenerator[None
     )
     log_startup_fingerprint()
     scheduler: EmbeddedScheduler | None = None
+    prewarmer: _BackgroundPrewarmer | None = None
     store: CorpusStore | None = None
     lock_acquired = False
     app.state.scheduler = None
@@ -183,16 +226,16 @@ async def _run_lifespan(app: FastAPI, resolved: Settings) -> AsyncGenerator[None
             store = CorpusStore(resolved.corpus_root)
             selected = select_jobs(resolved.scheduler_only)
             scheduler = EmbeddedScheduler(selected, store)
+            prewarmer = _BackgroundPrewarmer(resolved)
+            if hasattr(scheduler, "set_post_job_hook"):
+                scheduler.set_post_job_hook(prewarmer.trigger)
             scheduler.start()
             app.state.scheduler = scheduler
-            threading.Thread(
-                target=_startup_prewarm,
-                args=(resolved,),
-                name="goalx-startup-prewarm",
-                daemon=True,
-            ).start()
+            prewarmer.trigger("startup")
         yield
     finally:
+        if prewarmer is not None:
+            prewarmer.stop()
         if scheduler is not None:
             await scheduler.stop()
         if store is not None:

@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Literal
 
 DEFAULT_LAUNCHAGENT_LABEL = "org.goalx.workstation"
+DEFAULT_SOFT_NOFILE = 32768
+DEFAULT_HARD_NOFILE = 61440
 DEFAULT_LAUNCHAGENT_PLIST = Path(
     f"~/Library/LaunchAgents/{DEFAULT_LAUNCHAGENT_LABEL}.plist"
 ).expanduser()
@@ -79,6 +81,8 @@ def render_launchagent_plist(cfg: MacOSDeployConfig) -> bytes:
         "EnvironmentVariables": env,
         "RunAtLoad": True,
         "KeepAlive": True,
+        "SoftResourceLimits": {"NumberOfFiles": DEFAULT_SOFT_NOFILE},
+        "HardResourceLimits": {"NumberOfFiles": DEFAULT_HARD_NOFILE},
         "StandardOutPath": str(log_dir / "goalx-server.log"),
         "StandardErrorPath": str(log_dir / "goalx-server.err.log"),
     }

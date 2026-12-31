@@ -1072,3 +1072,62 @@ def test_gap_fill_truncated_tail_marks_source_payload_invalid(tmp_path: Path) ->
     )
     assert stats.gap_status == "source_payload_invalid"
     assert "source_payload_invalid" in stats.failed["gap_fill"]
+
+
+def test_srct_shift_post_beat_runs_in_isolated_child_and_degrades_on_broken_pool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Default post-beat runs via spawn child and degrades on BrokenProcessPool."""
+    from concurrent.futures.process import BrokenProcessPool
+
+    from goalx_backend import tasks
+
+    settings = Settings(
+        corpus_root=tmp_path / "corpus",
+        db_path=tmp_path / "goalx.db",
+        research_db_path=tmp_path / "research.db",
+    )
+    monkeypatch.setattr(
+        tasks.srct_shift, "run_shift", lambda *a, **k: srct_shift.ShiftStats()
+    )
+
+    child_calls: list[tuple[object, Settings]] = []
+
+    def _fake_child(fn: object, cfg: Settings) -> dict[str, object]:
+        child_calls.append((fn, cfg))
+        return {
+            "mapping_sync": {"linked": 2},
+            "remat": {"mode": "skip"},
+        }
+
+    monkeypatch.setattr(tasks, "_run_segment_in_child", _fake_child)
+    payload = tasks.srct_shift_run(no_window=True, settings=settings, client=_client())
+    assert len(child_calls) == 1
+    assert child_calls[0][0] is tasks._srct_shift_post_beat_worker
+    assert payload["mapping_sync"] == {"linked": 2}
+    assert payload["remat"] == {"mode": "skip"}
+
+    def _broken_child(_fn: object, _cfg: Settings) -> dict[str, object]:
+        raise BrokenProcessPool("child killed")
+
+    monkeypatch.setattr(tasks, "_run_segment_in_child", _broken_child)
+    degraded = tasks.srct_shift_run(no_window=True, settings=settings, client=_client())
+    assert "post_beat_child_lost" in str(degraded["mapping_sync"]["degraded"])
+    assert "post_beat_child_lost" in str(degraded["remat"]["degraded"])
+
+    # Direct worker invocation returns both keys on I/O/EOF errors.
+    def _boom_map(*, settings: Settings) -> dict[str, object]:
+        assert settings is settings_arg
+        raise OSError("torn gzip")
+
+    def _boom_remat(*, allow_full: bool, settings: Settings) -> dict[str, object]:
+        assert allow_full is False
+        assert settings is settings_arg
+        raise EOFError("eof")
+
+    settings_arg = settings
+    monkeypatch.setattr(tasks, "mapping_sync", _boom_map)
+    monkeypatch.setattr(tasks, "srct_remat_run", _boom_remat)
+    worker_out = tasks._srct_shift_post_beat_worker(settings_arg)
+    assert "torn gzip" in str(worker_out["mapping_sync"]["degraded"])
+    assert "eof" in str(worker_out["remat"]["degraded"])

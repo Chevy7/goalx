@@ -206,6 +206,8 @@ def test_deploy_macos_plist_and_cli_lifecycle(
     env = parsed["EnvironmentVariables"]
     assert env["GOALX_ENABLE_EMBEDDED_SCHEDULER"] == "1"
     assert all("PREFECT" not in key for key in env)
+    assert parsed["SoftResourceLimits"] == {"NumberOfFiles": 32768}
+    assert parsed["HardResourceLimits"] == {"NumberOfFiles": 61440}
 
     pre = deploy_macos(cfg, mode="precheck")
     assert pre["mode"] == "precheck"
@@ -503,6 +505,14 @@ def test_plist_env_activates_settings_and_lifespan_starts_resume_only(
     jobs = datasets.build_scheduled_jobs()
     assert jobs["srct-night"].heavy is False
     assert jobs["srct-remat"].heavy is True
+    assert jobs["fotmob-sync"].heavy is True
+    assert jobs["polymarket-shadow"].heavy is True
+    assert jobs["weather-sync"].heavy is True
+
+    all_jobs = schedules.build_jobs()
+    assert all_jobs["daily-wrap"].heavy is True
+    assert all_jobs["draw-results-sync"].heavy is True
+    assert all_jobs["draw-results-sweep"].heavy is True
 
     # select_jobs(None) must ONLY return RESUME_DEPLOYMENTS (no DEAD jobs!)
     default_keys = {j.key for j in schedules.select_jobs(None)}
@@ -562,3 +572,52 @@ class _NoopScheduler:
 
     async def stop(self) -> None:
         self.stopped = True
+
+
+def test_ensure_open_file_limit_and_post_job_hook(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import resource
+
+    from goalx_backend import subprocess_pool
+
+    applied: list[tuple[int, int]] = []
+    monkeypatch.setattr(resource, "getrlimit", lambda _res: (256, 61440))
+    monkeypatch.setattr(
+        resource, "setrlimit", lambda _res, limits: applied.append(limits)
+    )
+    assert server.ensure_open_file_limit(32768) == (32768, 61440)
+    assert subprocess_pool.ensure_open_file_limit(32768) == (32768, 61440)
+    assert applied == [(32768, 61440), (32768, 61440)]
+
+    # Hard cap smaller than target clamps cleanly.
+    applied.clear()
+    monkeypatch.setattr(resource, "getrlimit", lambda _res: (256, 4096))
+    assert server.ensure_open_file_limit(32768) == (4096, 4096)
+    assert applied == [(4096, 4096)]
+
+    # Post-job hook fires on success and swallows hook exceptions.
+    store = CorpusStore(tmp_path / "hook_corpus")
+    seen: list[str] = []
+    try:
+        job = ScheduledJob(
+            key="hook-job",
+            name="protocol-v1",
+            job_name="hook-job",
+            cron="0 10 * * *",
+            timezone="Asia/Shanghai",
+            func=lambda: {"ok": True},
+            entrypoint=f"{__name__}:_sample_pid_job",
+        )
+        sched = schedules.EmbeddedScheduler([job], store, auto_catchup=False)
+
+        def _hook(key: str) -> None:
+            seen.append(key)
+            raise RuntimeError("boom")
+
+        sched.set_post_job_hook(_hook)
+        assert asyncio.run(sched.execute_job(job)) is True
+        assert seen == ["hook-job"]
+    finally:
+        store.close()
