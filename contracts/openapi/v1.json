@@ -733,6 +733,63 @@
         }
       }
     },
+    "/api/v1/fixtures/{fixture_id}/venue-routing": {
+      "get": {
+        "tags": [
+          "fixtures"
+        ],
+        "summary": "单场三场域策略路由对照卡(竞彩/传统足彩池/Polymarket, 只读)",
+        "description": "并列返回同一 Fixture 在三大场域的最优博弈策略路由（严格只读，零下单）。",
+        "operationId": "get_fixture_venue_routing_api_v1_fixtures__fixture_id__venue_routing_get",
+        "parameters": [
+          {
+            "name": "fixture_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Fixture Id"
+            }
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "PIT 截止时点(带时区 ISO);默认当前时刻",
+              "title": "As Of"
+            },
+            "description": "PIT 截止时点(带时区 ISO);默认当前时刻"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreeVenueRoutingView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "fixture 不存在"
+          },
+          "422": {
+            "description": "as_of 缺少时区信息或格式非法"
+          }
+        }
+      }
+    },
     "/api/v1/markets/goals": {
       "get": {
         "tags": [
@@ -3797,6 +3854,126 @@
           },
           "422": {
             "description": "as_of 缺少时区信息或格式非法"
+          }
+        }
+      }
+    },
+    "/api/v1/polymarket/markout-lab": {
+      "get": {
+        "tags": [
+          "polymarket"
+        ],
+        "summary": "Polymarket 只读 Maker/Taker 双模因果 Markout 回放实验室",
+        "description": "只读查询已录制 L2 + ``trades`` 磁带并执行因果延迟防作弊回放。\n\n无录制磁带或缺少尖锐书商因果序列时诚实返回 ``status=\"insufficient_tape\"``\n与空成交列表（严禁造假成交）。",
+        "operationId": "get_polymarket_markout_lab_api_v1_polymarket_markout_lab_get",
+        "parameters": [
+          {
+            "name": "market_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "指定 Polymarket market_id",
+              "title": "Market Id"
+            },
+            "description": "指定 Polymarket market_id"
+          },
+          {
+            "name": "fixture_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "按 fixture_id 过滤",
+              "title": "Fixture Id"
+            },
+            "description": "按 fixture_id 过滤"
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "PIT 截止时点(带时区 ISO)",
+              "title": "As Of"
+            },
+            "description": "PIT 截止时点(带时区 ISO)"
+          },
+          {
+            "name": "cancel_latency_seconds",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "Maker 撤单物理延迟(秒，必须 > 0)",
+              "default": 2.0,
+              "title": "Cancel Latency Seconds"
+            },
+            "description": "Maker 撤单物理延迟(秒，必须 > 0)"
+          },
+          {
+            "name": "reaction_delay_seconds",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "Taker 吃单物理反应延迟(秒，必须 > 0)",
+              "default": 2.0,
+              "title": "Reaction Delay Seconds"
+            },
+            "description": "Taker 吃单物理反应延迟(秒，必须 > 0)"
+          },
+          {
+            "name": "order_size_usdc",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "Maker 单笔被动挂单名义规模(USDC)",
+              "default": 100.0,
+              "title": "Order Size Usdc"
+            },
+            "description": "Maker 单笔被动挂单名义规模(USDC)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolymarketMarkoutLabResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "延迟参数非正或 as_of 缺少时区"
           }
         }
       }
@@ -10360,6 +10537,140 @@
         "title": "IntelQuality",
         "description": "情报质量列（报告列不设门槛）。"
       },
+      "JingcaiRoutingCardView": {
+        "properties": {
+          "listed": {
+            "type": "boolean",
+            "title": "Listed",
+            "default": false
+          },
+          "sale_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sale State"
+          },
+          "is_single": {
+            "type": "boolean",
+            "title": "Is Single",
+            "default": false
+          },
+          "business_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Business Date"
+          },
+          "had_odds": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SelectionTriple"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hhad_goal_line": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hhad Goal Line"
+          },
+          "hhad_odds": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SelectionTriple"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "best_ev_lower": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best Ev Lower"
+          },
+          "best_selection": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best Selection"
+          },
+          "cross_pool_route": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "direct",
+                  "dominant_synthetic_route"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cross Pool Route"
+          },
+          "cross_pool_advantage_yuan": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cross Pool Advantage Yuan"
+          },
+          "parlay_advice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parlay Advice"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "JingcaiRoutingCardView",
+        "description": "竞彩固定赔率场域路由摘要（只读）。"
+      },
       "Joint": {
         "properties": {
           "valuation_ids": {
@@ -12396,6 +12707,35 @@
         "title": "Pick9SubsetSkeletonView",
         "description": "任选九 C(14, 9) = 2,002 反拥挤穷举评分结果。"
       },
+      "PolymarketAutoPullView": {
+        "properties": {
+          "triggered_at": {
+            "type": "string",
+            "title": "Triggered At"
+          },
+          "effective_at": {
+            "type": "string",
+            "title": "Effective At"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "velocity_pp_per_15m": {
+            "type": "number",
+            "title": "Velocity Pp Per 15M"
+          }
+        },
+        "type": "object",
+        "required": [
+          "triggered_at",
+          "effective_at",
+          "reason",
+          "velocity_pp_per_15m"
+        ],
+        "title": "PolymarketAutoPullView",
+        "description": "单次防狙击自动撤单事件。"
+      },
       "PolymarketDiagnosticReferenceView": {
         "properties": {
           "source": {
@@ -12622,6 +12962,298 @@
         "title": "PolymarketLevelView",
         "description": "L2 单档买卖挂单。"
       },
+      "PolymarketMarkoutFillView": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "market_id": {
+            "type": "string",
+            "title": "Market Id"
+          },
+          "side": {
+            "type": "string",
+            "title": "Side"
+          },
+          "filled_at": {
+            "type": "string",
+            "title": "Filled At"
+          },
+          "fill_price": {
+            "type": "number",
+            "title": "Fill Price"
+          },
+          "size_usdc": {
+            "type": "number",
+            "title": "Size Usdc"
+          },
+          "fee_cost": {
+            "type": "number",
+            "title": "Fee Cost"
+          },
+          "mid_10s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mid 10S"
+          },
+          "mid_60s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mid 60S"
+          },
+          "closing_fair_prob": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closing Fair Prob"
+          },
+          "markout_10s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Markout 10S"
+          },
+          "markout_60s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Markout 60S"
+          },
+          "markout_close": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Markout Close"
+          },
+          "sniped": {
+            "type": "boolean",
+            "title": "Sniped",
+            "default": false
+          },
+          "trigger_reason": {
+            "type": "string",
+            "title": "Trigger Reason"
+          },
+          "trade_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trade Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode",
+          "market_id",
+          "side",
+          "filled_at",
+          "fill_price",
+          "size_usdc",
+          "fee_cost",
+          "trigger_reason"
+        ],
+        "title": "PolymarketMarkoutFillView",
+        "description": "单笔回放成交与因果 +10s / +60s / ClosingLine Markout。"
+      },
+      "PolymarketMarkoutLabResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "market_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Market Id"
+          },
+          "as_of": {
+            "type": "string",
+            "title": "As Of"
+          },
+          "cancel_latency_seconds": {
+            "type": "number",
+            "title": "Cancel Latency Seconds"
+          },
+          "reaction_delay_seconds": {
+            "type": "number",
+            "title": "Reaction Delay Seconds"
+          },
+          "recorded_frame_count": {
+            "type": "integer",
+            "title": "Recorded Frame Count",
+            "default": 0
+          },
+          "recorded_trade_count": {
+            "type": "integer",
+            "title": "Recorded Trade Count",
+            "default": 0
+          },
+          "maker": {
+            "$ref": "#/components/schemas/PolymarketModeMarkoutSummaryView"
+          },
+          "taker": {
+            "$ref": "#/components/schemas/PolymarketModeMarkoutSummaryView"
+          },
+          "auto_pulls": {
+            "items": {
+              "$ref": "#/components/schemas/PolymarketAutoPullView"
+            },
+            "type": "array",
+            "title": "Auto Pulls"
+          },
+          "auto_pull_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Auto Pull Counts"
+          },
+          "fills": {
+            "items": {
+              "$ref": "#/components/schemas/PolymarketMarkoutFillView"
+            },
+            "type": "array",
+            "title": "Fills"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "as_of",
+          "cancel_latency_seconds",
+          "reaction_delay_seconds",
+          "maker",
+          "taker"
+        ],
+        "title": "PolymarketMarkoutLabResponse",
+        "description": "Polymarket 只读 Maker vs Taker 因果磁带回放实验室读模型。"
+      },
+      "PolymarketModeMarkoutSummaryView": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "fill_count": {
+            "type": "integer",
+            "title": "Fill Count",
+            "default": 0
+          },
+          "sniped_fills": {
+            "type": "integer",
+            "title": "Sniped Fills",
+            "default": 0
+          },
+          "turnover_usdc": {
+            "type": "number",
+            "title": "Turnover Usdc",
+            "default": 0.0
+          },
+          "mean_markout_10s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Markout 10S"
+          },
+          "cumulative_markout_10s_usdc": {
+            "type": "number",
+            "title": "Cumulative Markout 10S Usdc",
+            "default": 0.0
+          },
+          "mean_markout_60s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Markout 60S"
+          },
+          "cumulative_markout_60s_usdc": {
+            "type": "number",
+            "title": "Cumulative Markout 60S Usdc",
+            "default": 0.0
+          },
+          "mean_markout_close": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Markout Close"
+          },
+          "cumulative_markout_close_usdc": {
+            "type": "number",
+            "title": "Cumulative Markout Close Usdc",
+            "default": 0.0
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "title": "PolymarketModeMarkoutSummaryView",
+        "description": "Maker 或 Taker 单模式聚合统计。"
+      },
       "PolymarketOutcomeEquivalenceView": {
         "properties": {
           "outcome": {
@@ -12716,6 +13348,109 @@
         ],
         "title": "PolymarketOutcomeEquivalenceView",
         "description": "单向及互补方向 ``Yes`` vs ``No`` 等价滑点路径对比。"
+      },
+      "PolymarketRoutingCardView": {
+        "properties": {
+          "listed": {
+            "type": "boolean",
+            "title": "Listed",
+            "default": false
+          },
+          "market_count": {
+            "type": "integer",
+            "title": "Market Count",
+            "default": 0
+          },
+          "primary_semantics": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primary Semantics"
+          },
+          "comparable_to_90m_had": {
+            "type": "boolean",
+            "title": "Comparable To 90M Had",
+            "default": false
+          },
+          "best_channel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best Channel"
+          },
+          "best_vwap_500": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best Vwap 500"
+          },
+          "net_edge_500": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net Edge 500"
+          },
+          "lag_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lag Seconds"
+          },
+          "lag_status": {
+            "type": "string",
+            "title": "Lag Status",
+            "default": "unavailable"
+          },
+          "maker_status": {
+            "type": "string",
+            "title": "Maker Status",
+            "default": "unavailable"
+          },
+          "merge_arb_edge": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merge Arb Edge"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "PolymarketRoutingCardView",
+        "description": "Polymarket 微观结构场域路由摘要（只读，复用 Ticket 08/09）。"
       },
       "PolymarketShadowMarketView": {
         "properties": {
@@ -13833,6 +14568,116 @@
         ],
         "title": "PoolPickPayload",
         "description": "复式票一格的一选。"
+      },
+      "PoolRoutingCardView": {
+        "properties": {
+          "listed": {
+            "type": "boolean",
+            "title": "Listed",
+            "default": false
+          },
+          "games": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Games"
+          },
+          "period_no": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period No"
+          },
+          "match_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Match Seq"
+          },
+          "share_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Share Source"
+          },
+          "p_over_s": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SelectionTriple"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "anti_draw_verdict": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "anti_draw_split_30",
+                  "anti_draw_shield",
+                  "neutral"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Anti Draw Verdict"
+          },
+          "recommended_digit_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recommended Digit Code"
+          },
+          "is_ghost_favorite": {
+            "type": "boolean",
+            "title": "Is Ghost Favorite",
+            "default": false
+          },
+          "advice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Advice"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "PoolRoutingCardView",
+        "description": "传统足彩奖池场域路由摘要（只读，复用 Ticket 07 排平 30 与避鬼判据）。"
       },
       "PoolSelectionView": {
         "properties": {
@@ -16699,6 +17544,84 @@
         ],
         "title": "TestAlertResponse",
         "description": "Result of dual-channel self-test alert dispatch."
+      },
+      "ThreeVenueRoutingView": {
+        "properties": {
+          "fixture_id": {
+            "type": "integer",
+            "title": "Fixture Id"
+          },
+          "match_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Match Code"
+          },
+          "home_team": {
+            "type": "string",
+            "title": "Home Team"
+          },
+          "away_team": {
+            "type": "string",
+            "title": "Away Team"
+          },
+          "competition": {
+            "type": "string",
+            "title": "Competition"
+          },
+          "kickoff_utc": {
+            "type": "string",
+            "title": "Kickoff Utc"
+          },
+          "as_of": {
+            "type": "string",
+            "title": "As Of"
+          },
+          "recommended_primary_venue": {
+            "type": "string",
+            "enum": [
+              "jingcai",
+              "pool",
+              "polymarket",
+              "none"
+            ],
+            "title": "Recommended Primary Venue",
+            "default": "none"
+          },
+          "summary_reason": {
+            "type": "string",
+            "title": "Summary Reason",
+            "default": ""
+          },
+          "jingcai": {
+            "$ref": "#/components/schemas/JingcaiRoutingCardView"
+          },
+          "pool": {
+            "$ref": "#/components/schemas/PoolRoutingCardView"
+          },
+          "polymarket": {
+            "$ref": "#/components/schemas/PolymarketRoutingCardView"
+          }
+        },
+        "type": "object",
+        "required": [
+          "fixture_id",
+          "home_team",
+          "away_team",
+          "competition",
+          "kickoff_utc",
+          "as_of",
+          "jingcai",
+          "pool",
+          "polymarket"
+        ],
+        "title": "ThreeVenueRoutingView",
+        "description": "单场三场域博弈策略路由对照视图（严格只读，零下单）。"
       },
       "TicketQuoteRequest": {
         "properties": {

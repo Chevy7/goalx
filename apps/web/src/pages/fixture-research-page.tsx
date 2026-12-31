@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { createFixtureNote, fetchFixtureNotes, fetchFixtureResearch } from "../api/goalx";
+import { createFixtureNote, fetchFixtureNotes, fetchFixtureResearch, fetchFixtureVenueRouting } from "../api/goalx";
 import { AppShell } from "../components/app-shell";
 import { MultiMarketTimelineChart } from "../components/charts/multi-market-timeline-chart";
 import type { TimelineWindow } from "../components/charts/multi-market-timeline-option";
@@ -9,6 +9,7 @@ import { CrossVenueHedgeCalculator } from "../components/data/cross-venue-hedge-
 import { PitTimeMachineBar } from "../components/data/pit-time-machine-bar";
 import { type MatrixCrsCellQuote, ScoreMatrixHeatmap } from "../components/data/score-matrix-heatmap";
 import { PolymarketSynthesisPanel, SemanticOrderbookLadder } from "../components/data/semantic-orderbook-ladder";
+import { ThreeVenueRoutingCard } from "../components/data/three-venue-routing-card";
 import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
 import {
@@ -36,7 +37,7 @@ import {
 	computeOddsMovement,
 	sortBooksByGroup,
 } from "../lib/book-devig";
-import { fixtureNotesKey, fixtureResearchKey } from "../lib/query-keys";
+import { fixtureNotesKey, fixtureResearchKey, fixtureVenueRoutingKey } from "../lib/query-keys";
 import { type DeskSearch, type FixtureDetailTab, sanitizeDeskSearchForView } from "../lib/route-search";
 import {
 	blockingReasonLabel,
@@ -146,6 +147,12 @@ export function FixtureResearchPage() {
 	const research = useQuery({
 		queryKey: fixtureResearchKey(fixtureId, asOf ?? undefined),
 		queryFn: () => fetchFixtureResearch(fixtureId, asOf ?? undefined),
+		retry: false,
+	});
+	const venueRouting = useQuery({
+		queryKey: fixtureVenueRoutingKey(fixtureId, asOf ?? undefined),
+		queryFn: () => fetchFixtureVenueRouting(fixtureId, asOf ?? undefined),
+		enabled: Number.isFinite(fixtureId) && fixtureId > 0,
 		retry: false,
 	});
 
@@ -548,6 +555,9 @@ export function FixtureResearchPage() {
 										)}
 									</section>
 								</div>
+
+								{/* Three-venue routing comparison card (PEVE-10 / Ex-E10, read-only) */}
+								<ThreeVenueRoutingCard routing={venueRouting.data} />
 
 								{/* Polymarket synthesis + orderbooks + read-only hedge calc */}
 								<section

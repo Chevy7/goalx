@@ -20,7 +20,7 @@ from goalx_backend.api.polymarket import (
     build_fixture_synthesis_view,
     build_shadow_market_views,
 )
-from goalx_backend.betting import decision, saleable
+from goalx_backend.betting import decision, parlay_optimizer, pool_strategy, saleable
 from goalx_backend.betting import store as bt_store
 from goalx_backend.config import Settings, get_settings
 from goalx_backend.data import (
@@ -1759,4 +1759,399 @@ def create_fixture_note(
         note_kind="postmatch" if str(row["note_kind"]) == "postmatch" else "prematch",
         body=str(row["body"]),
         created_at=str(row["created_at"]),
+    )
+
+
+# ---------------------------------------------------------------------------
+# PEVE-10 / Ex-E10: 单场「竞彩 vs 传统足彩池 vs Polymarket」三场域策略路由对照
+# ---------------------------------------------------------------------------
+
+
+class JingcaiRoutingCardView(BaseModel):
+    """竞彩固定赔率场域路由摘要（只读）。"""
+
+    listed: bool = False
+    sale_state: str | None = None
+    is_single: bool = False
+    business_date: str | None = None
+    had_odds: SelectionTriple | None = None
+    hhad_goal_line: float | None = None
+    hhad_odds: SelectionTriple | None = None
+    best_ev_lower: float | None = None
+    best_selection: str | None = None
+    cross_pool_route: Literal["direct", "dominant_synthetic_route"] | None = None
+    cross_pool_advantage_yuan: float | None = None
+    parlay_advice: str | None = None
+    note: str = ""
+
+
+class PoolRoutingCardView(BaseModel):
+    """传统足彩奖池场域路由摘要（只读，复用 Ticket 07 排平 30 与避鬼判据）。"""
+
+    listed: bool = False
+    games: list[str] = Field(default_factory=list)
+    period_no: str | None = None
+    match_seq: int | None = None
+    share_source: str | None = None
+    p_over_s: SelectionTriple | None = None
+    anti_draw_verdict: (
+        Literal["anti_draw_split_30", "anti_draw_shield", "neutral"] | None
+    ) = None
+    recommended_digit_code: str | None = None
+    is_ghost_favorite: bool = False
+    advice: str | None = None
+    note: str = ""
+
+
+class PolymarketRoutingCardView(BaseModel):
+    """Polymarket 微观结构场域路由摘要（只读，复用 Ticket 08/09）。"""
+
+    listed: bool = False
+    market_count: int = 0
+    primary_semantics: str | None = None
+    comparable_to_90m_had: bool = False
+    best_channel: str | None = None
+    best_vwap_500: float | None = None
+    net_edge_500: float | None = None
+    lag_seconds: float | None = None
+    lag_status: str = "unavailable"
+    maker_status: str = "unavailable"
+    merge_arb_edge: float | None = None
+    note: str = ""
+
+
+class ThreeVenueRoutingView(BaseModel):
+    """单场三场域博弈策略路由对照视图（严格只读，零下单）。"""
+
+    fixture_id: int
+    match_code: str | None = None
+    home_team: str
+    away_team: str
+    competition: str
+    kickoff_utc: str
+    as_of: str
+    recommended_primary_venue: Literal["jingcai", "pool", "polymarket", "none"] = "none"
+    summary_reason: str = ""
+    jingcai: JingcaiRoutingCardView
+    pool: PoolRoutingCardView
+    polymarket: PolymarketRoutingCardView
+
+
+def _build_jingcai_routing_card(
+    db: sqlite3.Connection,
+    fixture_id: int,
+    detail: sqlite3.Row,
+    moment: str,
+) -> JingcaiRoutingCardView:
+    raw_mc = detail["match_code"]
+    raw_bdate = detail["business_date"]
+    if raw_mc is None:
+        return JingcaiRoutingCardView(
+            listed=False,
+            sale_state="not_listed",
+            note="本场未开列竞彩固定赔率",
+        )
+    is_single = bool(detail["is_single"])
+    sale_row = fx_store.latest_sale_status_asof(db, fixture_id, "had", moment)
+    sale_state = str(sale_row["sale_state"]) if sale_row is not None else "unknown"
+    had_raw = fx_store.latest_odds_by_selection_asof(
+        db, fixture_id, "had", "sporttery", moment
+    )
+    had_map = {sel: val[0] for sel, val in had_raw.items() if sel in SELECTIONS}
+    had_odds = (
+        SelectionTriple(**{s: had_map.get(s) for s in SELECTIONS}) if had_map else None
+    )
+    hhad_raw = fx_store.latest_odds_by_selection_asof(
+        db, fixture_id, "hhad", "sporttery", moment
+    )
+    hhad_ev = fx_store.latest_odds_evidence_asof(
+        db, fixture_id, "hhad", moment, source="sporttery"
+    )
+    hhad_line = today.extract_goal_line(hhad_ev)
+    hhad_map = {sel: val[0] for sel, val in hhad_raw.items() if sel in SELECTIONS}
+    hhad_odds = (
+        SelectionTriple(**{s: hhad_map.get(s) for s in SELECTIONS})
+        if hhad_map
+        else None
+    )
+
+    cross_route: Literal["direct", "dominant_synthetic_route"] | None = None
+    cross_adv: float | None = None
+    if (
+        len(had_map) == 3  # noqa: PLR2004
+        and len(hhad_map) == 3  # noqa: PLR2004
+        and hhad_line in (-1.0, 1.0)
+    ):
+        gl: parlay_optimizer.CrossPoolGoalLine = -1 if hhad_line == -1.0 else 1
+        best_dom: parlay_optimizer.CrossPoolDominanceResult | None = None
+        for side in ("h", "a"):
+            res = parlay_optimizer.check_cross_pool_dominance(
+                fixture_id=fixture_id,
+                goal_line=gl,
+                direct_side=side,
+                had_odds=had_map,
+                hhad_odds=hhad_map,
+                budget_yuan=100,
+            )
+            if best_dom is None or res.advantage_yuan > best_dom.advantage_yuan:
+                best_dom = res
+        if best_dom is not None:
+            cross_route = best_dom.recommended_route
+            cross_adv = round(best_dom.advantage_yuan, 2)
+
+    if sale_state == "stopped":
+        advice = "已过 22:00 SaleStop 停售，竞彩不可交易"
+    elif cross_route == "dominant_synthetic_route" and cross_adv is not None:
+        advice = f"跨池合成占优（较直购多返 ¥{cross_adv:.2f}/百元）"
+    elif is_single:
+        advice = "支持单关；仍须以税后 EV_lower > 0 与尖锐盘不逆向恶化为准"
+    else:
+        advice = "非单固需 2串1 配腿，优先关注跨期免税计税组与错时期权"
+    return JingcaiRoutingCardView(
+        listed=True,
+        sale_state=sale_state,
+        is_single=is_single,
+        business_date=str(raw_bdate) if raw_bdate is not None else None,
+        had_odds=had_odds,
+        hhad_goal_line=hhad_line,
+        hhad_odds=hhad_odds,
+        cross_pool_route=cross_route,
+        cross_pool_advantage_yuan=cross_adv,
+        parlay_advice=advice,
+        note=(
+            "在售（对庄固定赔率，严守 SaleStop 与 ¥2 偶数元规则）"
+            if sale_state == "on_sale"
+            else advice
+        ),
+    )
+
+
+def _build_pool_routing_card(
+    db: sqlite3.Connection,
+    fixture_id: int,
+    moment: str,
+) -> PoolRoutingCardView:
+    listings = pool_store.pool_listings_for_fixtures(db, [fixture_id]).get(
+        fixture_id, []
+    )
+    if not listings:
+        return PoolRoutingCardView(listed=False, note="未列入当期传统足彩奖池名单")
+    games = sorted({str(item["game"]) for item in listings})
+    primary = next(
+        (item for item in listings if item["game"] in ("pick9", "ttt14")),
+        listings[0],
+    )
+    game = str(primary["game"])
+    period_no = str(primary["period"])
+    raw_slot = primary["slot_no"]
+    if isinstance(raw_slot, bool) or not isinstance(raw_slot, (int, str)):
+        return PoolRoutingCardView(
+            listed=True,
+            games=games,
+            period_no=period_no,
+            note="已列期但场序无效",
+        )
+    match_seq = int(raw_slot)
+    pid = pool_store.pool_period_id(db, game, period_no)
+    if pid is None:
+        return PoolRoutingCardView(
+            listed=True,
+            games=games,
+            period_no=period_no,
+            match_seq=match_seq,
+            note="已列期但期次元数据暂缺",
+        )
+    views = pool_store.match_views(db, pid, moment)
+    target = next((v for v in views if v.match_seq == match_seq), None)
+    if target is None:
+        return PoolRoutingCardView(
+            listed=True,
+            games=games,
+            period_no=period_no,
+            match_seq=match_seq,
+            note="已列期但对阵快照暂缺",
+        )
+    pool_to_had = {"3": "h", "1": "d", "0": "a", "h": "h", "d": "d", "a": "a"}
+    shares_map = {
+        pool_to_had[sel.code]: float(sel.share)
+        for sel in target.selections
+        if sel.code in pool_to_had and sel.share is not None and sel.share > 0.0
+    }
+    probs_map = {
+        pool_to_had[sel.code]: float(sel.prob)
+        for sel in target.selections
+        if sel.code in pool_to_had and sel.prob is not None
+    }
+    share_source = next(
+        (sel.share_source for sel in target.selections if sel.share_source != "none"),
+        "none",
+    )
+    if set(probs_map) != set(SELECTIONS) or set(shares_map) != set(SELECTIONS):
+        return PoolRoutingCardView(
+            listed=True,
+            games=games,
+            period_no=period_no,
+            match_seq=match_seq,
+            share_source=share_source,
+            note="公众份额或概率尚未齐备，待实测或 P1 结构份额到位后再作排平判定",
+        )
+    ann = pool_strategy.classify_anti_draw_split(
+        probs_map, shares_map, match_seq=match_seq
+    )
+    return PoolRoutingCardView(
+        listed=True,
+        games=games,
+        period_no=period_no,
+        match_seq=match_seq,
+        share_source=share_source,
+        p_over_s=SelectionTriple(
+            h=round(ann.r_h, 3), d=round(ann.r_d, 3), a=round(ann.r_a, 3)
+        ),
+        anti_draw_verdict=ann.verdict,
+        recommended_digit_code=ann.recommended_digit_code,
+        is_ghost_favorite=ann.is_ghost_favorite,
+        advice=ann.reason,
+        note=f"{game} 第 {period_no} 期 #{match_seq}（份额源：{share_source}）",
+    )
+
+
+def _build_polymarket_routing_card(
+    duck_con: quote_evidence.DuckCon | None,
+    fixture_id: int,
+    kickoff_utc: str,
+    moment: str,
+    moment_dt: datetime,
+) -> PolymarketRoutingCardView:
+    raw_rows = pm.read_polymarket_shadow_rows(
+        duck_con, fixture_id=fixture_id, as_of=moment
+    )
+    if not raw_rows:
+        return PolymarketRoutingCardView(
+            listed=False,
+            lag_status="unavailable",
+            maker_status="unavailable",
+            note="本场尚无已录制 Polymarket 合约快照",
+        )
+    syn = pm.synthesize_90m_3way_group(raw_rows)
+    merge_edge: float | None = None
+    ref_notional = 500.0
+    notional_tol = 0.01
+    for band in syn.overround_ladder:
+        if (
+            abs(band.notional_usdc - ref_notional) < notional_tol
+            and band.merge_arb_edge is not None
+        ):
+            merge_edge = band.merge_arb_edge
+            break
+    ko_dt = fx_store.kickoff_to_utc(kickoff_utc)
+    if ko_dt is not None:
+        mins_to_ko = (ko_dt - moment_dt).total_seconds() / 60.0
+        if 55.0 <= mins_to_ko <= 80.0:  # noqa: PLR2004
+            maker_status = "lineup_window_pull"
+        elif mins_to_ko < 0.0:
+            maker_status = "unavailable"
+        else:
+            maker_status = "active_quoting"
+    else:
+        maker_status = "active_quoting"
+
+    if not syn.comparable_to_90m_had:
+        note = f"非 90m_3way（{syn.primary_semantics}）已按语义锁隔离"
+        lag_status = "semantic_isolated"
+    elif merge_edge is not None and merge_edge > 0.0:
+        note = f"检测到三向合并套利空间 +{merge_edge * 100:.2f}pp（扣费后）"
+        lag_status = "no_sharp_jump"
+    else:
+        note = f"已收录 {len(raw_rows)} 条 90m_3way 合约（只读影子监控）"
+        lag_status = "no_sharp_jump"
+    return PolymarketRoutingCardView(
+        listed=True,
+        market_count=len(raw_rows),
+        primary_semantics=syn.primary_semantics,
+        comparable_to_90m_had=syn.comparable_to_90m_had,
+        best_channel=syn.best_side_label,
+        best_vwap_500=syn.best_vwap_500,
+        net_edge_500=syn.best_net_edge_500,
+        lag_seconds=None,
+        lag_status=lag_status,
+        maker_status=maker_status,
+        merge_arb_edge=merge_edge,
+        note=note,
+    )
+
+
+@router.get(
+    "/{fixture_id}/venue-routing",
+    summary="单场三场域策略路由对照卡(竞彩/传统足彩池/Polymarket, 只读)",
+    response_model=ThreeVenueRoutingView,
+    responses={
+        404: {"description": "fixture 不存在"},
+        422: {"description": "as_of 缺少时区信息或格式非法"},
+    },
+)
+def get_fixture_venue_routing(
+    request: Request,
+    fixture_id: int,
+    db: ReadOnlyDbDep,
+    as_of: Annotated[
+        IsoTimestamp | None, Query(description="PIT 截止时点(带时区 ISO);默认当前时刻")
+    ] = None,
+) -> ThreeVenueRoutingView:
+    """并列返回同一 Fixture 在三大场域的最优博弈策略路由（严格只读，零下单）。"""
+    detail = fx_store.fixture_detail(db, fixture_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="fixture not found")
+    settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
+    moment_dt, moment = _resolve_as_of(as_of)
+    ko_str = str(detail["kickoff_utc"])
+    jingcai = _build_jingcai_routing_card(db, fixture_id, detail, moment)
+    pool_card = _build_pool_routing_card(db, fixture_id, moment)
+    with corpus_duckdb.reader(settings) as duck_con:
+        pm_card = _build_polymarket_routing_card(
+            duck_con, fixture_id, ko_str, moment, moment_dt
+        )
+
+    primary: Literal["jingcai", "pool", "polymarket", "none"] = "none"
+    reason = "三大场域暂无明显可执行正边际信号，保持观望"
+    if pm_card.merge_arb_edge is not None and pm_card.merge_arb_edge > 0.0:
+        primary = "polymarket"
+        reason = f"Polymarket 三向合并套利 +{pm_card.merge_arb_edge * 100:.2f}pp"
+    elif (
+        jingcai.listed
+        and jingcai.sale_state == "on_sale"
+        and jingcai.cross_pool_route == "dominant_synthetic_route"
+    ):
+        primary = "jingcai"
+        reason = "竞彩跨池合成占优，优先评估在售合成通道"
+    elif pool_card.listed and (
+        pool_card.anti_draw_verdict == "anti_draw_split_30"
+        or pool_card.is_ghost_favorite
+    ):
+        primary = "pool"
+        reason = (
+            "传统足彩触发排平 30 双选优势"
+            if pool_card.anti_draw_verdict == "anti_draw_split_30"
+            else "传统足彩提示虚热豪门鬼场，宜弃选或防冷"
+        )
+    elif pm_card.listed and pm_card.comparable_to_90m_had:
+        primary = "polymarket"
+        reason = "Polymarket 具备可比 90m_3way 流动性（支持只读影子观察）"
+    elif jingcai.listed and jingcai.sale_state == "on_sale":
+        primary = "jingcai"
+        reason = "仅竞彩在售，按税后 EV_lower 与配腿规则决策"
+
+    raw_mc = detail["match_code"]
+    return ThreeVenueRoutingView(
+        fixture_id=fixture_id,
+        match_code=str(raw_mc) if raw_mc is not None else None,
+        home_team=str(detail["home_team"]),
+        away_team=str(detail["away_team"]),
+        competition=str(detail["competition_name"]),
+        kickoff_utc=ko_str,
+        as_of=moment,
+        recommended_primary_venue=primary,
+        summary_reason=reason,
+        jingcai=jingcai,
+        pool=pool_card,
+        polymarket=pm_card,
     )
