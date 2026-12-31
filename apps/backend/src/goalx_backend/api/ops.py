@@ -541,7 +541,12 @@ _RECOVERY_WATERMARK_KEYS: dict[OpsRecoveryAction, str] = {
 
 _RECOVERY_SCHEDULER_OVERLAPS: dict[OpsRecoveryAction, frozenset[str]] = {
     "ingest_jingcai": frozenset(
-        {"daily-capture", "daily-capture-window", "jingcai-snapshot"}
+        {
+            "daily-capture",
+            "daily-capture-window",
+            "daily-capture-window-evening",
+            "jingcai-snapshot",
+        }
     ),
     "sync_results": frozenset({"draw-results-sync", "draw-results-sweep"}),
     "run_settlement": frozenset({"daily-wrap", "settlement-sweep"}),

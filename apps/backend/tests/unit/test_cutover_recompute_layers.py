@@ -692,7 +692,9 @@ def _funnel_audit(
 ) -> cr.CutoverReport:
     """语料桥换成内存 Silver（与生产写口读到的是同一批行）。"""
     monkeypatch.setattr(
-        tasks.corpus_duckdb, "connect", lambda _settings: _bridge(_SILVER)
+        tasks.corpus_duckdb,
+        "connect_lockfree",
+        lambda _settings, **_kw: _bridge(_SILVER),
     )
     return _audit(settings, **kwargs)
 

@@ -641,7 +641,9 @@ def test_input_drift_is_named_and_keeps_the_period_unresolved(
     root = tmp_path / "corpus"
     _write_metas(root, srct_odds_built_at="2026-11-26T02:31:00+00:00")
     monkeypatch.setattr(
-        tasks.corpus_duckdb, "connect", lambda _s: _bridge({"S0": [EU_ROW]})
+        tasks.corpus_duckdb,
+        "connect_lockfree",
+        lambda _s, **_kw: _bridge({"S0": [EU_ROW]}),
     )
     settings = Settings(db_path=tmp_path / "run.db", corpus_root=root)
     report = _audit(db, settings=settings)
@@ -902,7 +904,9 @@ def test_cli_runs_read_only_and_prints_a_summary(
     _write_metas(settings.corpus_root, srct_odds_built_at="2026-11-26T02:31:00+00:00")
     _write_recompute(settings.corpus_root)
     monkeypatch.setattr(
-        tasks.corpus_duckdb, "connect", lambda _s: _bridge({"S0": [EU_ROW]})
+        tasks.corpus_duckdb,
+        "connect_lockfree",
+        lambda _s, **_kw: _bridge({"S0": [EU_ROW]}),
     )
     real = tasks.cutover_recompute_audit
     seen: list[int] = []
@@ -1064,7 +1068,10 @@ def test_legacy_row_explained_by_a_late_published_envelope_is_recomputed_from_it
     early_rows, late_rows = _rows([EU_ROW]), _rows([EU_ROW, LATE_ROW])
     opened: list[duckdb.DuckDBPyConnection] = []
 
-    def bridge(_settings: Settings) -> duckdb.DuckDBPyConnection:
+    def bridge(
+        _settings: Settings, *, attach_sqlite: bool = False
+    ) -> duckdb.DuckDBPyConnection:
+        del attach_sqlite
         con = _bridge({"S0": [EU_ROW, LATE_ROW]})  # 当前 Silver：锚后才发布的新价已在
         opened.append(con)
         return con
@@ -1074,7 +1081,7 @@ def test_legacy_row_explained_by_a_late_published_envelope_is_recomputed_from_it
 
     _write_metas(tmp_path / "corpus", srct_odds_built_at="2026-11-26T02:31:00+00:00")
     settings = Settings(db_path=tmp_path / "run.db", corpus_root=tmp_path / "corpus")
-    monkeypatch.setattr(tasks.corpus_duckdb, "connect", bridge)
+    monkeypatch.setattr(tasks.corpus_duckdb, "connect_lockfree", bridge)
     _publish(db)
     try:
         monkeypatch.setattr(

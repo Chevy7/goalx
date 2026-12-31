@@ -937,7 +937,9 @@ def test_weekly_task_production_path_resolves_srct_leg(
     from goalx_backend.data import corpus_duckdb
 
     settings, bridge = _bridge_backed_db(tmp_path, with_view=True)
-    monkeypatch.setattr(corpus_duckdb, "connect", lambda _settings: bridge)
+    monkeypatch.setattr(
+        corpus_duckdb, "connect_lockfree", lambda _settings, **_kwargs: bridge
+    )
     payload = tasks.anchor_sentinel_weekly(
         iso_year=2026,
         iso_week=45,
@@ -959,7 +961,9 @@ def test_weekly_task_defers_when_view_missing(
     from goalx_backend.data import corpus_duckdb
 
     settings, bridge = _bridge_backed_db(tmp_path, with_view=False)
-    monkeypatch.setattr(corpus_duckdb, "connect", lambda _settings: bridge)
+    monkeypatch.setattr(
+        corpus_duckdb, "connect_lockfree", lambda _settings, **_kwargs: bridge
+    )
     payload = tasks.anchor_sentinel_weekly(
         iso_year=2026,
         iso_week=45,

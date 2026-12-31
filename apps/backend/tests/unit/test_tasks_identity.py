@@ -92,7 +92,9 @@ def _stub_reconcile(
         "jc_identity_consistency",
         lambda *a, **k: {"shared": 0, "conflicts": []},
     )
-    monkeypatch.setattr(tasks.corpus_duckdb, "connect", lambda s: _Duck())
+    monkeypatch.setattr(
+        tasks.corpus_duckdb, "connect_lockfree", lambda s, **kw: _Duck()
+    )
     monkeypatch.setattr(corpus_duckdb, "build_corpus_duckdb", lambda store: views)
     monkeypatch.setattr(
         tasks, "time", type("T", (), {"sleep": staticmethod(lambda s: None)})()

@@ -1405,3 +1405,93 @@ def _advance_sid(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接
 def stats_dict(stats: ShiftStats) -> dict[str, object]:
     """统计 → 可 JSON 化 dict（flow 返回值/日志口径）。"""
     return asdict(stats)
+
+
+FASTLANE_REQUEST_CAP = 90
+
+
+def run_pre_salestop_fastlane(  # noqa: PLR0913 接缝参数与 run_shift 同形
+    store: CorpusStore,
+    settings: Settings,
+    client: httpx.Client | None,
+    decision_conn: sqlite3.Connection,
+    *,
+    request_cap: int = FASTLANE_REQUEST_CAP,
+    now_fn: Callable[[], datetime] | None = None,
+    sleeper: Callable[[float], None] = time.sleep,
+    jitter: tuple[float, float] | None = srct.JITTER_RANGE,
+    rng: random.Random | None = None,
+    rate_limiter: MovingWindowRateLimiter | None = None,
+    priority_bucket: PriorityTokenBucket | None = None,
+    client_factory: Callable[[], httpx.Client] | None = None,
+    budget: srct.NightBudget | None = None,
+    receipt_clock: Callable[[], datetime] | None = None,
+) -> dict[str, object]:
+    """
+    Pre-SaleStop 60-minute fast-lane micro-batch refresh (``*/5`` cron).
+
+    Filters strictly inside SQLite first; returns immediately with 0 HTTP
+    requests when no confirmed ``on_sale`` fixture is within 60 minutes of
+    effective ``SaleStop`` and stale by ``>= 4`` minutes. When non-empty,
+    pulls sharp ``1X2`` and ``AH/OU`` decision pages append-only through the
+    shared process-wide ``srct_priority_bucket()`` at ``PRIORITY_LIVE``.
+    """
+    now = (now_fn() if now_fn is not None else datetime.now(UTC)).astimezone(UTC)
+    plans = decision_supply.fastlane_candidates(decision_conn, now)
+    if not plans:
+        return {
+            "run_at": now.isoformat(timespec="seconds"),
+            "candidates": 0,
+            "requests": 0,
+            "raw_new": 0,
+            "decisions": {},
+            "stopped": None,
+        }
+    if client is None and client_factory is None:
+        raise ValueError("HTTP client required when fast-lane has candidates")
+    effective_budget = (
+        budget if budget is not None else srct.NightBudget(request_cap=request_cap)
+    )
+    limiter = rate_limiter if rate_limiter is not None else default_limiter()
+    bucket = priority_bucket if priority_bucket is not None else srct_priority_bucket()
+    clock = (
+        receipt_clock
+        if receipt_clock is not None
+        else (now_fn or (lambda: datetime.now(UTC)))
+    )
+    owned_client = client_factory() if client is None and client_factory else None
+    run_client = client if client is not None else owned_client
+    if run_client is None:
+        raise ValueError("HTTP client required when fast-lane has candidates")
+    try:
+        fetchers = _beat_fetchers(run_client, settings)
+        collector = srct_decision.Collector(
+            decision_conn,
+            store,
+            fetchers,
+            limiter,
+            bucket,
+            effective_budget,
+            sleeper,
+            clock,
+            parse_match_time,
+            jitter=jitter,
+            rng=rng,
+        )
+        decisions = collector.run(plans, ignore_published=True)
+    finally:
+        if owned_client is not None:
+            owned_client.close()
+    stopped = (
+        "circuit"
+        if effective_budget.failure_streak >= effective_budget.failure_streak_cap
+        else None
+    )
+    return {
+        "run_at": now.isoformat(timespec="seconds"),
+        "candidates": len(plans),
+        "requests": collector.attempts,
+        "raw_new": collector.raw_new,
+        "decisions": decisions,
+        "stopped": stopped,
+    }

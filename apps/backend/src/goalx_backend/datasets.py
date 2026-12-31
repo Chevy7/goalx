@@ -124,6 +124,7 @@ _NO_CATCHUP_DATASETS: frozenset[str] = frozenset(
         "track2-snapshots",
         "anchor-sentinel-capture",
         "srct-shift",
+        "srct-pre-salestop-fastlane",
         "polymarket-shadow",
         "fotmob-sync",
         "weather-sync",
@@ -413,6 +414,22 @@ _SRCT_SHIFT = DatasetSpec(
         ),
     ),
     checkpoint_tables=("srct_shift_matches",),
+)
+
+_SRCT_PRE_SALESTOP_FASTLANE = DatasetSpec(
+    name="srct-pre-salestop-fastlane",
+    cron="*/5 * * * *",
+    task=tasks.srct_pre_salestop_fastlane,
+    cli_help="临 SaleStop 60 分钟快车道尖锐盘 5 分钟微批采样（零候选零请求）",
+    flow_help=(
+        "临 SaleStop 60 分钟快车道（*/5 无积压补跑）：仅筛选距有效 SaleStop "
+        "(0, 60]m ∧ on_sale ∧ confirmed ∧ 距上次收件 ≥4m 的在售场，经共享 "
+        "PRIORITY_LIVE 令牌桶刷新 1X2 与 AH/OU 决策页。"
+    ),
+    cli=False,
+    resume=True,
+    heavy=False,
+    catchup=False,
 )
 
 _SRCT_REMAT = DatasetSpec(
@@ -744,6 +761,7 @@ DATASETS: tuple[DatasetSpec, ...] = (
     _INTEL,
     _SCOUT,
     _SRCT_SHIFT,
+    _SRCT_PRE_SALESTOP_FASTLANE,
     _SRCT_REMAT,
     _IDENTITY_RECONCILE,
     _IDENTITY_OBSERVE,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import random
 import re
 import sqlite3
 import time
@@ -116,6 +117,8 @@ class Collector:
     sleep: Callable[[float], None]
     clock: Callable[[], datetime]
     parse_kickoff: Callable[[object], datetime | None]
+    jitter: tuple[float, float] | None = None
+    rng: random.Random | None = None
     attempts: int = 0
     raw_new: int = 0
 
@@ -199,6 +202,9 @@ class Collector:
         self.budget.charge()
         self.attempts += 1
         body = self.fetchers[dataset](sid)
+        if self.jitter is not None:
+            jitter_rng = self.rng if self.rng is not None else random.Random()  # noqa: S311
+            self.sleep(jitter_rng.uniform(*self.jitter))
         seen = self.clock()
         payload = srct.endpoint_wiring(dataset)[1](body)
         if market == "1x2":
@@ -340,10 +346,16 @@ class Collector:
                 break
         return fetched
 
-    def run(self, plans: list[supply.Target]) -> dict[str, int]:
+    def run(
+        self, plans: list[supply.Target], *, ignore_published: bool = False
+    ) -> dict[str, int]:
         """Exhaust main 1X2 first, then AH and OU, including empty and failed keys."""
         counts: Counter[str] = Counter()
-        done = supply.published_keys(self.conn, self.clock())
+        done = (
+            set()
+            if ignore_published
+            else supply.published_keys(self.conn, self.clock())
+        )
         ordered = sorted(plans, key=lambda t: (t.cutoff, t.kickoff, t.fid))
         broken = False
         for market in supply.MARKETS:
