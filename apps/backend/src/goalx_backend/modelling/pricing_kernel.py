@@ -16,7 +16,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 import numpy as np
@@ -28,6 +28,7 @@ from goalx_backend.data.leagues import (
 )
 from goalx_backend.modelling.hhad_arms import SkellamHhadArtifact, skellam_three_way
 from goalx_backend.modelling.identification import (
+    MAX_KAPPA,
     MAX_RHO,
     MAX_SPREAD,
     MAX_TOTAL,
@@ -46,6 +47,7 @@ AnchorTier = Literal[
     "pinnacle", "crown_fallback", "sbobet_fallback", "soft_only", "none"
 ]
 HalfTimeSource = Literal["market", "prior"]
+KappaSource = Literal["market", "prior"]
 
 #: 1X2 尖锐书商优先级与权重（欧赔空间）
 SHARP_1X2_WEIGHTS: dict[str, tuple[AnchorTier, float]] = {
@@ -133,8 +135,23 @@ _MAX_RHO_ABS = MAX_RHO
 _AGE_DECAY_MINUTES = 15.0
 _LINE_DECAY = 0.5
 _RHO_PENALTY = 0.025
+_KAPPA_PENALTY = 0.002
 _EPS = 1e-12
 _QUARTER_LINE_TOL = 1e-6
+
+_SHARP_FAMILY_ORDER: dict[AnchorTier, int] = {
+    "pinnacle": 0,
+    "crown_fallback": 1,
+    "sbobet_fallback": 2,
+}
+_NOWCAST_PROCESS_VAR_PER_MIN = 0.0008
+_NOWCAST_MEAS_VAR: dict[AnchorTier, float] = {
+    "pinnacle": 0.0012,
+    "crown_fallback": 0.0020,
+    "sbobet_fallback": 0.0024,
+}
+_NOWCAST_DEADBAND_LOGIT = 0.015
+_NOWCAST_SYNC_MIN_PP = 0.005
 
 
 @dataclass(frozen=True)
@@ -207,6 +224,32 @@ class RhoPrior:
 
 
 @dataclass(frozen=True)
+class KappaPrior:
+    """One frozen league x total-goals bin for NB overdispersion from training."""
+
+    league: str
+    min_total: float
+    max_total: float
+    kappa: float
+    available_at: datetime
+    version: str
+
+    def at(self, league: str | None, total: float, cut: datetime) -> float:
+        """Fail closed if the artifact cannot be used for this fixture."""
+        if (
+            not self.version
+            or not self.league
+            or self.league != league
+            or _require_aware_utc(self.available_at, "kappa_prior.available_at") > cut
+            or not self.min_total <= total < self.max_total
+            or not math.isfinite(self.kappa)
+            or not 0.0 <= self.kappa <= MAX_KAPPA
+        ):
+            raise ValueError("wrong league, time or total bin for kappa prior")
+        return self.kappa
+
+
+@dataclass(frozen=True)
 class MarketQuotesBundle:
     """单场截至决策锚的原始多市场报价包。"""
 
@@ -223,10 +266,25 @@ class MarketQuotesBundle:
     kickoff_utc: datetime | None = None
     league: str | None = None
     prior: RhoPrior | None = None
+    kappa_prior: KappaPrior | None = None
     identification_policy: IdentificationPolicy = field(
         default_factory=IdentificationPolicy
     )
     correlations: Mapping[tuple[str, str], float] | None = None
+
+
+@dataclass(frozen=True)
+class SharpNowcastResult:
+    """三尖锐书商摩擦死区状态空间滤波输出（零软书、零未来穿越）。"""
+
+    latent_prob_1x2: dict[str, float] | None
+    latent_ah_prob: float | None
+    latent_ou_prob: float | None
+    sharp_velocity_pp_per_15m: dict[str, float]
+    max_abs_velocity_pp_per_15m: float
+    synchronous_sharp_count: int
+    active_sharp_families: tuple[AnchorTier, ...]
+    filtered_future_quotes: int
 
 
 @dataclass(frozen=True)
@@ -260,6 +318,10 @@ class PricingKernelResult:
     identification: Identification | None = None
     rho_prior_version: str | None = None
     n_eff: float = 0.0
+    kappa: float = 0.0
+    kappa_source: KappaSource = "prior"
+    kappa_prior_version: str | None = None
+    nowcast: SharpNowcastResult | None = None
 
     def verdict(
         self, market: Market, selection: str, goal_line: float | None = None
@@ -845,13 +907,25 @@ def _market_kl_loss(
     c_1x2: _Consensus1X2 | None,
     c_ah: Sequence[_ConsensusLine],
     c_ou: Sequence[_ConsensusLine],
+    *,
+    overdispersion: float = 0.0,
 ) -> float:
     """市场族归一化（1X2 / AH / OU）freshness × main-line-distance 加权广义 KL 损失。"""
     lam_h = max(_MIN_LAMBDA, 0.5 * (tau_val + s_val))
     lam_a = max(_MIN_LAMBDA, 0.5 * (tau_val - s_val))
     rho_lo, rho_hi = _dc_rho_bounds(lam_h, lam_a)
     rho_clamped = _clamp(rho_val, rho_lo, rho_hi)
-    mat = ScoreMatrix.from_lambdas(lam_h, lam_a, rho=rho_clamped, size=MATRIX_SIZE)
+    mat = (
+        ScoreMatrix.from_overdispersed(
+            lam_h,
+            lam_a,
+            rho=rho_clamped,
+            overdispersion=overdispersion,
+            size=MATRIX_SIZE,
+        )
+        if overdispersion > 0.0
+        else ScoreMatrix.from_lambdas(lam_h, lam_a, rho=rho_clamped, size=MATRIX_SIZE)
+    )
     loss = 0.0
     if c_1x2 is not None:
         had = mat.had()
@@ -869,12 +943,24 @@ def _market_residual_loss(
     c_1x2: _Consensus1X2 | None,
     c_ah: Sequence[_ConsensusLine],
     c_ou: Sequence[_ConsensusLine],
+    *,
+    overdispersion: float = 0.0,
 ) -> float:
     lam_h = max(_MIN_LAMBDA, 0.5 * (tau_val + s_val))
     lam_a = max(_MIN_LAMBDA, 0.5 * (tau_val - s_val))
     rho_lo, rho_hi = _dc_rho_bounds(lam_h, lam_a)
     rho_clamped = _clamp(rho_val, rho_lo, rho_hi)
-    mat = ScoreMatrix.from_lambdas(lam_h, lam_a, rho=rho_clamped, size=MATRIX_SIZE)
+    mat = (
+        ScoreMatrix.from_overdispersed(
+            lam_h,
+            lam_a,
+            rho=rho_clamped,
+            overdispersion=overdispersion,
+            size=MATRIX_SIZE,
+        )
+        if overdispersion > 0.0
+        else ScoreMatrix.from_lambdas(lam_h, lam_a, rho=rho_clamped, size=MATRIX_SIZE)
+    )
     loss = 0.0
     if c_1x2 is not None:
         had = mat.had()
@@ -897,6 +983,8 @@ def _fit_joint_params(
     c_ah: Sequence[_ConsensusLine],
     c_ou: Sequence[_ConsensusLine],
     rho_prior: float,
+    *,
+    kappa_prior: float = 0.0,
 ) -> tuple[float, float, float, float, bool]:
     """在对数强度空间 ``(eta_H, eta_A, ρ)`` 联合反解并导出 ``(s, τ, ρ, fit_rmse)``。"""
     s0, tau0, rho0 = _initial_params(c_1x2, c_ah, c_ou)
@@ -941,7 +1029,15 @@ def _fit_joint_params(
         rho_lo, rho_hi = _dc_rho_bounds(lam_h, lam_a)
         rho_clamped = _clamp(rho_val, rho_lo, rho_hi)
         return (
-            _market_kl_loss(s_val, tau_val, rho_clamped, c_1x2, c_ah, c_ou)
+            _market_kl_loss(
+                s_val,
+                tau_val,
+                rho_clamped,
+                c_1x2,
+                c_ah,
+                c_ou,
+                overdispersion=kappa_prior,
+            )
             + _RHO_PENALTY * ((rho_clamped - rho_prior) ** 2)
             + 10.0 * penalty
         )
@@ -959,7 +1055,15 @@ def _fit_joint_params(
     tau_fit = lam_h_raw + lam_a_raw
     r_lo, r_hi = _dc_rho_bounds(lam_h_raw, lam_a_raw)
     rho_fit = _clamp(float(res.x[2]), r_lo, r_hi)
-    raw_loss = _market_residual_loss(s_fit, tau_fit, rho_fit, c_1x2, c_ah, c_ou)
+    raw_loss = _market_residual_loss(
+        s_fit,
+        tau_fit,
+        rho_fit,
+        c_1x2,
+        c_ah,
+        c_ou,
+        overdispersion=kappa_prior,
+    )
     fit_rmse = math.sqrt(max(0.0, raw_loss) / max(_EPS, n_obs))
     return (
         s_fit,
@@ -967,6 +1071,146 @@ def _fit_joint_params(
         rho_fit,
         fit_rmse,
         bool(res.success) and min(lam_h_raw, lam_a_raw) >= _MIN_LAMBDA,
+    )
+
+
+def _fit_joint_params_4d(
+    c_1x2: _Consensus1X2 | None,
+    c_ah: Sequence[_ConsensusLine],
+    c_ou: Sequence[_ConsensusLine],
+    rho_prior: float,
+    kappa_prior: float,
+) -> tuple[float, float, float, float, float, bool]:
+    """在对数强度空间 ``(eta_H, eta_A, ρ, κ)`` 联合反解有界过离散参数。"""
+    s0, tau0, rho0 = _initial_params(c_1x2, c_ah, c_ou)
+    x0 = np.array(
+        [
+            _clamp(
+                math.log(max(_MIN_LAMBDA, 0.5 * (tau0 + s0))),
+                _LOG_MIN_LAMBDA,
+                _LOG_MAX_LAMBDA,
+            ),
+            _clamp(
+                math.log(max(_MIN_LAMBDA, 0.5 * (tau0 - s0))),
+                _LOG_MIN_LAMBDA,
+                _LOG_MAX_LAMBDA,
+            ),
+            rho0,
+            _clamp(kappa_prior, 0.0, MAX_KAPPA),
+        ],
+        dtype=float,
+    )
+    n_obs = (3 * c_1x2.total_weight if c_1x2 is not None else 0) + sum(
+        q.total_weight for q in (*c_ah, *c_ou)
+    )
+    log_bounds = (
+        (_LOG_MIN_LAMBDA, _LOG_MAX_LAMBDA),
+        (_LOG_MIN_LAMBDA, _LOG_MAX_LAMBDA),
+        (-_MAX_RHO_ABS, _MAX_RHO_ABS),
+        (0.0, MAX_KAPPA),
+    )
+
+    def objective(x: np.ndarray) -> float:
+        lam_h = math.exp(float(x[0]))
+        lam_a = math.exp(float(x[1]))
+        rho_val = float(x[2])
+        kappa_val = _clamp(float(x[3]), 0.0, MAX_KAPPA)
+        tau_val = lam_h + lam_a
+        s_val = lam_h - lam_a
+        penalty = 0.0
+        if tau_val < MIN_TOTAL:
+            penalty += (MIN_TOTAL - tau_val) ** 2
+        elif tau_val > MAX_TOTAL:
+            penalty += (tau_val - MAX_TOTAL) ** 2
+        if abs(s_val) > MAX_SPREAD:
+            penalty += (abs(s_val) - MAX_SPREAD) ** 2
+        rho_lo, rho_hi = _dc_rho_bounds(lam_h, lam_a)
+        rho_clamped = _clamp(rho_val, rho_lo, rho_hi)
+        return (
+            _market_kl_loss(
+                s_val,
+                tau_val,
+                rho_clamped,
+                c_1x2,
+                c_ah,
+                c_ou,
+                overdispersion=kappa_val,
+            )
+            + _RHO_PENALTY * ((rho_clamped - rho_prior) ** 2)
+            + _KAPPA_PENALTY * ((kappa_val - kappa_prior) ** 2)
+            + 10.0 * penalty
+        )
+
+    res = minimize(
+        objective,
+        x0,
+        method="L-BFGS-B",
+        bounds=log_bounds,
+        options={"ftol": 1e-12, "maxiter": 400},
+    )
+    lam_h_raw = math.exp(float(res.x[0]))
+    lam_a_raw = math.exp(float(res.x[1]))
+    s_fit = lam_h_raw - lam_a_raw
+    tau_fit = lam_h_raw + lam_a_raw
+    r_lo, r_hi = _dc_rho_bounds(lam_h_raw, lam_a_raw)
+    rho_fit = _clamp(float(res.x[2]), r_lo, r_hi)
+    kappa_fit = _clamp(float(res.x[3]), 0.0, MAX_KAPPA)
+    raw_loss = _market_residual_loss(
+        s_fit,
+        tau_fit,
+        rho_fit,
+        c_1x2,
+        c_ah,
+        c_ou,
+        overdispersion=kappa_fit,
+    )
+    fit_rmse = math.sqrt(max(0.0, raw_loss) / max(_EPS, n_obs))
+    return (
+        s_fit,
+        tau_fit,
+        rho_fit,
+        kappa_fit,
+        fit_rmse,
+        bool(res.success) and min(lam_h_raw, lam_a_raw) >= _MIN_LAMBDA,
+    )
+
+
+def _build_constraints(
+    c_1x2: _Consensus1X2 | None,
+    c_ah: Sequence[_ConsensusLine],
+    c_ou: Sequence[_ConsensusLine],
+) -> tuple[Constraint, ...]:
+    constraints: list[Constraint] = []
+    if c_1x2 is not None:
+        constraints.extend(
+            [
+                Constraint("home", 0.0, c_1x2.probs[0]),
+                Constraint("away", 0.0, c_1x2.probs[2]),
+            ]
+        )
+    constraints.extend(Constraint("ah", q.line, q.prob_a) for q in c_ah)
+    constraints.extend(Constraint("ou", q.line, q.prob_a) for q in c_ou)
+    return tuple(constraints)
+
+
+def _can_free_fit_kappa(
+    c_1x2: _Consensus1X2 | None,
+    c_ah: Sequence[_ConsensusLine],
+    c_ou: Sequence[_ConsensusLine],
+    max_age_minutes: float,
+) -> bool:
+    if (
+        c_1x2 is None
+        or c_1x2.tier == "soft_only"
+        or c_1x2.max_age_minutes > max_age_minutes
+    ):
+        return False
+    sharp_ah = [it for it in c_ah if it.tier != "soft_only"]
+    sharp_ou = [it for it in c_ou if it.tier != "soft_only"]
+    # Need >= 2 distinct lines within the same family (OU or AH) to observe
+    # dispersion/curvature rather than merely cross-checking one mean per family.
+    return len(sharp_ah) + len(sharp_ou) >= 2 and (  # noqa: PLR2004
+        len(sharp_ou) >= 2 or len(sharp_ah) >= 2  # noqa: PLR2004
     )
 
 
@@ -1010,6 +1254,252 @@ def _compute_kernel_sigma(  # noqa: PLR0913 显式赛事流动性分层与开球
         0.25,
     )
     return sigma_p, mean_disp, max_age
+
+
+def _kalman_deadband_filter(
+    events: Sequence[tuple[datetime, AnchorTier, float]],
+) -> tuple[float, float, int, int]:
+    """Friction-deadband Kalman filter in log-odds space over sharp quotes."""
+    ordered = sorted(events, key=lambda item: (item[0], _SHARP_FAMILY_ORDER[item[1]]))
+    t0, fam0, p0 = ordered[0]
+    theta = _logit(p0)
+    var = _NOWCAST_MEAS_VAR[fam0]
+    t_prev = t0
+    traj: list[tuple[datetime, float]] = [(t0, _sigmoid(theta))]
+    fam_stats: dict[AnchorTier, list[tuple[datetime, float]]] = {fam0: [(t0, p0)]}
+
+    for obs, fam, prob in ordered[1:]:
+        dt_min = max(0.0, (obs - t_prev).total_seconds() / 60.0)
+        var_pred = var + _NOWCAST_PROCESS_VAR_PER_MIN * dt_min
+        nu = _logit(prob) - theta
+        if abs(nu) <= _NOWCAST_DEADBAND_LOGIT:
+            var = var_pred
+        else:
+            nu_eff = math.copysign(abs(nu) - _NOWCAST_DEADBAND_LOGIT, nu)
+            gain = var_pred / (var_pred + _NOWCAST_MEAS_VAR[fam])
+            theta += gain * nu_eff
+            var = (1.0 - gain) * var_pred
+        t_prev = obs
+        traj.append((obs, _sigmoid(theta)))
+        fam_stats.setdefault(fam, []).append((obs, prob))
+
+    t_end, p_end = traj[-1]
+    t_base, p_base = traj[0]
+    for ts, prob_val in traj:
+        if (t_end - ts).total_seconds() >= 900.0:  # noqa: PLR2004
+            t_base, p_base = ts, prob_val
+        else:
+            break
+    elapsed_min = max(15.0, (t_end - t_base).total_seconds() / 60.0)
+    vel_pp_15m = (p_end - p_base) * 100.0 * (15.0 / elapsed_min)
+
+    sync_pos = 0
+    sync_neg = 0
+    for series in fam_stats.values():
+        if len(series) >= 2:  # noqa: PLR2004
+            delta = series[-1][1] - series[0][1]
+        elif series[0][0] > t0:
+            delta = series[0][1] - p0
+        else:
+            delta = 0.0
+        if delta >= _NOWCAST_SYNC_MIN_PP:
+            sync_pos += 1
+        elif delta <= -_NOWCAST_SYNC_MIN_PP:
+            sync_neg += 1
+    return p_end, vel_pp_15m, sync_pos, sync_neg
+
+
+def _collect_sharp_1x2_events(
+    quotes: Sequence[Book1X2Quote],
+    window_start: datetime,
+    cutoff: datetime,
+) -> tuple[
+    list[tuple[datetime, AnchorTier, float]],
+    list[tuple[datetime, AnchorTier, float]],
+    list[tuple[datetime, AnchorTier, float]],
+    int,
+]:
+    filtered_future = 0
+    ev_h: list[tuple[datetime, AnchorTier, float]] = []
+    ev_d: list[tuple[datetime, AnchorTier, float]] = []
+    ev_a: list[tuple[datetime, AnchorTier, float]] = []
+    for q in quotes:
+        obs = _require_aware_utc(q.observed_at, "Book1X2Quote.observed_at")
+        if obs > cutoff:
+            filtered_future += 1
+            continue
+        if obs < window_start or not (
+            _is_valid_odds(q.home_odds)
+            and _is_valid_odds(q.draw_odds)
+            and _is_valid_odds(q.away_odds)
+        ):
+            continue
+        classified = _classify_bookmaker(
+            q.bookmaker_id, SHARP_1X2_WEIGHTS, allow_soft_fallback=False
+        )
+        if classified is None:
+            continue
+        tier, _ = classified
+        probs = shin_implied((q.home_odds, q.draw_odds, q.away_odds))
+        ev_h.append((obs, tier, probs[0]))
+        ev_d.append((obs, tier, probs[1]))
+        ev_a.append((obs, tier, probs[2]))
+    return ev_h, ev_d, ev_a, filtered_future
+
+
+def _collect_sharp_line_events(
+    quotes: Sequence[BookLineQuote],
+    window_start: datetime,
+    cutoff: datetime,
+) -> tuple[list[tuple[datetime, AnchorTier, float]], int]:
+    filtered_future = 0
+    by_line: dict[float, list[tuple[datetime, AnchorTier, float]]] = {}
+    for q in quotes:
+        obs = _require_aware_utc(q.observed_at, "BookLineQuote.observed_at")
+        if obs > cutoff:
+            filtered_future += 1
+            continue
+        if obs < window_start or not (
+            math.isfinite(q.line)
+            and abs(q.line) < MATRIX_SIZE - 1
+            and abs(q.line * 4 - round(q.line * 4)) < _QUARTER_LINE_TOL
+            and _is_valid_odds(q.side_a_odds)
+            and _is_valid_odds(q.side_b_odds)
+        ):
+            continue
+        classified = _classify_bookmaker(
+            q.bookmaker_id, SHARP_AH_OU_WEIGHTS, allow_soft_fallback=False
+        )
+        if classified is None:
+            continue
+        tier, _ = classified
+        prob_a = power_implied((q.side_a_odds, q.side_b_odds))[0]
+        by_line.setdefault(round(q.line, 4), []).append((obs, tier, prob_a))
+    if not by_line:
+        return [], filtered_future
+    # Select the reference line with the highest sharp quote count (tie-break:
+    # closest to p=0.5, then latest timestamp).
+    best_line = max(
+        by_line,
+        key=lambda ln: (
+            len(by_line[ln]),
+            -abs(by_line[ln][-1][2] - 0.5),
+            by_line[ln][-1][0],
+        ),
+    )
+    return by_line[best_line], filtered_future
+
+
+def run_sharp_nowcaster(
+    quotes_1x2: Sequence[Book1X2Quote],
+    quotes_ah: Sequence[BookLineQuote] = (),
+    quotes_ou: Sequence[BookLineQuote] = (),
+    *,
+    cutoff: datetime,
+    window_minutes: float = 60.0,
+) -> SharpNowcastResult:
+    """Run friction-deadband log-odds Kalman filter across 3 sharp book families."""
+    cut_utc = _require_aware_utc(cutoff, "cutoff")
+    if not math.isfinite(window_minutes) or window_minutes <= 0.0:
+        raise ValueError(f"window_minutes 必须为正有限数: {window_minutes}")
+    window_start = cut_utc - timedelta(minutes=window_minutes)
+
+    ev_h, ev_d, ev_a, f_1x2 = _collect_sharp_1x2_events(
+        quotes_1x2, window_start, cut_utc
+    )
+    ev_ah, f_ah = _collect_sharp_line_events(quotes_ah, window_start, cut_utc)
+    ev_ou, f_ou = _collect_sharp_line_events(quotes_ou, window_start, cut_utc)
+
+    active_set = {item[1] for item in (*ev_h, *ev_ah, *ev_ou)}
+    active_families = tuple(sorted(active_set, key=lambda t: _SHARP_FAMILY_ORDER[t]))
+    velocities: dict[str, float] = {}
+    sync_by_channel: list[tuple[float, int, int]] = []
+
+    latent_1x2: dict[str, float] | None = None
+    if ev_h:
+        raw_h, vh, ph, nh = _kalman_deadband_filter(ev_h)
+        raw_d, vd, pd, nd = _kalman_deadband_filter(ev_d)
+        raw_a, va, pa, na = _kalman_deadband_filter(ev_a)
+        total = raw_h + raw_d + raw_a
+        latent_1x2 = {"h": raw_h / total, "d": raw_d / total, "a": raw_a / total}
+        velocities["1x2_h"] = round(vh, 6)
+        velocities["1x2_d"] = round(vd, 6)
+        velocities["1x2_a"] = round(va, 6)
+        sync_by_channel.extend([(vh, ph, nh), (vd, pd, nd), (va, pa, na)])
+
+    latent_ah: float | None = None
+    if ev_ah:
+        latent_ah, vah, pah, nah = _kalman_deadband_filter(ev_ah)
+        velocities["ah"] = round(vah, 6)
+        sync_by_channel.append((vah, pah, nah))
+
+    latent_ou: float | None = None
+    if ev_ou:
+        latent_ou, vou, pou, nou = _kalman_deadband_filter(ev_ou)
+        velocities["ou"] = round(vou, 6)
+        sync_by_channel.append((vou, pou, nou))
+
+    max_abs_vel = max((abs(v) for v in velocities.values()), default=0.0)
+    sync_count = max(
+        (
+            pos if vel > 0.0 else (neg if vel < 0.0 else 0)
+            for vel, pos, neg in sync_by_channel
+        ),
+        default=0,
+    )
+
+    return SharpNowcastResult(
+        latent_prob_1x2=latent_1x2,
+        latent_ah_prob=round(latent_ah, 6) if latent_ah is not None else None,
+        latent_ou_prob=round(latent_ou, 6) if latent_ou is not None else None,
+        sharp_velocity_pp_per_15m=velocities,
+        max_abs_velocity_pp_per_15m=round(max_abs_vel, 6),
+        synchronous_sharp_count=sync_count,
+        active_sharp_families=active_families,
+        filtered_future_quotes=f_1x2 + f_ah + f_ou,
+    )
+
+
+def _fit_kernel_params(
+    c_1x2: _Consensus1X2 | None,
+    c_ah: Sequence[_ConsensusLine],
+    c_ou: Sequence[_ConsensusLine],
+    constraints: tuple[Constraint, ...],
+    *,
+    rho_prior: float,
+    kappa_prior: float,
+    policy: IdentificationPolicy,
+) -> tuple[float, float, float, float, bool, float, KappaSource, bool]:
+    """Fit 4D (s, tau, rho, kappa) when well-conditioned, else 3D with fixed kappa."""
+    if _can_free_fit_kappa(c_1x2, c_ah, c_ou, policy.max_age_minutes):
+        s4, tau4, rho4, k4, rmse4, conv4 = _fit_joint_params_4d(
+            c_1x2, c_ah, c_ou, rho_prior, kappa_prior
+        )
+        lam_h4 = max(_MIN_LAMBDA, 0.5 * (tau4 + s4))
+        lam_a4 = max(_MIN_LAMBDA, 0.5 * (tau4 - s4))
+        rank4, cond4 = Identification(
+            constraints,
+            lam_h4,
+            lam_a4,
+            rho4,
+            None,
+            rmse4,
+            0.0,
+            conv4,
+            policy,
+            overdispersion=k4,
+            free_overdispersion=True,
+        ).jacobian
+        if (
+            rank4 == 4  # noqa: PLR2004
+            and cond4 is not None
+            and cond4 <= policy.max_condition
+        ):
+            return s4, tau4, rho4, rmse4, conv4, k4, "market", True
+    s_fit, tau_fit, rho_fit, fit_rmse, converged = _fit_joint_params(
+        c_1x2, c_ah, c_ou, rho_prior, kappa_prior=kappa_prior
+    )
+    return s_fit, tau_fit, rho_fit, fit_rmse, converged, kappa_prior, "prior", False
 
 
 def solve_pricing_kernel(
@@ -1091,13 +1581,32 @@ def solve_pricing_kernel(
         return None
 
     prior = bundle.prior
-    rho0 = (
-        prior.at(bundle.league, _initial_params(c_1x2, c_ah, c_ou)[1], cutoff)
-        if prior
+    init_total = _initial_params(c_1x2, c_ah, c_ou)[1]
+    rho0 = prior.at(bundle.league, init_total, cutoff) if prior else 0.0
+    kappa_prior = bundle.kappa_prior
+    kappa0 = (
+        kappa_prior.at(bundle.league, init_total, cutoff)
+        if kappa_prior is not None
         else 0.0
     )
-    s_fit, tau_fit, rho_fit, fit_rmse, converged = _fit_joint_params(
-        c_1x2, c_ah, c_ou, rho0
+    constraints = _build_constraints(c_1x2, c_ah, c_ou)
+    (
+        s_fit,
+        tau_fit,
+        rho_fit,
+        fit_rmse,
+        converged,
+        kappa_final,
+        kappa_source,
+        free_overdispersion,
+    ) = _fit_kernel_params(
+        c_1x2,
+        c_ah,
+        c_ou,
+        constraints,
+        rho_prior=rho0,
+        kappa_prior=kappa0,
+        policy=bundle.identification_policy,
     )
     if (
         residual is not None
@@ -1109,7 +1618,13 @@ def solve_pricing_kernel(
     lam_h, lam_a, rho_final, applied_ds, applied_dt = _apply_parameter_residual(
         s_fit, tau_fit, rho_fit, residual
     )
-    matrix = ScoreMatrix.from_lambdas(lam_h, lam_a, rho=rho_final, size=MATRIX_SIZE)
+    matrix = ScoreMatrix.from_overdispersed(
+        lam_h,
+        lam_a,
+        rho=rho_final,
+        overdispersion=kappa_final,
+        size=MATRIX_SIZE,
+    )
     alpha_ht, ht_source = _invert_alpha_ht(
         lam_h, lam_a, c_ht_ah, c_ht_ou, bundle.prior_alpha_ht
     )
@@ -1136,23 +1651,19 @@ def solve_pricing_kernel(
         kickoff_utc=bundle.kickoff_utc,
         cutoff=cutoff,
     )
-    constraints: list[Constraint] = []
-    if c_1x2 is not None:
-        constraints.extend(
-            [
-                Constraint("home", 0.0, c_1x2.probs[0]),
-                Constraint("away", 0.0, c_1x2.probs[2]),
-            ]
-        )
-    constraints.extend(Constraint("ah", q.line, q.prob_a) for q in c_ah)
-    constraints.extend(Constraint("ou", q.line, q.prob_a) for q in c_ou)
     n_eff_vals = ([c_1x2.n_eff] if c_1x2 is not None else []) + [
         it.n_eff for it in (*c_ah, *c_ou)
     ]
     n_eff = max(n_eff_vals) if n_eff_vals else 0.0
+    nowcast = run_sharp_nowcaster(
+        bundle.quotes_1x2,
+        bundle.quotes_ah,
+        bundle.quotes_ou,
+        cutoff=cutoff,
+    )
     return PricingKernelResult(
         identification=Identification(
-            tuple(constraints),
+            constraints,
             lam_h,
             lam_a,
             rho_final,
@@ -1161,9 +1672,15 @@ def solve_pricing_kernel(
             max_age,
             converged,
             bundle.identification_policy,
+            overdispersion=kappa_final,
+            free_overdispersion=free_overdispersion,
         ),
         rho_prior_version=prior.version if prior else None,
         n_eff=round(n_eff, 6),
+        kappa=round(kappa_final, 6),
+        kappa_source=kappa_source,
+        kappa_prior_version=kappa_prior.version if kappa_prior else None,
+        nowcast=nowcast,
         fixture_key=bundle.fixture_key,
         effective_cutoff=cutoff,
         # 由最终截断后 (lam_h, lam_a) 回导，保证 s/tau 与 λ 恒自洽
