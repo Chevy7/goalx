@@ -64,6 +64,7 @@ from goalx_backend.data import decision_supply
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import srct, srct_decision, team_news
 from goalx_backend.data.ingest.shell import DESKTOP_UA
+from goalx_backend.data.leagues import apac_early_label_of
 from goalx_backend.rate_limit import (
     PRIORITY_LIVE,
     PriorityTokenBucket,
@@ -651,6 +652,7 @@ def _repair_open_bronze(store: CorpusStore, sid: str, stats: ShiftStats) -> _Ope
 
 # Ticket 13 (Rule R3): 动态在售范围标签（绝不污染静态 15 项历史回测分母）
 CAPTURE_REASON_CORPUS = "corpus_scope"
+CAPTURE_REASON_APAC_EARLY = "apac_early_window"
 CAPTURE_REASON_SPORTTERY = "listed_sporttery"
 CAPTURE_REASON_POOL = "listed_pool"
 CAPTURE_REASON_POLYMARKET = "listed_polymarket"
@@ -664,8 +666,11 @@ def classify_capture_reason(
     is_listed_polymarket: bool = False,
 ) -> str | None:
     """Classify capture scope without polluting the static 15-league denominator."""
-    if srct.scope_label(str(league)) is not None:
+    league_text = str(league)
+    if srct.scope_label(league_text) is not None:
         return CAPTURE_REASON_CORPUS
+    if apac_early_label_of(league_text) is not None:
+        return CAPTURE_REASON_APAC_EARLY
     if is_listed_sporttery:
         return CAPTURE_REASON_SPORTTERY
     if is_listed_pool:
