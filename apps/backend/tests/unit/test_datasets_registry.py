@@ -61,6 +61,7 @@ _RECORD_NAMES = (
     "intel-collect",
     "scout-line",
     "srct-shift",
+    "srct-pre-salestop-fastlane",
     "srct-remat",
     "identity-reconcile",
     "identity-observe",
@@ -184,6 +185,7 @@ def test_registry_pinned_to_full_batch() -> None:  # noqa: PLR0915 全量钉测�
         "gold-rebuild",
         "anchor-sentinel-capture",
         "core-backup",
+        "srct-pre-salestop-fastlane",
     }
     assert datasets.dead_names() == (
         "guardian-sync",
@@ -216,11 +218,13 @@ def test_schedules_serve_list_pinned_golden() -> None:
     assert tuple(deps) == (
         "daily-capture",
         "daily-capture-window",
+        "daily-capture-window-evening",
         "draw-results-sync",
         "draw-results-sweep",
         "weekly-refresh",
         "daily-wrap",
         "baseline-freeze",
+        "baseline-freeze-evening",
         "auto-paper-day",
         "auto-paper-evening",
         "stack-watchdog",
@@ -234,6 +238,7 @@ def test_schedules_serve_list_pinned_golden() -> None:
     assert crons == {
         "daily-capture": "0 10,19 * * *",
         "daily-capture-window": "30 12,16 * * *",
+        "daily-capture-window-evening": "0 21 * * *",
         "eu-odds-closing": "*/30 * * * *",
         "draw-results-sync": "*/30 0-5,18-23 * * *",
         "draw-results-sweep": "0 8 * * *",
@@ -247,6 +252,7 @@ def test_schedules_serve_list_pinned_golden() -> None:
         "srcb-collect": "40 10,22 * * *",
         "srct-night": "0 1 * * *",
         "srct-shift": "*/15 * * * *",
+        "srct-pre-salestop-fastlane": "*/5 * * * *",
         "srct-remat": "10 8 * * *",
         "identity-reconcile": "15 8,13 * * *",
         "identity-observe": "50 8 * * *",
@@ -255,7 +261,8 @@ def test_schedules_serve_list_pinned_golden() -> None:
         "jc-silver-rebuild": "40 3 * * 2",
         "weekly-refresh": "10 6 * * 1",
         "daily-wrap": "30 23 * * *",
-        "baseline-freeze": "33 12,16,21 * * *",
+        "baseline-freeze": "33 12,16 * * *",
+        "baseline-freeze-evening": "3 21 * * *",
         "auto-paper-day": "31 12,16 * * *",
         "auto-paper-evening": "1 21 * * *",
         # 票 15：serve 栈守护 */30（healthy no-op / partial 告警 / dead 拉起）
@@ -297,11 +304,13 @@ def test_resume_derivation() -> None:
     assert set(schedules.RESUME_DEPLOYMENTS) == {
         "daily-capture",
         "daily-capture-window",
+        "daily-capture-window-evening",
         "draw-results-sync",
         "draw-results-sweep",
         "weekly-refresh",
         "daily-wrap",
         "baseline-freeze",
+        "baseline-freeze-evening",
         "stack-watchdog",
         *_RECORD_NAMES,
     } - set(datasets.dead_names())
