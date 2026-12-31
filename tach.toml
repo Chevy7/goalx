@@ -123,6 +123,10 @@ path = "goalx_backend.data.duck_limits"
 depends_on = []
 
 [[modules]]
+path = "goalx_backend.data.endogenous_features"
+depends_on = []
+
+[[modules]]
 path = "goalx_backend.data.far_rows"
 depends_on = ["goalx_backend.data.coverage_types"]
 
@@ -240,7 +244,7 @@ depends_on = ["goalx_backend.data.corpus_store", "goalx_backend.db", "goalx_back
 
 [[modules]]
 path = "goalx_backend.data.ops_sentinel"
-depends_on = ["goalx_backend.config", "goalx_backend.db", "goalx_backend.data.corpus_store", "goalx_backend.data.fixtures", "goalx_backend.data.identity_ledger", "goalx_backend.data.identity_repair", "goalx_backend.data.jc_srct_identity", "goalx_backend.data.ops_alerts", "goalx_backend.data.pool", "goalx_backend.data.publications", "goalx_backend.data.results", "goalx_backend.data.decision_window", "goalx_backend.data.decision_supply", "goalx_backend.data.propline_proof", "goalx_backend.modelling.team_align"]
+depends_on = ["goalx_backend.config", "goalx_backend.db", "goalx_backend.data.corpus_store", "goalx_backend.data.fixtures", "goalx_backend.data.identity_ledger", "goalx_backend.data.identity_repair", "goalx_backend.data.jc_srct_identity", "goalx_backend.data.ops_alerts", "goalx_backend.data.pool", "goalx_backend.data.publications", "goalx_backend.data.results", "goalx_backend.data.decision_window", "goalx_backend.data.decision_supply", "goalx_backend.data.propline_proof", "goalx_backend.modelling", "goalx_backend.modelling.team_align"]
 
 [[modules]]
 path = "goalx_backend.data.pedigree"
@@ -440,7 +444,7 @@ depends_on = ["goalx_backend.data.far_rows", "goalx_backend.config", "goalx_back
 
 [[modules]]
 path = "goalx_backend.watchdog"
-depends_on = []
+depends_on = ["goalx_backend.config", "goalx_backend.data.ops_alerts"]
 
 # --- Core Interfaces ---
 [[interfaces]]

@@ -41,6 +41,9 @@ from goalx_backend.db import utc_now_iso
 
 SILVER_VERSION = "silver_fixture_v1"
 FIXTURE_DATASET = "fixture_universe"
+APAC_SILVER_VERSION = "silver_apac_fixture_v1"
+APAC_FIXTURE_DATASET = "apac_fixture_universe"
+APAC_SCOPE_TIER = "apac_early5"
 # 欧战正赛（联赛阶段）9 月开打，7/8 月同名行 = 资格赛（research/20 §九）
 EURO_COMPETITIONS = ("欧冠杯", "欧罗巴杯")
 EURO_QUALIFIER_MONTHS = (7, 8)
@@ -62,6 +65,13 @@ _FIXTURE_SCHEMA = pa.schema(
         pa.field("away_goals", pa.int16()),
         pa.field("stage", pa.string()),  # league/qualifier/main
         pa.field("day", pa.string()),  # 页日期（审计回溯：开球由页日+标签解出）
+    ]
+)
+
+_APAC_FIXTURE_SCHEMA = pa.schema(
+    [
+        *_FIXTURE_SCHEMA,
+        pa.field("scope_tier", pa.string()),  # 固定 "apac_early5"，与欧洲 15 赛事隔离
     ]
 )
 
@@ -246,6 +256,44 @@ def fixture_rows_from(
     return fixtures, len(latest_day), skipped
 
 
+def _write_fixture_dataset(
+    root: Path,
+    fixtures: list[dict[str, object]],
+    *,
+    schema: pa.Schema,
+    silver_version: str,
+    bronze_version: str | None,
+    report: SilverFixtureReport,
+) -> SilverFixtureReport:
+    fixtures.sort(key=lambda r: (r["kickoff"], str(r["sid"])))  # 文件内序
+    grouped: dict[tuple[str, str], list[dict[str, object]]] = {}
+    for row in fixtures:
+        season = silver.season_of(cast(datetime, row["kickoff"]))
+        grouped.setdefault((season, str(row["league"])), []).append(row)
+    target_dirs: set[Path] = set()
+    for (season, league), rows in sorted(grouped.items()):
+        part = root / f"season={season}" / f"competition={league}"
+        silver.write_partition(part, rows, schema)
+        target_dirs.add(part)
+        report.seasons[season] = report.seasons.get(season, 0) + len(rows)
+    report.rows = len(fixtures)
+    report.partitions = len(target_dirs)
+    report.stale_partitions_removed = silver.remove_stale(root, target_dirs)
+    meta: dict[str, object] = {
+        "silver_version": silver_version,
+        "built_at": report.built_at,
+        "rows": report.rows,
+        "day_pages": report.day_pages,
+        "skipped_anomaly": report.skipped_anomaly,
+        "partitions": report.partitions,
+        "seasons": report.seasons,
+    }
+    if bronze_version is not None:
+        meta["bronze_version"] = bronze_version
+    silver.write_dataset_meta(root, meta)
+    return report
+
+
 def build_fixture_universe(store: CorpusStore) -> SilverFixtureReport:
     """重物化 silver fixture_universe（幂等：同输入字节级重建）。"""
     fixtures, day_pages, skipped = fixture_rows(store)
@@ -254,35 +302,88 @@ def build_fixture_universe(store: CorpusStore) -> SilverFixtureReport:
         skipped_anomaly=skipped,
         built_at=utc_now_iso(),
     )
-    fixtures.sort(key=lambda r: (r["kickoff"], str(r["sid"])))  # 文件内序
-    root = _fixture_root(store)
-    grouped: dict[tuple[str, str], list[dict[str, object]]] = {}
-    for row in fixtures:
-        season = silver.season_of(cast(datetime, row["kickoff"]))
-        grouped.setdefault((season, str(row["league"])), []).append(row)
-    target_dirs: set[Path] = set()
-    for (season, league), rows in sorted(grouped.items()):
-        part = root / f"season={season}" / f"competition={league}"
-        silver.write_partition(part, rows, _FIXTURE_SCHEMA)
-        target_dirs.add(part)
-        report.seasons[season] = report.seasons.get(season, 0) + len(rows)
-    report.rows = len(fixtures)
-    report.partitions = len(target_dirs)
-    report.stale_partitions_removed = silver.remove_stale(root, target_dirs)
-    silver.write_dataset_meta(
-        root,
-        {
-            "silver_version": SILVER_VERSION,
-            "bronze_version": srct.BRONZE_VERSIONS[srct.DAY_DATASET],
-            "built_at": report.built_at,
-            "rows": report.rows,
-            "day_pages": report.day_pages,
-            "skipped_anomaly": report.skipped_anomaly,
-            "partitions": report.partitions,
-            "seasons": report.seasons,
-        },
+    return _write_fixture_dataset(
+        _fixture_root(store),
+        fixtures,
+        schema=_FIXTURE_SCHEMA,
+        silver_version=SILVER_VERSION,
+        bronze_version=srct.BRONZE_VERSIONS[srct.DAY_DATASET],
+        report=report,
     )
-    return report
+
+
+def apac_fixture_rows(
+    store: CorpusStore,
+) -> tuple[list[dict[str, object]], int, int]:
+    """
+    Raw day_page 归档 → 亚太早场五赛事完场行（零网络，隔离于欧洲 15 项）。
+
+    按页日期倒序去重（最新页先注册先赢），仅保留
+    ``apac_early_label_of(league) is not None`` 的男足主力早场赛事，
+    ``league`` 归一到规范中文名并写入 ``scope_tier="apac_early5"``。
+    """
+    day_keys = sorted(
+        store.raw_keys(srct.SRCT_PROVIDER, srct.DAY_DATASET), reverse=True
+    )
+    latest_match: set[str] = set()
+    fixtures: list[dict[str, object]] = []
+    day_pages = 0
+    skipped = 0
+    for day_str in day_keys:
+        body = store.read_raw(srct.SRCT_PROVIDER, srct.DAY_DATASET, day_str, ext=".htm")
+        html = srct.decode_day_page(body)
+        if srct.is_content_404(html):
+            continue
+        day_pages += 1
+        day = date.fromisoformat(day_str)
+        for match in srct.parse_over_page(html):
+            canonical_league = apac_early_label_of(match.league)
+            if canonical_league is None:
+                continue
+            sid = str(match.sid)
+            if sid in latest_match:
+                continue
+            latest_match.add(sid)
+            kickoff = resolve_kickoff(day, match.kickoff_label)
+            goals = _match_score(match.score)
+            if kickoff is None or goals is None:
+                skipped += 1
+                continue
+            fixtures.append(
+                {
+                    "sid": sid,
+                    "league": canonical_league,
+                    "kickoff": kickoff,
+                    "home": match.home,
+                    "away": match.away,
+                    "home_goals": goals[0],
+                    "away_goals": goals[1],
+                    "stage": _stage(canonical_league, kickoff),
+                    "day": day_str,
+                    "scope_tier": APAC_SCOPE_TIER,
+                }
+            )
+    return fixtures, day_pages, skipped
+
+
+def build_apac_fixture_universe(store: CorpusStore) -> SilverFixtureReport:
+    """重物化独立 silver apac_fixture_universe（绝不污染欧洲 fixture_universe）。"""
+    fixtures, day_pages, skipped = apac_fixture_rows(store)
+    report = SilverFixtureReport(
+        silver_version=APAC_SILVER_VERSION,
+        day_pages=day_pages,
+        skipped_anomaly=skipped,
+        built_at=utc_now_iso(),
+    )
+    root = store.silver_path(srct.SRCT_PROVIDER, APAC_FIXTURE_DATASET)
+    return _write_fixture_dataset(
+        root,
+        fixtures,
+        schema=_APAC_FIXTURE_SCHEMA,
+        silver_version=APAC_SILVER_VERSION,
+        bronze_version=None,
+        report=report,
+    )
 
 
 def sid_team_names(duck_con: duckdb.DuckDBPyConnection) -> dict[str, tuple[str, str]]:

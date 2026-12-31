@@ -268,6 +268,23 @@ async def _run_lifespan(app: FastAPI, resolved: Settings) -> AsyncGenerator[None
         logger.info("{} stopping", resolved.app_name)
 
 
+def _readyz_payload(app: FastAPI, version: int) -> dict[str, str]:
+    payload: dict[str, str] = {
+        "status": "ready",
+        "schema_version": str(version),
+    }
+    scheduler = getattr(app.state, "scheduler", None)
+    snap_fn = getattr(scheduler, "snapshot", None) if scheduler is not None else None
+    if callable(snap_fn):
+        snap = snap_fn()
+        if isinstance(snap, dict):
+            heartbeat_at = snap.get("heartbeat_at")
+            if isinstance(heartbeat_at, str) and heartbeat_at:
+                payload["heartbeat_at"] = heartbeat_at
+            payload["scheduler_running"] = "true" if snap.get("running") else "false"
+    return payload
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the GoalX ASGI application."""
     resolved = settings if settings is not None else get_settings()
@@ -377,7 +394,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=503, detail=f"业务库不可读: {exc}") from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
-        return {"status": "ready", "schema_version": str(version)}
+        return _readyz_payload(app, version)
 
     @app.get(
         "/api/v1/status",
