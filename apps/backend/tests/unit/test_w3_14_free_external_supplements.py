@@ -427,7 +427,9 @@ def test_wave_a_external_sync_wrappers(
             )
         assert pm_deg["status"] == "degraded"
         assert (
-            empty_store.silver_path("polymarket", "polymarket_markets") / "data.parquet"
+            empty_store.silver_path("polymarket", "polymarket_markets")
+            / "obs_date=1970-01-01"
+            / "part-bootstrap.parquet"
         ).is_file()
     finally:
         empty_store.close()
