@@ -387,6 +387,10 @@ path = "goalx_backend.modelling.lag_features"
 depends_on = []
 
 [[modules]]
+path = "goalx_backend.modelling.pool_crowd_p1"
+depends_on = []
+
+[[modules]]
 path = "goalx_backend.modelling.strength"
 depends_on = []
 
