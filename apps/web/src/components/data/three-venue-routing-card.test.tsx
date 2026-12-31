@@ -332,6 +332,8 @@ test("PolymarketMarkoutLabPanel covers error, loading, empty fills, non-sniped r
 				as_of: "2026-12-31T10:00:00+00:00",
 				cancel_latency_seconds: 2.0,
 				reaction_delay_seconds: 2.0,
+				recorded_frame_count: 0,
+				recorded_trade_count: 0,
 				maker: {
 					mode: "maker",
 					fill_count: 0,
