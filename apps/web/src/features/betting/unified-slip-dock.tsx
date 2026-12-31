@@ -10,6 +10,7 @@ import {
 	fetchBankroll,
 	fetchFixtureResearch,
 	fetchTaxGroupExposure,
+	optimizeParlays,
 	quoteTicket,
 	recommendCompanionLegs,
 	recommendPortfolioKelly,
@@ -30,6 +31,7 @@ import {
 	bankrollKey,
 	companionLegsKey,
 	invalidateLegQuoteQueries,
+	parlayOptimizeKey,
 	portfolioKellyKey,
 	taxGroupExposureKey,
 } from "../../lib/query-keys";
@@ -51,6 +53,7 @@ import {
 import { type ExistingBetSummary, errorText, SELECTION_LABELS, TABULAR_NUMS } from "../../lib/ui";
 import { useNow } from "../../lib/use-now";
 import { useWorkstation } from "../../lib/workstation-store";
+import { ParlayOptimizeHints } from "./parlay-optimize-hints";
 import { ShopExecutionSheet } from "./shop-execution-sheet";
 import { TaxCliffMeter } from "./tax-cliff-meter";
 
@@ -527,6 +530,52 @@ export function UnifiedSlipDock() {
 	});
 	const companionCandidates = companionQuery.data?.candidates ?? [];
 
+	const parlayOptimizeLegs = legs.flatMap((leg) => {
+		const val = leg.valuation;
+		if (!val || !leg.business_date || !leg.kickoff_utc || val.p_hat <= 0 || val.p_hat >= 1) return [];
+		return [
+			{
+				leg_ref: leg.request_id,
+				fixture_id: leg.fixture_id,
+				business_date: leg.business_date,
+				home_team: leg.home_team,
+				away_team: leg.away_team,
+				kickoff_utc: leg.kickoff_utc,
+				menu_batch_id: val.quote_version || "active",
+				market_code: leg.market,
+				selection_code: leg.selection,
+				odds: leg.odds,
+				p_hat: val.p_hat,
+				sigma_p: val.sigma_p,
+				goal_line: leg.goal_line ?? null,
+				sharp_velocity_pp_per_15m: 0,
+				is_open: true,
+				parlay_eligible: val.parlay_eligible,
+				adverse_selection_trap: false,
+				anchor_tier: "pinnacle" as const,
+			},
+		];
+	});
+	const wantsOptimize = !activeAsOf && stakeValid && parlayOptimizeLegs.length >= 2;
+	const optimizeSignature = JSON.stringify([basket.mode, stakeNum, parlayOptimizeLegs]);
+	const parlayOptimizeQuery = useQuery({
+		queryKey: parlayOptimizeKey(optimizeSignature),
+		queryFn: () =>
+			optimizeParlays({
+				mode: basket.mode,
+				stake_yuan: stakeNum,
+				bankroll_yuan: bankrollBalance > 0 ? bankrollBalance : 10_000,
+				rho_stress: 0,
+				legs: parlayOptimizeLegs,
+			}),
+		enabled: wantsOptimize,
+		staleTime: 15_000,
+		retry: false,
+	});
+	const matchedParlays = parlayOptimizeQuery.data?.matched_parlays ?? [];
+	const crossPoolChecks = parlayOptimizeQuery.data?.cross_pool_checks ?? [];
+	const activeMatchedParlay = matchedParlays[0] ?? null;
+
 	function addCompanionCandidate(cand: CompanionLegCandidate) {
 		if (isFrozen) return;
 		const reqId = `companion-${cand.fixture_id}-${cand.market_code}-${cand.selection_code}-${cand.goal_line ?? 0}`;
@@ -915,6 +964,10 @@ export function UnifiedSlipDock() {
 						)}
 					</div>
 
+					{parlayOptimizeQuery.data ? (
+						<ParlayOptimizeHints crossPoolChecks={crossPoolChecks} matchedParlays={matchedParlays} />
+					) : null}
+
 					{wantsCompanion ? (
 						<div
 							data-testid="companion-leg-recommendations"
@@ -1103,6 +1156,11 @@ export function UnifiedSlipDock() {
 				open={shopOpen}
 				onOpenChange={setShopOpen}
 				onRecorded={(msg) => setNotice(msg)}
+				signalTtlSeconds={activeMatchedParlay?.signal_ttl_seconds ?? null}
+				shiftsTaxGroup={activeMatchedParlay?.shifts_tax_group ?? false}
+				jointTaxGroup={activeMatchedParlay?.joint_tax_group ?? null}
+				sequentialHedgeable={activeMatchedParlay?.sequential_hedgeable ?? false}
+				leg2LockProfitMaxNoPrice={activeMatchedParlay?.leg2_lock_profit_max_no_price ?? null}
 			/>
 		</div>
 	);

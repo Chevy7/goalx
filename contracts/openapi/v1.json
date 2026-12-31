@@ -2053,6 +2053,48 @@
         }
       }
     },
+    "/api/v1/bets/parlay-optimize": {
+      "post": {
+        "tags": [
+          "bets"
+        ],
+        "summary": "竞彩跨池占优比价与全局 2串1 最大权图匹配(只读)",
+        "description": "纯计算接口：不修改数据库；live 模式自动合并服务端在途计税组敞口。",
+        "operationId": "parlay_optimize_api_v1_bets_parlay_optimize_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ParlayOptimizeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ParlayOptimizeResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/pool/periods": {
       "get": {
         "tags": [
@@ -7236,6 +7278,179 @@
         "title": "CoverageRowView",
         "description": "覆盖率首行（与 forecast_coverage 同源）。"
       },
+      "CrossPoolCheckInput": {
+        "properties": {
+          "fixture_id": {
+            "type": "integer",
+            "title": "Fixture Id"
+          },
+          "goal_line": {
+            "type": "integer",
+            "enum": [
+              -1,
+              1
+            ],
+            "title": "Goal Line"
+          },
+          "direct_side": {
+            "type": "string",
+            "enum": [
+              "h",
+              "a"
+            ],
+            "title": "Direct Side",
+            "default": "h"
+          },
+          "had_odds": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Had Odds"
+          },
+          "hhad_odds": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Hhad Odds"
+          },
+          "budget_yuan": {
+            "type": "integer",
+            "multipleOf": 2.0,
+            "maximum": 1000000.0,
+            "minimum": 4.0,
+            "title": "Budget Yuan"
+          },
+          "same_group_existing_prize": {
+            "type": "number",
+            "maximum": 1000000000.0,
+            "minimum": 0.0,
+            "title": "Same Group Existing Prize",
+            "default": 0.0
+          },
+          "business_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Business Date"
+          }
+        },
+        "type": "object",
+        "required": [
+          "fixture_id",
+          "goal_line",
+          "had_odds",
+          "hhad_odds",
+          "budget_yuan"
+        ],
+        "title": "CrossPoolCheckInput",
+        "description": "同场 HAD vs HHAD(±1) 跨池确定性占优比价输入。"
+      },
+      "CrossPoolDominanceView": {
+        "properties": {
+          "fixture_id": {
+            "type": "integer",
+            "title": "Fixture Id"
+          },
+          "goal_line": {
+            "type": "integer",
+            "enum": [
+              -1,
+              1
+            ],
+            "title": "Goal Line"
+          },
+          "event_key": {
+            "type": "string",
+            "title": "Event Key"
+          },
+          "budget_yuan": {
+            "type": "integer",
+            "title": "Budget Yuan"
+          },
+          "direct_market": {
+            "type": "string",
+            "enum": [
+              "had",
+              "hhad"
+            ],
+            "title": "Direct Market"
+          },
+          "direct_selection": {
+            "type": "string",
+            "enum": [
+              "h",
+              "a"
+            ],
+            "title": "Direct Selection"
+          },
+          "direct_odds": {
+            "type": "number",
+            "title": "Direct Odds"
+          },
+          "recommended_route": {
+            "type": "string",
+            "enum": [
+              "direct",
+              "dominant_synthetic_route"
+            ],
+            "title": "Recommended Route"
+          },
+          "has_dominant_synthetic": {
+            "type": "boolean",
+            "title": "Has Dominant Synthetic"
+          },
+          "direct_net_payout": {
+            "type": "number",
+            "title": "Direct Net Payout"
+          },
+          "synthetic_worst_branch_net_payout": {
+            "type": "number",
+            "title": "Synthetic Worst Branch Net Payout"
+          },
+          "synthetic_best_branch_net_payout": {
+            "type": "number",
+            "title": "Synthetic Best Branch Net Payout"
+          },
+          "synthetic_splits": {
+            "items": {
+              "$ref": "#/components/schemas/SyntheticSplitLegView"
+            },
+            "type": "array",
+            "title": "Synthetic Splits"
+          },
+          "advantage_yuan": {
+            "type": "number",
+            "title": "Advantage Yuan"
+          }
+        },
+        "type": "object",
+        "required": [
+          "fixture_id",
+          "goal_line",
+          "event_key",
+          "budget_yuan",
+          "direct_market",
+          "direct_selection",
+          "direct_odds",
+          "recommended_route",
+          "has_dominant_synthetic",
+          "direct_net_payout",
+          "synthetic_worst_branch_net_payout",
+          "synthetic_best_branch_net_payout",
+          "synthetic_splits",
+          "advantage_yuan"
+        ],
+        "title": "CrossPoolDominanceView",
+        "description": "同场跨池占优比价视图。"
+      },
       "CurvePointView": {
         "properties": {
           "date": {
@@ -10520,6 +10735,101 @@
         "title": "MarketRowView",
         "description": "月×玩法×联赛 一行（competition=None 为该月该玩法总体行）。"
       },
+      "MatchedParlayView": {
+        "properties": {
+          "leg_a_ref": {
+            "type": "string",
+            "title": "Leg A Ref"
+          },
+          "leg_b_ref": {
+            "type": "string",
+            "title": "Leg B Ref"
+          },
+          "joint_tax_group": {
+            "type": "string",
+            "title": "Joint Tax Group"
+          },
+          "shifts_tax_group": {
+            "type": "boolean",
+            "title": "Shifts Tax Group"
+          },
+          "sequential_hedgeable": {
+            "type": "boolean",
+            "title": "Sequential Hedgeable"
+          },
+          "leg2_lock_profit_max_no_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Leg2 Lock Profit Max No Price"
+          },
+          "signal_ttl_seconds": {
+            "type": "integer",
+            "title": "Signal Ttl Seconds"
+          },
+          "walk_away_joint_odds_floor": {
+            "type": "number",
+            "title": "Walk Away Joint Odds Floor"
+          },
+          "expected_after_tax_log_utility_gain": {
+            "type": "number",
+            "title": "Expected After Tax Log Utility Gain"
+          },
+          "joint_odds": {
+            "type": "number",
+            "title": "Joint Odds"
+          },
+          "p_joint_lower": {
+            "type": "number",
+            "title": "P Joint Lower"
+          },
+          "after_tax_ev_lower": {
+            "type": "number",
+            "title": "After Tax Ev Lower"
+          },
+          "tax_zone": {
+            "type": "string",
+            "enum": [
+              "tax_free",
+              "dead_zone",
+              "above_cliff"
+            ],
+            "title": "Tax Zone"
+          },
+          "same_group_existing_prize": {
+            "type": "number",
+            "title": "Same Group Existing Prize"
+          },
+          "stake_yuan": {
+            "type": "number",
+            "title": "Stake Yuan"
+          }
+        },
+        "type": "object",
+        "required": [
+          "leg_a_ref",
+          "leg_b_ref",
+          "joint_tax_group",
+          "shifts_tax_group",
+          "sequential_hedgeable",
+          "signal_ttl_seconds",
+          "walk_away_joint_odds_floor",
+          "expected_after_tax_log_utility_gain",
+          "joint_odds",
+          "p_joint_lower",
+          "after_tax_ev_lower",
+          "tax_zone",
+          "same_group_existing_prize",
+          "stake_yuan"
+        ],
+        "title": "MatchedParlayView",
+        "description": "全局 2串1 匹配结果视图。"
+      },
       "ModeCounts": {
         "properties": {
           "bets": {
@@ -11286,6 +11596,229 @@
         ],
         "title": "PaperAccountView",
         "description": "纸面账户 P&L 面（票 04）：两策略分列，不混一个数字。"
+      },
+      "ParlayLegNodePayload": {
+        "properties": {
+          "leg_ref": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Leg Ref"
+          },
+          "fixture_id": {
+            "type": "integer",
+            "title": "Fixture Id"
+          },
+          "business_date": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Business Date"
+          },
+          "home_team": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Home Team"
+          },
+          "away_team": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Away Team"
+          },
+          "kickoff_utc": {
+            "type": "string",
+            "title": "Kickoff Utc"
+          },
+          "menu_batch_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Menu Batch Id"
+          },
+          "market_code": {
+            "type": "string",
+            "title": "Market Code"
+          },
+          "selection_code": {
+            "type": "string",
+            "title": "Selection Code"
+          },
+          "odds": {
+            "type": "number",
+            "exclusiveMinimum": 1.0,
+            "title": "Odds"
+          },
+          "p_hat": {
+            "type": "number",
+            "exclusiveMaximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "P Hat"
+          },
+          "sigma_p": {
+            "type": "number",
+            "maximum": 0.5,
+            "minimum": 0.0,
+            "title": "Sigma P"
+          },
+          "goal_line": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal Line"
+          },
+          "correlation_group": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correlation Group"
+          },
+          "sharp_velocity_pp_per_15m": {
+            "type": "number",
+            "title": "Sharp Velocity Pp Per 15M",
+            "default": 0.0
+          },
+          "is_open": {
+            "type": "boolean",
+            "title": "Is Open",
+            "default": true
+          },
+          "parlay_eligible": {
+            "type": "boolean",
+            "title": "Parlay Eligible",
+            "default": true
+          },
+          "adverse_selection_trap": {
+            "type": "boolean",
+            "title": "Adverse Selection Trap",
+            "default": false
+          },
+          "anchor_tier": {
+            "type": "string",
+            "enum": [
+              "pinnacle",
+              "crown_fallback",
+              "sbobet_fallback",
+              "soft_only",
+              "none"
+            ],
+            "title": "Anchor Tier",
+            "default": "pinnacle"
+          }
+        },
+        "type": "object",
+        "required": [
+          "leg_ref",
+          "fixture_id",
+          "business_date",
+          "home_team",
+          "away_team",
+          "kickoff_utc",
+          "menu_batch_id",
+          "market_code",
+          "selection_code",
+          "odds",
+          "p_hat",
+          "sigma_p"
+        ],
+        "title": "ParlayLegNodePayload",
+        "description": "全局 2串1 图匹配候选腿输入。"
+      },
+      "ParlayOptimizeRequest": {
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/BetMode",
+            "default": "paper"
+          },
+          "stake_yuan": {
+            "type": "number",
+            "multipleOf": 2.0,
+            "maximum": 1000000000.0,
+            "minimum": 2.0,
+            "title": "Stake Yuan",
+            "default": 100.0
+          },
+          "bankroll_yuan": {
+            "type": "number",
+            "maximum": 1000000000.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Bankroll Yuan",
+            "default": 10000.0
+          },
+          "rho_stress": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Rho Stress",
+            "default": 0.0
+          },
+          "legs": {
+            "items": {
+              "$ref": "#/components/schemas/ParlayLegNodePayload"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Legs"
+          },
+          "cross_pool_inputs": {
+            "items": {
+              "$ref": "#/components/schemas/CrossPoolCheckInput"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Cross Pool Inputs"
+          },
+          "existing_prize_by_tax_group": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Existing Prize By Tax Group"
+          }
+        },
+        "type": "object",
+        "title": "ParlayOptimizeRequest",
+        "description": "跨池占优与全局 2串1 图匹配只读请求。"
+      },
+      "ParlayOptimizeResponse": {
+        "properties": {
+          "matched_parlays": {
+            "items": {
+              "$ref": "#/components/schemas/MatchedParlayView"
+            },
+            "type": "array",
+            "title": "Matched Parlays"
+          },
+          "cross_pool_checks": {
+            "items": {
+              "$ref": "#/components/schemas/CrossPoolDominanceView"
+            },
+            "type": "array",
+            "title": "Cross Pool Checks"
+          },
+          "tax_exposure_used": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Tax Exposure Used"
+          }
+        },
+        "type": "object",
+        "title": "ParlayOptimizeResponse",
+        "description": "只读全局 2串1 图匹配与跨池占优比价响应。"
       },
       "PendingDrawFixtureView": {
         "properties": {
@@ -14794,6 +15327,60 @@
         ],
         "title": "StrategyPromoteResultView",
         "description": "人工审签晋升落账回执。"
+      },
+      "SyntheticSplitLegView": {
+        "properties": {
+          "market_code": {
+            "type": "string",
+            "enum": [
+              "had",
+              "hhad"
+            ],
+            "title": "Market Code"
+          },
+          "selection_code": {
+            "type": "string",
+            "enum": [
+              "h",
+              "d",
+              "a"
+            ],
+            "title": "Selection Code"
+          },
+          "goal_line": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal Line"
+          },
+          "odds": {
+            "type": "number",
+            "title": "Odds"
+          },
+          "stake_yuan": {
+            "type": "integer",
+            "title": "Stake Yuan"
+          },
+          "net_payout_after_tax": {
+            "type": "number",
+            "title": "Net Payout After Tax"
+          }
+        },
+        "type": "object",
+        "required": [
+          "market_code",
+          "selection_code",
+          "odds",
+          "stake_yuan",
+          "net_payout_after_tax"
+        ],
+        "title": "SyntheticSplitLegView",
+        "description": "跨池荷兰赌合成路线单票分拆视图。"
       },
       "TargetPlanPayload": {
         "properties": {

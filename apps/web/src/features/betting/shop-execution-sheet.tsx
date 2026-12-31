@@ -22,6 +22,7 @@ import {
 } from "../../lib/query-keys";
 import { computeConditionalGroupPrize } from "../../lib/tax-exposure";
 import { errorText, parseShanghaiDateTimeLocal, SELECTION_LABELS, TABULAR_NUMS } from "../../lib/ui";
+import { MatchedParlaySummaryStrip } from "./parlay-optimize-hints";
 
 function formatMarketLabel(market: string, goalLine?: number | null): string {
 	if (market === "had") return "胜平负";
@@ -54,6 +55,12 @@ export interface ShopExecutionSheetProps {
 	/** 手机连续打票队列（WC-05 / Ex-A5）：确认或弃单后自动切至下一张，无需反复开关抽屉。 */
 	queue?: readonly Bet[] | undefined;
 	onSelectBet?: ((bet: Bet | null) => void) | undefined;
+	/** PEVE-05 / Ex-E5: optional parlay optimization metadata. */
+	signalTtlSeconds?: number | null | undefined;
+	shiftsTaxGroup?: boolean | undefined;
+	jointTaxGroup?: string | null | undefined;
+	sequentialHedgeable?: boolean | undefined;
+	leg2LockProfitMaxNoPrice?: number | null | undefined;
 }
 
 /**
@@ -70,6 +77,11 @@ export function ShopExecutionSheet({
 	onRecorded,
 	queue,
 	onSelectBet,
+	signalTtlSeconds,
+	shiftsTaxGroup,
+	jointTaxGroup,
+	sequentialHedgeable,
+	leg2LockProfitMaxNoPrice,
 }: ShopExecutionSheetProps) {
 	const queryClient = useQueryClient();
 	const lockedLegOdds = useMemo(() => (bet ? bet.legs.map((leg) => leg.locked_odds) : []), [bet]);
@@ -363,6 +375,14 @@ export function ShopExecutionSheet({
 							</div>
 						) : null}
 					</div>
+
+					<MatchedParlaySummaryStrip
+						signalTtlSeconds={signalTtlSeconds}
+						shiftsTaxGroup={shiftsTaxGroup}
+						jointTaxGroup={jointTaxGroup}
+						sequentialHedgeable={sequentialHedgeable}
+						leg2LockProfitMaxNoPrice={leg2LockProfitMaxNoPrice}
+					/>
 
 					{/* Mandatory red-bordered Walk-Away Odds Floor */}
 					<div
