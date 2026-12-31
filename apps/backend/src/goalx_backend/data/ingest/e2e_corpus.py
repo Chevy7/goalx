@@ -309,7 +309,7 @@ def seed_running_db(
     kickoff_bj = _kickoff(base_bj)
     # JC 价观察偏移取小值:报价资格 freshness=300s,e2e 在生成后数分钟内跑
     observed = _iso(moment - timedelta(seconds=15))
-    conn = connect(settings.db_path)
+    conn = connect(settings.db_path, writable_peers=True)
     fixtures_meta: list[dict[str, Any]] = []
     try:
         spec = [

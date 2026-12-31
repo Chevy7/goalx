@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import math
 import multiprocessing
 import resource
 import sqlite3
@@ -136,6 +137,7 @@ from goalx_backend.db import (
     current_version,
     migrate,
     readonly_sqlite_uri,
+    table_exists,
     utc_now_iso,
 )
 from goalx_backend.evaluation import (
@@ -214,7 +216,11 @@ from goalx_backend.storage_layout import (
 @contextmanager
 def task_conn(settings: Settings | None = None) -> Generator[sqlite3.Connection]:
     """任务壳：connect → migrate → finally close（cli/flows/api 共享）。"""
-    conn = connect(settings.db_path) if settings is not None else connect()
+    conn = (
+        connect(settings.db_path, writable_peers=True)
+        if settings is not None
+        else connect(writable_peers=True)
+    )
     try:
         migrate(conn)
         yield conn
@@ -863,7 +869,7 @@ def _gold_rebuild_gold_worker(settings: Settings) -> gold.GoldBuildReport:
     """段体（gold）：face 迁移 + 语料桥连接 + 全量重算，全在子进程内。"""
     store = CorpusStore(settings.corpus_root)
     try:
-        face = connect(settings.db_path)
+        face = connect(settings.db_path, writable_peers=True)
         try:
             migrate(face)  # admin_match_exclusions 缺表即 fail-closed 的前提
             duck_con = corpus_duckdb.connect_lockfree(settings, attach_sqlite=True)
@@ -882,7 +888,7 @@ def _gold_rebuild_derivations_worker(settings: Settings) -> dict[str, object]:
     """段体（派生）：自算 Elo 与赛前积分榜——各自输入（完赛语料/热身赛果）变了才重算。"""
     store = CorpusStore(settings.corpus_root)
     try:
-        face = connect(settings.db_path)
+        face = connect(settings.db_path, writable_peers=True)
         try:
             migrate(face)
             duck_con = corpus_duckdb.connect_lockfree(settings, attach_sqlite=False)
@@ -1115,7 +1121,7 @@ def _record_publication(  # noqa: PLR0913 读/新增计数是一对具名关键�
     不拿 0 冒充「读到了零个」）。坏值降级成未知、不抛：计数出不了错把一次
     已建成的发布变成任务失败。
     """
-    conn = connect(resolved.db_path)
+    conn = connect(resolved.db_path, writable_peers=True)
     try:
         migrate(conn)
         publications.record_publication(
@@ -1169,7 +1175,7 @@ def _jc_silver_worker(
     """
     store = CorpusStore(settings.corpus_root)
     try:
-        face = connect(settings.db_path)
+        face = connect(settings.db_path, writable_peers=True)
         try:
             migrate(face)
             try:
@@ -1520,7 +1526,7 @@ def draw_results_publish_time_audit(
     resolved = settings if settings is not None else get_settings()
     store = CorpusStore(resolved.corpus_root)
     if apply:
-        conn = connect(resolved.db_path)
+        conn = connect(resolved.db_path, writable_peers=True)
         migrate(conn)  # 回填写的是 v78 两列：与 task_conn 同款壳（connect → migrate）
     else:
         conn = connect(resolved.db_path, readonly=True)
@@ -2763,7 +2769,7 @@ def anchor_sentinel_capture(
         raise FileNotFoundError(f"运行面库不存在: {resolved.db_path}")
     moment = now or datetime.now(UTC)
     with ExitStack() as stack:
-        conn = stack.enter_context(connect(resolved.db_path))
+        conn = stack.enter_context(connect(resolved.db_path, writable_peers=True))
         # 只放宽这一拍的连接：别的写者照缺省快速失败，不跟着一起等。
         # 前提：这一拍每段写都从事务外起步（或 BEGIN IMMEDIATE）——WAL 下
         # 「先读后写」的事务升写遇他方持写锁立即 locked、不等 busy_timeout；
@@ -3238,7 +3244,7 @@ def _identity_reconcile_run(resolved: Settings) -> dict[str, object]:
             return {"mode": "deferred", "detail": str(exc), "at": utc_now_iso()}
         duck_con = corpus_duckdb.connect_lockfree(resolved, attach_sqlite=False)
         rconn = connect_research(resolved.research_db_path)
-        run_conn = connect(resolved.db_path)
+        run_conn = connect(resolved.db_path, writable_peers=True)
         migrate(run_conn)  # 发布账表（v74）在位才落账
         try:
             official_finals = uniform.final_scores(run_conn)
@@ -3973,7 +3979,7 @@ def _isolate_recompute_mismatch(
     ]
     if not suspects:
         return []
-    writer = connect(resolved.db_path)
+    writer = connect(resolved.db_path, writable_peers=True)
     try:
         migrate(writer)
         return mapping.isolate_links(
@@ -4455,11 +4461,83 @@ def _cutover_decisions(
             faces.reasons[key] = "池票结算是另一套引擎（pool），本报告未重算"
             continue
         outcome = evaluate_bet(conn, bet)
-        faces.recomputed[key] = {
+        recorded_val: dict[str, object] = {
+            "status": bet["status"],
+            "payout": round(float(bet["payout"] or 0.0), 2),
+        }
+        recomputed_val: dict[str, object] = {
             "status": outcome.status,
             "payout": round(outcome.payout, 2),
         }
+        evidence_check = _cutover_bet_quote_evidence(conn, bet)
+        if evidence_check is not None:
+            recorded_val["quote_evidence"] = evidence_check[0]
+            recomputed_val["quote_evidence"] = evidence_check[1]
+        faces.recorded[key] = recorded_val
+        faces.recomputed[key] = recomputed_val
     return faces, key_inputs
+
+
+def _cutover_bet_quote_evidence(
+    conn: sqlite3.Connection, bet: sqlite3.Row
+) -> tuple[dict[str, object], dict[str, object]] | None:
+    """Resolve locked bet leg quote evidence for cutover recompute (SHA-first)."""
+    if not table_exists(conn, "odds_snapshots"):
+        return None
+    raw_legs = bet["legs"]
+    if not raw_legs:
+        return None
+    try:
+        legs = json.loads(raw_legs)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(legs, list):
+        return None
+    checked_legs = [
+        leg
+        for leg in legs
+        if isinstance(leg, dict) and leg.get("observation_sha256") is not None
+    ]
+    if not checked_legs:
+        return None
+    all_matched = True
+    resolution = "content_address"
+    for item in checked_legs:
+        item_goal = (
+            float(item["goal_line"]) if item.get("goal_line") is not None else None
+        )
+        item_res = quote_evidence.resolve_quote_evidence(
+            conn,
+            observation_sha256=str(item["observation_sha256"]),
+            market_code=str(item["market_code"]),
+            selection_code=str(item["selection_code"]),
+            goal_line=item_goal,
+            snapshot_id=(
+                int(item["snapshot_id"])
+                if item.get("snapshot_id") is not None
+                else None
+            ),
+            fixture_id=int(item["fixture_id"]),
+            quote_source=(
+                str(item["quote_source"])
+                if item.get("quote_source") is not None
+                else None
+            ),
+        )
+        if item_res is None:
+            resolution = "missing"
+            all_matched = False
+            break
+        resolution = item_res.resolution
+        if not math.isclose(
+            item_res.odds, float(item["locked_odds"]), rel_tol=1e-9, abs_tol=1e-9
+        ):
+            all_matched = False
+            break
+    return (
+        {"resolution": "content_address", "matched": True},
+        {"resolution": resolution, "matched": all_matched},
+    )
 
 
 def _cutover_identity_rebuild(

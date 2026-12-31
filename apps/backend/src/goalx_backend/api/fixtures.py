@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from goalx_backend import odds_math as om
-from goalx_backend.api.deps import ReadOnlyDbDep, get_db
+from goalx_backend.api.deps import ReadOnlyDbDep, WritablePeersDbDep, get_db
 from goalx_backend.api.polymarket import (
     PolymarketFixtureSynthesisView,
     PolymarketShadowMarketView,
@@ -696,7 +696,7 @@ class ManualJoinPayload(BaseModel):
     responses={404: {"description": "fixture 不存在"}},
 )
 def set_manual_join(
-    fixture_id: int, payload: ManualJoinPayload, db: DbDep
+    fixture_id: int, payload: ManualJoinPayload, db: WritablePeersDbDep
 ) -> dict[str, str]:
     """把 fixture 手工映射到 The Odds API event（join_method=manual）。"""
     if fx_store.get_fixture(db, fixture_id) is None:

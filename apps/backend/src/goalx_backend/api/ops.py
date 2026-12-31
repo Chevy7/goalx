@@ -15,10 +15,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from goalx_backend import tasks
 from goalx_backend.api.deps import (
-    DbDep,
     ReadOnlyDbDep,
     ReadOnlyResearchDbDep,
     ResearchDbDep,
+    WritablePeersDbDep,
 )
 from goalx_backend.config import Settings, get_settings
 from goalx_backend.data import jc_srct_identity, ops_sentinel
@@ -520,7 +520,7 @@ def create_ops_adjudication(
 def trigger_ops_test_alert(
     request: Request,
     body: TestAlertRequest,
-    db: DbDep,
+    db: WritablePeersDbDep,
 ) -> TestAlertResponse:
     """Run or dry-run a dual-channel ops self-test alert outside DB transactions."""
     settings = _request_settings(request)

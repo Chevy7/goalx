@@ -145,8 +145,24 @@ def _ensure_v2_domain_migrated(domain: StorageDomain, db_path: Path) -> None:
         _VERIFIED_V2_DOMAINS.add(_domain_cache_key(domain, resolved))
 
 
+def _peer_is_at_target_version(domain: StorageDomain, db_path: Path) -> bool:
+    if not db_path.is_file():
+        return False
+    conn = open_domain_sqlite(domain, db_path, readonly=True)
+    try:
+        return read_user_version(conn) == DOMAIN_SCHEMA_VERSIONS[domain]
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
+
+
 def _ensure_v2_layout_ready(
-    primary: StorageDomain, peers: tuple[StorageDomain, ...], layout: StorageLayout
+    primary: StorageDomain,
+    peers: tuple[StorageDomain, ...],
+    layout: StorageLayout,
+    *,
+    writable_peers: bool = True,
 ) -> None:
     if primary == "workstation" and any(
         not layout.db_path(dom).is_file() for dom in ALL_STORAGE_DOMAINS
@@ -161,7 +177,10 @@ def _ensure_v2_layout_ready(
         return
     _ensure_v2_domain_migrated(primary, layout.db_path(primary))
     for peer in peers:
-        _ensure_v2_domain_migrated(peer, layout.db_path(peer))
+        peer_path = layout.db_path(peer)
+        if not writable_peers and _peer_is_at_target_version(peer, peer_path):
+            continue
+        _ensure_v2_domain_migrated(peer, peer_path)
 
 
 def _connect_v2_attached(
@@ -169,16 +188,20 @@ def _connect_v2_attached(
     layout: StorageLayout,
     *,
     readonly: bool,
+    writable_peers: bool = False,
 ) -> sqlite3.Connection:
     peers = _peer_domains(primary)
     primary_path = layout.db_path(primary)
+    attach_peers_ro = readonly or (primary == "workstation" and not writable_peers)
     if not readonly:
-        _ensure_v2_layout_ready(primary, peers, layout)
+        _ensure_v2_layout_ready(
+            primary, peers, layout, writable_peers=not attach_peers_ro
+        )
     conn = open_domain_sqlite(primary, primary_path, readonly=readonly)
     try:
         for peer in peers:
             peer_path = layout.db_path(peer)
-            if readonly:
+            if attach_peers_ro:
                 if not peer_path.is_file():
                     raise sqlite3.OperationalError(
                         f"missing v2 attached database: {peer_path}"
@@ -187,7 +210,7 @@ def _connect_v2_attached(
             else:
                 attach_target = str(peer_path.resolve())
             conn.execute(f"ATTACH DATABASE ? AS {quote_ident(peer)}", (attach_target,))
-            if not readonly:
+            if not attach_peers_ro:
                 conn.execute(
                     f"PRAGMA {quote_ident(peer)}.synchronous={synchronous_mode(peer)}"
                 )
@@ -197,12 +220,20 @@ def _connect_v2_attached(
     return conn
 
 
-def connect(db_path: str | Path = "", *, readonly: bool = False) -> sqlite3.Connection:
+def connect(
+    db_path: str | Path = "",
+    *,
+    readonly: bool = False,
+    writable_peers: bool = False,
+) -> sqlite3.Connection:
     """
     Open a goalx database connection with WAL and foreign keys on.
 
     v2 五域布局路径（``<state_root>/workstation/workstation.sqlite`` 等）自动按
     域 ``ATTACH`` 关联库；旧单库路径保持原行为。readonly 以 URI 模式打开。
+    当 ``primary == 'workstation'`` 且非 readonly 时，默认以 ``?mode=ro`` 只读
+    URI 挂载 ``reference`` 与 ``catalog``（仅显式跨域写入口传
+    ``writable_peers=True``）。
     """
     if db_path:
         resolved = Path(db_path)
@@ -217,7 +248,12 @@ def connect(db_path: str | Path = "", *, readonly: bool = False) -> sqlite3.Conn
             )
     if inferred is not None:
         primary_domain, layout = inferred
-        return _connect_v2_attached(primary_domain, layout, readonly=readonly)
+        return _connect_v2_attached(
+            primary_domain,
+            layout,
+            readonly=readonly,
+            writable_peers=writable_peers,
+        )
     # check_same_thread=False：连接按请求/任务独占，ASGI 测试线程与
     # Prefect worker 都可能跨线程使用自己的连接（WAL 支持单写多读）。
     if readonly:

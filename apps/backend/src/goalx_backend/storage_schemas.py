@@ -394,8 +394,8 @@ _WORKSTATION_TABLE_DDL: tuple[str, ...] = (
     "CREATE TABLE IF NOT EXISTS \"auto_paper_runs\" (\n                business_date TEXT NOT NULL,\n                anchor_label TEXT NOT NULL,\n                strategy TEXT NOT NULL DEFAULT 'auto-v1',\n                ran_at TEXT NOT NULL,\n                candidates INTEGER NOT NULL DEFAULT 0,\n                bets INTEGER NOT NULL DEFAULT 0,\n                slips INTEGER NOT NULL DEFAULT 0,\n                zero_note TEXT,\n                detail_json TEXT,\n                PRIMARY KEY (business_date, anchor_label, strategy)\n            ) STRICT",
     "CREATE TABLE IF NOT EXISTS bankroll_events (\n        id INTEGER PRIMARY KEY,\n        occurred_at TEXT NOT NULL,\n        kind TEXT NOT NULL\n            CHECK (kind IN ('deposit', 'withdraw', 'bet_stake', 'bet_payout', 'cost')),\n        amount_cny REAL NOT NULL,\n        balance_after REAL NOT NULL,\n        bet_id INTEGER REFERENCES bets(id),\n        slip_id INTEGER REFERENCES bet_slips(id),\n        note TEXT\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS bet_execution_receipts (\n        id INTEGER PRIMARY KEY,\n        bet_id INTEGER NOT NULL UNIQUE REFERENCES bets(id),\n        slip_id INTEGER REFERENCES bet_slips(id),\n        outcome TEXT NOT NULL CHECK (outcome IN ('purchased', 'aborted_below_floor')),\n        decision_joint_odds REAL NOT NULL CHECK (decision_joint_odds > 1),\n        walk_away_floor REAL,\n        terminal_odds REAL NOT NULL CHECK (terminal_odds > 1),\n        slippage_odds REAL NOT NULL,\n        slippage_ev_delta REAL,\n        printed_stake REAL CHECK (printed_stake IS NULL OR printed_stake >= 2),\n        printed_at TEXT,\n        bankroll_delta REAL NOT NULL DEFAULT 0,\n        note TEXT,\n        recorded_at TEXT NOT NULL\n    ) STRICT",
-    "CREATE TABLE IF NOT EXISTS bet_legs (\n        id INTEGER PRIMARY KEY,\n        bet_id INTEGER NOT NULL REFERENCES bets(id),\n        fixture_id INTEGER NOT NULL,\n        market_code TEXT NOT NULL,\n        selection_code TEXT NOT NULL,\n        locked_odds REAL NOT NULL CHECK (locked_odds > 0),\n        snapshot_id INTEGER,\n        meta TEXT, actual_odds REAL\n    ) STRICT",
-    "CREATE TABLE IF NOT EXISTS bet_price_timeline (\n            id INTEGER PRIMARY KEY,\n            bet_id INTEGER NOT NULL REFERENCES bets(id),\n            fixture_id INTEGER NOT NULL,\n            selection_code TEXT NOT NULL,\n            stage TEXT NOT NULL\n                CHECK (stage IN ('discovery', 'decision', 'confirm', 'ticket')),\n            odds REAL,\n            snapshot_id INTEGER,\n            recorded_at TEXT NOT NULL,\n            UNIQUE (bet_id, fixture_id, stage)\n        ) STRICT",
+    "CREATE TABLE IF NOT EXISTS bet_legs (\n        id INTEGER PRIMARY KEY,\n        bet_id INTEGER NOT NULL REFERENCES bets(id),\n        fixture_id INTEGER NOT NULL,\n        market_code TEXT NOT NULL,\n        selection_code TEXT NOT NULL,\n        locked_odds REAL NOT NULL CHECK (locked_odds > 0),\n        snapshot_id INTEGER,\n        meta TEXT, actual_odds REAL,\n        observation_sha256 TEXT,\n        quote_source TEXT,\n        quote_observed_at TEXT\n    ) STRICT",
+    "CREATE TABLE IF NOT EXISTS bet_price_timeline (\n            id INTEGER PRIMARY KEY,\n            bet_id INTEGER NOT NULL REFERENCES bets(id),\n            fixture_id INTEGER NOT NULL,\n            selection_code TEXT NOT NULL,\n            stage TEXT NOT NULL\n                CHECK (stage IN ('discovery', 'decision', 'confirm', 'ticket')),\n            odds REAL,\n            snapshot_id INTEGER,\n            recorded_at TEXT NOT NULL,\n            observation_sha256 TEXT,\n            quote_source TEXT,\n            quote_observed_at TEXT,\n            UNIQUE (bet_id, fixture_id, stage)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS bet_slips (\n        id INTEGER PRIMARY KEY,\n        mode TEXT NOT NULL CHECK (mode IN ('paper', 'live')),\n        source TEXT NOT NULL DEFAULT 'manual',\n        pool_period_id INTEGER,\n        pool_market_code TEXT,\n        placed_at TEXT,\n        note TEXT,\n        created_at TEXT NOT NULL\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS bets (\n        id INTEGER PRIMARY KEY,\n        slip_id INTEGER REFERENCES bet_slips(id),\n        mode TEXT NOT NULL CHECK (mode IN ('paper', 'live')),\n        market_kind TEXT NOT NULL CHECK (market_kind IN ('fixed', 'pool')),\n        purchased INTEGER NOT NULL DEFAULT 0,\n        stake REAL NOT NULL CHECK (stake >= 0),\n        placed_at TEXT,\n        created_at TEXT NOT NULL,\n        status TEXT NOT NULL DEFAULT 'open'\n            CHECK (status IN ('open', 'won', 'lost', 'void', 'partial')),\n        payout REAL,\n        profit REAL,\n        settled_at TEXT\n    , strategy_version TEXT, actual_stake REAL, snap_prob_consensus REAL, snap_prob_model REAL, snap_ev_consensus REAL, snap_ev_model REAL, price_source TEXT, client_request_id TEXT, intent_fingerprint TEXT, edge_source TEXT, clv REAL, decision_stage TEXT NOT NULL DEFAULT 'draft'\n                CHECK (decision_stage IN ('draft', 'locked_paper', 'purchased_live')), cancelled_at TEXT, cancel_reason TEXT) STRICT",
     "CREATE TABLE IF NOT EXISTS blind_reviews (\n            id INTEGER PRIMARY KEY,\n            cycle TEXT NOT NULL,\n            fixture_id INTEGER NOT NULL,\n            choice TEXT NOT NULL CHECK (choice IN ('ml', 'llm')),\n            note TEXT,\n            created_at TEXT NOT NULL,\n            UNIQUE (cycle, fixture_id)\n        ) STRICT",
@@ -1075,20 +1075,52 @@ def record_domain_version(conn: sqlite3.Connection, domain: StorageDomain) -> in
     return target
 
 
-def _ensure_workstation_v1_additive_columns(conn: sqlite3.Connection) -> None:
-    """Idempotently add WC additive columns on pre-existing v1 workstation.sqlite DBs."""
+def _workstation_missing_additive_columns(
+    conn: sqlite3.Connection,
+) -> list[tuple[str, str, str]]:
     specs = (
         ("bet_slips", "pool_market_code", "TEXT"),
         ("pool_picks", "is_banker", "INTEGER NOT NULL DEFAULT 0"),
         ("bets", "cancelled_at", "TEXT"),
         ("bets", "cancel_reason", "TEXT"),
+        ("bet_legs", "observation_sha256", "TEXT"),
+        ("bet_legs", "quote_source", "TEXT"),
+        ("bet_legs", "quote_observed_at", "TEXT"),
+        ("bet_price_timeline", "observation_sha256", "TEXT"),
+        ("bet_price_timeline", "quote_source", "TEXT"),
+        ("bet_price_timeline", "quote_observed_at", "TEXT"),
     )
+    missing: list[tuple[str, str, str]] = []
     for table, col, ddl in specs:
         cols = {
             str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()
         }
         if cols and col not in cols:
+            missing.append((table, col, ddl))
+    return missing
+
+
+def _ensure_workstation_v1_additive_columns(conn: sqlite3.Connection) -> None:
+    """Idempotently add additive columns on pre-existing v1 workstation.sqlite DBs."""
+    if not _workstation_missing_additive_columns(conn):
+        return
+    nested = conn.in_transaction
+    conn.execute("SAVEPOINT workstation_additive" if nested else "BEGIN IMMEDIATE")
+    try:
+        for table, col, ddl in _workstation_missing_additive_columns(conn):
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+    except BaseException:
+        if nested:
+            conn.execute("ROLLBACK TO workstation_additive")
+            conn.execute("RELEASE workstation_additive")
+        else:
+            conn.rollback()
+        raise
+    else:
+        if nested:
+            conn.execute("RELEASE workstation_additive")
+        else:
+            conn.commit()
 
 
 def _ensure_public_shares_measured_origin(conn: sqlite3.Connection) -> None:
@@ -1161,8 +1193,7 @@ def _migrate_domain(conn: sqlite3.Connection, domain: StorageDomain) -> int:
     current = read_user_version(conn)
     if current == target:
         if domain == "workstation":
-            with conn:
-                _ensure_workstation_v1_additive_columns(conn)
+            _ensure_workstation_v1_additive_columns(conn)
         elif domain == "catalog":
             with conn:
                 _ensure_catalog_v1_additive_columns(conn)

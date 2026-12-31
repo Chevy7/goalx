@@ -23,7 +23,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, NamedTuple, Protocol
+from typing import Any, Literal, NamedTuple, Protocol
 
 import duckdb
 from loguru import logger
@@ -31,7 +31,7 @@ from loguru import logger
 from goalx_backend import odds_math as om
 from goalx_backend.data import far_rows, propline_proof
 from goalx_backend.data import fixtures as fx_store
-from goalx_backend.db import utc_now_iso
+from goalx_backend.db import table_exists, utc_now_iso
 from goalx_backend.markets import SELECTIONS
 
 DuckCon = duckdb.DuckDBPyConnection
@@ -1432,11 +1432,59 @@ def adjudicate_had_quote(  # noqa: PLR0913 判定接缝集随 as-of/源切换/�
 
 
 class QuoteBinding(NamedTuple):
-    """一选项的服务器报价绑定（boundary-hardening 票 04：身份+赔率+观测时刻）。"""
+    """一选项的服务器报价绑定（含内容寻址观测凭证）。"""
 
     snapshot_id: int
     odds: float
     observed_at: str
+    observation_sha256: str | None = None
+    quote_source: str | None = None
+    quote_observed_at: str | None = None
+
+
+@dataclass(frozen=True)
+class ResolvedQuoteEvidence:
+    """内容寻址（或历史行 snapshot_id 回退）解析得到的锁价原始证据。"""
+
+    snapshot_id: int
+    odds: float
+    source: str
+    observed_at: str | None
+    observation_sha256: str | None
+    resolution: Literal["content_address", "snapshot_id_fallback"]
+    fixture_id: int
+    market_code: str
+    selection_code: str
+    goal_line: float | None = None
+
+
+def _parse_goal_line_meta(raw_meta: object) -> float | None:
+    if not raw_meta:
+        return None
+    import json  # noqa: PLC0415
+
+    try:
+        parsed = json.loads(str(raw_meta))
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    raw = parsed.get("goal_line")
+    if raw is None or raw == "":
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _row_field(row: SnapshotRow, name: str) -> object:
+    if isinstance(row, dict):
+        return row.get(name)
+    try:
+        return row[name]
+    except (KeyError, IndexError):
+        return None
 
 
 def latest_jc_had_rows(
@@ -1448,14 +1496,28 @@ def latest_jc_had_rows(
     返回 ``(selection → 行, 拿不到三向齐全的原因)``；原因为空即三向齐
     （原因口径与 _adjudicate_jc 既有 reasons 一致，供其分层降级）。
     """
-    rows = conn.execute(
-        """
-        SELECT * FROM odds_snapshots
-        WHERE fixture_id = ? AND market_code = 'had' AND source = 'sporttery'
-        ORDER BY captured_at, id
-        """,
-        (fixture_id,),
-    ).fetchall()
+    if table_exists(conn, "quote_observations"):
+        rows = conn.execute(
+            """
+            SELECT o.*,
+                   qo.raw_sha256 AS observation_sha256,
+                   qo.observed_at AS quote_obs_observed_at
+            FROM odds_snapshots o
+            LEFT JOIN quote_observations qo ON qo.id = o.observation_id
+            WHERE o.fixture_id = ? AND o.market_code = 'had' AND o.source = 'sporttery'
+            ORDER BY o.captured_at, o.id
+            """,
+            (fixture_id,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT * FROM odds_snapshots
+            WHERE fixture_id = ? AND market_code = 'had' AND source = 'sporttery'
+            ORDER BY captured_at, id
+            """,
+            (fixture_id,),
+        ).fetchall()
     if not rows:
         return {}, "jc_no_quote"
     eligible = [r for r in rows if (t := effective_observed_at(r)) and t <= as_of]
@@ -1472,7 +1534,7 @@ def had_quote_binding(
     conn: sqlite3.Connection, fixture_id: int, as_of: str
 ) -> dict[str, QuoteBinding] | None:
     """
-    当前有效 had 三向报价绑定（票 04）：每选项 (快照行 id, 赔率, 观测时刻)。
+    当前有效 had 三向报价绑定：每选项携带快照行 id、赔率、观测时刻及内容寻址凭证。
 
     None=无法绑定（无报价/观测时点不可证/三向不齐）——调用方按
     "手工研究假设"降级，不得当系统验证价。
@@ -1480,14 +1542,165 @@ def had_quote_binding(
     latest, _reason = latest_jc_had_rows(conn, fixture_id, as_of)
     if not latest:
         return None
-    return {
-        sel: QuoteBinding(
+    result: dict[str, QuoteBinding] = {}
+    for sel, row in latest.items():
+        obs_at = str(effective_observed_at(row))
+        raw_sha = _row_field(row, "observation_sha256")
+        raw_src = _row_field(row, "source")
+        raw_qo_obs = _row_field(row, "quote_obs_observed_at")
+        result[sel] = QuoteBinding(
             snapshot_id=int(row["id"]),
             odds=float(row["odds"]),
-            observed_at=str(effective_observed_at(row)),
+            observed_at=obs_at,
+            observation_sha256=str(raw_sha) if raw_sha else None,
+            quote_source=str(raw_src) if raw_src else None,
+            quote_observed_at=str(raw_qo_obs) if raw_qo_obs else obs_at,
         )
-        for sel, row in latest.items()
-    }
+    return result
+
+
+def _resolve_by_content_address(
+    conn: sqlite3.Connection,
+    *,
+    observation_sha256: str,
+    market_code: str,
+    selection_code: str,
+    goal_line: float | None,
+    fixture_id: int | None,
+    quote_source: str | None,
+) -> ResolvedQuoteEvidence | None:
+    if not observation_sha256:
+        return None
+    clauses = [
+        "qo.raw_sha256 = ?",
+        "o.market_code = ?",
+        "o.selection_code = ?",
+    ]
+    params: list[object] = [observation_sha256, market_code, selection_code]
+    if fixture_id is not None:
+        clauses.append("o.fixture_id = ?")
+        params.append(int(fixture_id))
+    if quote_source is not None:
+        clauses.append("o.source = ?")
+        params.append(quote_source)
+    if goal_line is not None:
+        clauses.append(
+            "ABS(CAST(json_extract(o.meta, '$.goal_line') AS REAL) - ?) < 1e-6"
+        )
+        params.append(float(goal_line))
+    where_sql = " AND ".join(clauses)
+    order_sql = (
+        "CASE WHEN json_extract(o.meta, '$.goal_line') IS NULL THEN 0 ELSE 1 END, "
+        "o.id ASC"
+        if goal_line is None
+        else "o.id ASC"
+    )
+    row = conn.execute(
+        f"""
+        SELECT o.*, qo.raw_sha256 AS observation_sha256,
+               qo.observed_at AS quote_obs_observed_at
+        FROM odds_snapshots o
+        JOIN quote_observations qo ON qo.id = o.observation_id
+        WHERE {where_sql}
+        ORDER BY {order_sql}
+        LIMIT 1
+        """,  # noqa: S608 constant clauses only; values parameterized
+        params,
+    ).fetchone()
+    if row is None:
+        return None
+    return ResolvedQuoteEvidence(
+        snapshot_id=int(row["id"]),
+        odds=float(row["odds"]),
+        source=str(row["source"]),
+        observed_at=(
+            str(row["quote_obs_observed_at"])
+            if row["quote_obs_observed_at"]
+            else effective_observed_at(row)
+        ),
+        observation_sha256=str(row["observation_sha256"]),
+        resolution="content_address",
+        fixture_id=int(row["fixture_id"]),
+        market_code=str(row["market_code"]),
+        selection_code=str(row["selection_code"]),
+        goal_line=_parse_goal_line_meta(row["meta"]),
+    )
+
+
+def _resolve_by_snapshot_id(
+    conn: sqlite3.Connection, snapshot_id: int, *, has_obs_table: bool
+) -> ResolvedQuoteEvidence | None:
+    if has_obs_table:
+        row = conn.execute(
+            """
+            SELECT o.*, qo.raw_sha256 AS observation_sha256,
+                   qo.observed_at AS quote_obs_observed_at
+            FROM odds_snapshots o
+            LEFT JOIN quote_observations qo ON qo.id = o.observation_id
+            WHERE o.id = ?
+            """,
+            (int(snapshot_id),),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT * FROM odds_snapshots WHERE id = ?",
+            (int(snapshot_id),),
+        ).fetchone()
+    if row is None:
+        return None
+    raw_sha = _row_field(row, "observation_sha256")
+    raw_qo_obs = _row_field(row, "quote_obs_observed_at")
+    return ResolvedQuoteEvidence(
+        snapshot_id=int(row["id"]),
+        odds=float(row["odds"]),
+        source=str(row["source"]),
+        observed_at=str(raw_qo_obs) if raw_qo_obs else effective_observed_at(row),
+        observation_sha256=str(raw_sha) if raw_sha else None,
+        resolution="snapshot_id_fallback",
+        fixture_id=int(row["fixture_id"]),
+        market_code=str(row["market_code"]),
+        selection_code=str(row["selection_code"]),
+        goal_line=_parse_goal_line_meta(row["meta"]),
+    )
+
+
+def resolve_quote_evidence(  # noqa: PLR0913
+    conn: sqlite3.Connection,
+    *,
+    observation_sha256: str | None,
+    market_code: str,
+    selection_code: str,
+    goal_line: float | None = None,
+    snapshot_id: int | None = None,
+    fixture_id: int | None = None,
+    quote_source: str | None = None,
+) -> ResolvedQuoteEvidence | None:
+    """
+    解析锁单报价存证：优先内容寻址，仅 ``observation_sha256 IS NULL`` 回退行号。
+
+    当 ``observation_sha256`` 非空时，严格按 ``(raw_sha256, market_code,
+    selection_code, goal_line)``（并附可选 ``fixture_id`` / ``quote_source``）
+    关联 ``odds_snapshots`` 与 ``quote_observations``；未命中直接返回 ``None``，
+    绝不静默回退到可能已错位的 ``snapshot_id``。
+    """
+    if not table_exists(conn, "odds_snapshots"):
+        return None
+    has_obs_table = table_exists(conn, "quote_observations")
+    if observation_sha256 is not None:
+        if not has_obs_table:
+            return None
+        return _resolve_by_content_address(
+            conn,
+            observation_sha256=observation_sha256,
+            market_code=market_code,
+            selection_code=selection_code,
+            goal_line=goal_line,
+            fixture_id=fixture_id,
+            quote_source=quote_source,
+        )
+    if snapshot_id is None:
+        return None
+    return _resolve_by_snapshot_id(conn, snapshot_id, has_obs_table=has_obs_table)
 
 
 def _adjudicate_jc(

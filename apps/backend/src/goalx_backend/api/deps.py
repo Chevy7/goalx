@@ -27,6 +27,16 @@ def get_db(request: Request) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+def get_writable_peers_db(request: Request) -> Iterator[sqlite3.Connection]:
+    """跨域写端点专用连接（仅当确实需写 reference/catalog 从库时使用）。"""
+    settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
+    conn = connect(settings.db_path, writable_peers=True)
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
 def get_readonly_db(request: Request) -> Iterator[sqlite3.Connection]:
     """GET 端点只读连接（PRAGMA query_only=ON + busy_timeout=15000）。"""
     settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
@@ -65,6 +75,7 @@ def get_readonly_research_db(request: Request) -> Iterator[sqlite3.Connection]:
 
 
 DbDep = Annotated[sqlite3.Connection, Depends(get_db)]
+WritablePeersDbDep = Annotated[sqlite3.Connection, Depends(get_writable_peers_db)]
 ReadOnlyDbDep = Annotated[sqlite3.Connection, Depends(get_readonly_db)]
 ResearchDbDep = Annotated[sqlite3.Connection, Depends(get_research_db)]
 ReadOnlyResearchDbDep = Annotated[sqlite3.Connection, Depends(get_readonly_research_db)]
