@@ -4449,6 +4449,44 @@ export interface components {
             profit: number;
         };
         /**
+         * PolymarketDiagnosticReferenceView
+         * @description 只读长期盘蒙特卡洛诊断参考（G2 选项 A：不入影子胜率/Markout 分母）。
+         */
+        PolymarketDiagnosticReferenceView: {
+            /**
+             * Source
+             * @default m2_monte_carlo
+             */
+            source: string;
+            /** Target */
+            target?: string | null;
+            /** Team */
+            team?: string | null;
+            /** Competition */
+            competition?: string | null;
+            /** Prob Point */
+            prob_point?: number | null;
+            /** Ci Low */
+            ci_low?: number | null;
+            /** Ci High */
+            ci_high?: number | null;
+            /**
+             * Runs
+             * @default 0
+             */
+            runs: number;
+            /**
+             * Seed
+             * @default 0
+             */
+            seed: number;
+            /**
+             * Scoring Eligible
+             * @default false
+             */
+            scoring_eligible: boolean;
+        };
+        /**
          * PolymarketFixtureSynthesisView
          * @description 单场 Polymarket 同场三向合成微观结构与尖锐变盘时滞视图。
          */
@@ -4536,7 +4574,7 @@ export interface components {
         };
         /**
          * PolymarketShadowMarketView
-         * @description Polymarket 只读影子市场视图（含硬性合约结算语义锁）。
+         * @description Polymarket 只读影子市场视图（含硬性合约结算语义锁与衍生盘定价头）。
          */
         PolymarketShadowMarketView: {
             /** Market Id */
@@ -4574,6 +4612,20 @@ export interface components {
             lag_seconds?: number | null;
             /** Net Edge */
             net_edge?: number | null;
+            /** Derivative Line */
+            derivative_line?: number | null;
+            /** Push Rule */
+            push_rule?: string | null;
+            /** Fair Contract Prob */
+            fair_contract_prob?: number | null;
+            /** Fair Prob Ci */
+            fair_prob_ci?: number[] | null;
+            /**
+             * Scoring Eligible
+             * @default false
+             */
+            scoring_eligible: boolean;
+            diagnostic_reference?: components["schemas"]["PolymarketDiagnosticReferenceView"] | null;
         };
         /**
          * PolymarketThreeWayOverroundView
