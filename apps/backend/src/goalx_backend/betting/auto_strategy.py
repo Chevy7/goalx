@@ -583,11 +583,55 @@ class PoolPlan:
     payout_version: str
     net_lower: float
     picks: tuple[tuple[int, str, str], ...]  # seq, selection, probability version
+    e47_passed: bool = False
+
+
+def is_auto_pool_share_source_admitted(
+    share_source: str,
+    *,
+    e47_passed: bool = False,
+) -> bool:
+    """
+    G3 = Option A 准入门禁（Ticket 07）.
+
+    后台 ``auto-v2`` 自动落纸面池票仅在当期具备实测 ``measured`` 份额，
+    或 ``structural_p1`` 结构份额模型通过 ``E-47``（CRPS 改进 >= 10%
+    且连续期块自助法 CI 下界 > 0）时激活；``diagnostic_proxy_share`` 等一律硬拒。
+    """
+    if share_source == pool_store.MEASURED_SHARE_SOURCE:
+        return True
+    if share_source == pool_store.STRUCTURAL_P1_SHARE_SOURCE:
+        return bool(e47_passed)
+    return False
 
 
 # No pool campaign currently has approved pre-sale share and payout evidence.
 # Never generate a plan from the settlement state or the post-period winner count.
 _APPROVED_POOL_PLANS: tuple[PoolPlan, ...] = ()
+
+
+def _admitted_plan_picks(
+    plan: PoolPlan,
+    views: list[pool_strategy.PoolMatchView],
+) -> dict[int, list[str]]:
+    by_seq = {v.match_seq: v for v in views}
+    versions = {
+        v.match_seq: v.probability_version for v in views if v.probability_identified
+    }
+    picks: dict[int, list[str]] = {}
+    for seq, code, version in plan.picks:
+        if not version or versions.get(seq) != version:
+            return {}
+        view = by_seq.get(seq)
+        if view is None:
+            return {}
+        sel = next((s for s in view.selections if s.code == code), None)
+        if sel is None or not is_auto_pool_share_source_admitted(
+            sel.share_source or "none", e47_passed=plan.e47_passed
+        ):
+            return {}
+        picks[seq] = [code]
+    return picks if len(picks) == len(plan.picks) else {}
 
 
 def _pool_picks(
@@ -614,16 +658,9 @@ def _pool_picks(
         and plan.net_lower > 0
     ):
         return {}
-    views = pool_strategy.market_views(conn, period_id, now_iso)
-    versions = {
-        v.match_seq: v.probability_version for v in views if v.probability_identified
-    }
-    picks = {
-        seq: [code]
-        for seq, code, version in plan.picks
-        if version and versions.get(seq) == version
-    }
-    return picks if len(picks) == len(plan.picks) else {}
+    return _admitted_plan_picks(
+        plan, pool_strategy.market_views(conn, period_id, now_iso)
+    )
 
 
 def record_anchor_run(

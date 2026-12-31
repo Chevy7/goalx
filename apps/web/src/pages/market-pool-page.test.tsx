@@ -935,3 +935,29 @@ test("Ex-V4-9: diagnostic_proxy_share badge and actuarial evaluation panel displ
 	expect(result).toHaveTextContent("diagnostic_proxy_share");
 	expect(result).toHaveTextContent("-18.0% ~ 14.0%");
 });
+
+test("Ex-E7: wheel optimizer displays split-30 badge, ghost-favorite warning, 2002 skeleton, and adopts first ticket", async () => {
+	const user = userEvent.setup();
+	await renderAt("/markets/pool");
+	await screen.findByTestId("pool-slot-1");
+
+	await user.click(screen.getByTestId("pool-wheel-optimize"));
+
+	const result = await screen.findByTestId("pool-wheel-result");
+	expect(result).toHaveTextContent("#3 排平 30");
+	expect(result).toHaveTextContent("#1 虚热鬼场");
+	expect(screen.getByTestId("pool-wheel-skeleton")).toHaveTextContent("C(14,9) = 2002");
+	expect(screen.getByTestId("pool-wheel-skeleton")).toHaveTextContent("已剔除鬼场：1");
+	// Negative-EV default dormant period shows honest warning
+	expect(screen.getByTestId("pool-wheel-warning")).toHaveTextContent("本期税后负期望（仅限探针/观望）");
+
+	// Slot badges appear directly on the 14-match board
+	expect(screen.getByTestId("pool-badge-split30-3")).toHaveTextContent("排平 30");
+	expect(screen.getByTestId("pool-badge-ghost-1")).toHaveTextContent("虚热鬼场");
+
+	// One-click adoption updates selected match picks
+	await user.click(screen.getByTestId("pool-wheel-adopt"));
+	expect(await screen.findByTestId("pool-wheel-message")).toHaveTextContent("已采用缩水票包首票");
+	expect(screen.getByTestId("pool-pick-3-a")).toHaveAttribute("aria-pressed", "true");
+	expect(screen.getByTestId("pool-pick-count")).toHaveTextContent("已选 9/14");
+});
