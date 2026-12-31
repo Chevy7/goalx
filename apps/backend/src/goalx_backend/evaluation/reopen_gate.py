@@ -33,6 +33,7 @@ from goalx_backend.data import (
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.db import connect, connect_research, table_exists
 from goalx_backend.evaluation import contraction, exposure
+from goalx_backend.odds_math import shin_implied
 from goalx_backend.run_fingerprint import build_run_fingerprint
 from goalx_backend.storage_layout import infer_domain_layout
 
@@ -82,6 +83,9 @@ def _build_had_evidence(
     anchor_dt = max((p.received for p in ref_pages.values() if p.prices), default=None)
     ref_ms = _ms(anchor_dt) if anchor_dt is not None else None
     adverse: bool | None = None
+    sync_count = 0
+    sharp_vel: float | None = None
+    steam_lag = False
     if prior_window is not None and ref_pages:
         prior_face = prior_window.faces.get(fid)
         prior_pages = prior_window.pages.get(fid, {})
@@ -93,9 +97,10 @@ def _build_had_evidence(
         ) != (face.listing.kickoff, face.listing.home, face.listing.away):
             prior_listing = None
         if prior_listing is not None and prior_pages:
+            kernel = decision.solve_kernel(fid, ref_pages, face, cut)
             ref = decision.Reference(
                 pages=ref_pages,
-                kernel=decision.solve_kernel(fid, ref_pages, face, cut),
+                kernel=kernel,
                 previous=decision.solve_kernel(
                     fid, prior_pages, face, cut - _ADVERSE_LOOKBACK
                 ),
@@ -103,6 +108,11 @@ def _build_had_evidence(
                 prior_listing=prior_listing,
             )
             adverse = ref.adverse("had", "h", play, market.goal_line)
+            if kernel is not None and kernel.nowcast is not None:
+                sync_count = kernel.nowcast.synchronous_sharp_count
+            sharp_vel = ref.sharp_velocity("had", "h")
+            if adverse is False and "h" in market.prices:
+                steam_lag = ref.positive_steam_lag("had", "h", play, market.prices["h"])
     return saleable.DecisionEvidence(
         stop_ms=stop_ms,
         reference_ms=ref_ms,
@@ -110,7 +120,184 @@ def _build_had_evidence(
         ready_ms=ready_ms,
         received_ms=seen_ms,
         confirmed_ms=confirmed_ms,
+        synchronous_sharp_count=sync_count,
+        sharp_velocity_pp_per_15m=sharp_vel,
+        positive_steam_lag=steam_lag,
     )
+
+
+_ADVERSE_DROP_EPS = 1e-9
+type _ForwardObs = tuple[datetime, float | None, int | None, float | None]
+
+
+def _sharp_home_prob(ref_pages: decision.Pages) -> float | None:
+    """Probability-space average Shin de-vigged 1X2 home probability."""
+    page = ref_pages.get("1x2")
+    if page is None or not page.prices:
+        return None
+    probs: list[float] = []
+    for p in page.prices:
+        if len(p.values) == 3 and all(v > 1.0 for v in p.values):  # noqa: PLR2004
+            probs.append(
+                float(shin_implied((p.values[0], p.values[1], p.values[2]))[0])
+            )
+    return sum(probs) / len(probs) if probs else None
+
+
+def _collect_forward_observations(
+    windows: list[tuple[datetime, decision_window.DecisionWindow]],
+) -> dict[int, list[_ForwardObs]]:
+    """Collect chronologically sorted per-fixture HAD + sharp 1X2 observations."""
+    obs: dict[int, list[_ForwardObs]] = {}
+    for cut, window in sorted(windows, key=lambda item: item[0]):
+        for fid, face in window.faces.items():
+            market = face.menu.market("had")
+            home_odds = market.prices.get("h") if market is not None else None
+            pub_ms = market.published_at if market is not None else None
+            sharp_p = _sharp_home_prob(window.pages.get(fid, {}))
+            obs.setdefault(fid, []).append((cut, home_odds, pub_ms, sharp_p))
+    return obs
+
+
+def _leg_followup(
+    history: list[_ForwardObs],
+    cut: datetime,
+) -> tuple[_ForwardObs | None, float | None]:
+    """Return earliest post-cut menu obs and latest post-cut sharp home prob."""
+    next_obs: _ForwardObs | None = None
+    closing_sharp_p: float | None = None
+    for row in history:
+        if row[0] <= cut:
+            continue
+        if next_obs is None and (row[1] is not None or row[2] is not None):
+            next_obs = row
+        if row[3] is not None:
+            closing_sharp_p = row[3]
+    return next_obs, closing_sharp_p
+
+
+def _record_pair_outcomes(
+    cut: datetime,
+    fid_a: int,
+    fid_b: int,
+    menus: dict[int, Any],
+    ref_probs: dict[int, float | None],
+    forward_obs: dict[int, list[_ForwardObs]],
+    *,
+    clv_values: list[float],
+) -> tuple[bool, bool, bool, bool]:
+    """Return (has_reprice_obs, did_reprice, has_adverse_obs, did_adverse)."""
+    has_reprice_obs = False
+    did_reprice = False
+    has_adverse_obs = False
+    did_adverse = False
+    for fid in (fid_a, fid_b):
+        market = menus[fid].market("had")
+        if market is None:
+            continue
+        entry_odds = market.prices.get("h")
+        entry_pub = market.published_at
+        entry_sharp = ref_probs.get(fid)
+        next_obs, close_sharp = _leg_followup(forward_obs.get(fid, []), cut)
+        if next_obs is not None:
+            has_reprice_obs = True
+            if (next_obs[1] is not None and next_obs[1] != entry_odds) or (
+                next_obs[2] is not None and next_obs[2] != entry_pub
+            ):
+                did_reprice = True
+        if close_sharp is not None and entry_odds is not None:
+            clv_values.append(close_sharp * entry_odds - 1.0)
+            if entry_sharp is not None:
+                has_adverse_obs = True
+                if close_sharp < entry_sharp - _ADVERSE_DROP_EPS:
+                    did_adverse = True
+    return has_reprice_obs, did_reprice, has_adverse_obs, did_adverse
+
+
+class _PolicySupplyAcc:
+    def __init__(self, obs_map: dict[int, list[_ForwardObs]]) -> None:
+        self.obs_map = obs_map
+        self.admitted_edges: set[tuple[str, str]] = set()
+        self.iso_weeks: set[str] = set()
+        self.admitted_pairs = 0
+        self.stale_source_change_rejections = 0
+        self.stale_confirmation_rejections = 0
+        self.positive_steam_lag_admitted = 0
+        self.reprice_eval_pairs = 0
+        self.repriced_pairs = 0
+        self.adverse_eval_pairs = 0
+        self.adverse_hit_pairs = 0
+        self.clv_values: list[float] = []
+
+    def record(
+        self,
+        *,
+        cut: datetime,
+        week: str,
+        pair: tuple[int, int],
+        verdict: saleable.TicketVerdict,
+        proofs: dict[int, saleable.DecisionEvidence],
+        menus: dict[int, Any],
+        ref_probs: dict[int, float | None],
+    ) -> None:
+        if "stale_source_change" in verdict.problems:
+            self.stale_source_change_rejections += 1
+        if "stale_confirmation" in verdict.problems:
+            self.stale_confirmation_rejections += 1
+        if verdict.eligibility != saleable.SALEABLE:
+            return
+        fid_a, fid_b = pair
+        self.admitted_pairs += 1
+        self.admitted_edges.add((f"fixture:{fid_a}", f"fixture:{fid_b}"))
+        self.iso_weeks.add(week)
+        ev_a = proofs.get(fid_a)
+        ev_b = proofs.get(fid_b)
+        if (ev_a is not None and ev_a.positive_steam_lag) or (
+            ev_b is not None and ev_b.positive_steam_lag
+        ):
+            self.positive_steam_lag_admitted += 1
+        has_rep, did_rep, has_adv, did_adv = _record_pair_outcomes(
+            cut,
+            fid_a,
+            fid_b,
+            menus,
+            ref_probs,
+            self.obs_map,
+            clv_values=self.clv_values,
+        )
+        if has_rep:
+            self.reprice_eval_pairs += 1
+            self.repriced_pairs += int(did_rep)
+        if has_adv:
+            self.adverse_eval_pairs += 1
+            self.adverse_hit_pairs += int(did_adv)
+
+    def to_summary(self, policy_version: str) -> dict[str, Any]:
+        return {
+            "policy": policy_version,
+            "admitted_pairs": self.admitted_pairs,
+            "disjoint_tickets": exposure.disjoint(self.admitted_edges),
+            "iso_weeks": sorted(self.iso_weeks),
+            "iso_week_count": len(self.iso_weeks),
+            "stale_source_change_rejections": self.stale_source_change_rejections,
+            "stale_confirmation_rejections": self.stale_confirmation_rejections,
+            "positive_steam_lag_admitted": self.positive_steam_lag_admitted,
+            "conditional_reprice_rate": (
+                round(self.repriced_pairs / self.reprice_eval_pairs, 6)
+                if self.reprice_eval_pairs > 0
+                else None
+            ),
+            "clv_mean": (
+                round(sum(self.clv_values) / len(self.clv_values), 6)
+                if self.clv_values
+                else None
+            ),
+            "adverse_selection_rate": (
+                round(self.adverse_hit_pairs / self.adverse_eval_pairs, 6)
+                if self.adverse_eval_pairs > 0
+                else None
+            ),
+        }
 
 
 def _evaluate_policy_supply(
@@ -118,12 +305,14 @@ def _evaluate_policy_supply(
     policy: saleable.SalePolicy,
     *,
     prior_windows: dict[datetime, decision_window.DecisionWindow | None],
+    forward_obs: dict[int, list[_ForwardObs]] | None = None,
 ) -> dict[str, Any]:
-    admitted_edges: set[tuple[str, str]] = set()
-    iso_weeks: set[str] = set()
-    admitted_pairs = 0
-    stale_source_change_rejections = 0
-    stale_confirmation_rejections = 0
+    obs_map = (
+        forward_obs
+        if forward_obs is not None
+        else _collect_forward_observations(windows)
+    )
+    acc = _PolicySupplyAcc(obs_map)
     for cut, window in windows:
         fids = sorted(window.faces)
         if len(fids) < 2:  # noqa: PLR2004
@@ -133,6 +322,7 @@ def _evaluate_policy_supply(
         cut_ms = _ms(cut)
         proofs: dict[int, saleable.DecisionEvidence] = {}
         menus: dict[int, Any] = {}
+        ref_probs: dict[int, float | None] = {}
         for fid in fids:
             face = window.faces[fid]
             ref_pages = window.pages.get(fid, {})
@@ -140,6 +330,7 @@ def _evaluate_policy_supply(
             if ev is not None:
                 proofs[fid] = ev
             menus[fid] = face.menu
+            ref_probs[fid] = _sharp_home_prob(ref_pages)
         for fid_a, fid_b in combinations(fids, 2):
             legs = (
                 saleable.LegRequest(
@@ -152,23 +343,45 @@ def _evaluate_policy_supply(
             verdict = saleable.admit_ticket(
                 cut_ms, legs, menus, policy=policy, proofs=proofs
             )
-            if "stale_source_change" in verdict.problems:
-                stale_source_change_rejections += 1
-            if "stale_confirmation" in verdict.problems:
-                stale_confirmation_rejections += 1
-            if verdict.eligibility == saleable.SALEABLE:
-                admitted_pairs += 1
-                admitted_edges.add((f"fixture:{fid_a}", f"fixture:{fid_b}"))
-                iso_weeks.add(week)
-    disjoint_count = exposure.disjoint(admitted_edges)
+            acc.record(
+                cut=cut,
+                week=week,
+                pair=(fid_a, fid_b),
+                verdict=verdict,
+                proofs=proofs,
+                menus=menus,
+                ref_probs=ref_probs,
+            )
+    return acc.to_summary(policy.version)
+
+
+def _compute_paired_evaluation(
+    strict_supply: dict[str, Any],
+    challenger_supply: dict[str, Any],
+    *,
+    challenger_sample_ready: bool,
+) -> dict[str, Any]:
+    strict_adv = strict_supply.get("adverse_selection_rate")
+    chall_adv = challenger_supply.get("adverse_selection_rate")
+    adv_diff = (
+        round(float(chall_adv) - float(strict_adv), 6)
+        if isinstance(chall_adv, (int, float)) and isinstance(strict_adv, (int, float))
+        else None
+    )
     return {
-        "policy": policy.version,
-        "admitted_pairs": admitted_pairs,
-        "disjoint_tickets": disjoint_count,
-        "iso_weeks": sorted(iso_weeks),
-        "iso_week_count": len(iso_weeks),
-        "stale_source_change_rejections": stale_source_change_rejections,
-        "stale_confirmation_rejections": stale_confirmation_rejections,
+        "challenger_sample_ready": challenger_sample_ready,
+        "challenger_conditional_reprice_rate": challenger_supply.get(
+            "conditional_reprice_rate"
+        ),
+        "challenger_clv_mean": challenger_supply.get("clv_mean"),
+        "strict_clv_mean": strict_supply.get("clv_mean"),
+        "adverse_selection_rate_challenger": chall_adv,
+        "adverse_selection_rate_strict": strict_adv,
+        "adverse_selection_diff": adv_diff,
+        "positive_steam_lag_admitted": _as_int(
+            challenger_supply.get("positive_steam_lag_admitted")
+        ),
+        "ready_for_human_g2_signoff": challenger_sample_ready,
     }
 
 
@@ -240,7 +453,12 @@ def _build_supply_and_policy_gates(
             "iso_week_count": 0,
             "stale_source_change_rejections": 0,
             "stale_confirmation_rejections": 0,
+            "positive_steam_lag_admitted": 0,
+            "conditional_reprice_rate": None,
+            "clv_mean": None,
+            "adverse_selection_rate": None,
         }
+        empty_challenger = {**empty_supply, "policy": CHALLENGER_G2_POLICY}
         return (
             {
                 "passed": False,
@@ -259,10 +477,14 @@ def _build_supply_and_policy_gates(
                 "challenger_policy": CHALLENGER_G2_POLICY,
                 "challenger_spec_alias": CHALLENGER_SPEC_ALIAS,
                 "strict": empty_supply,
-                "challenger": {**empty_supply, "policy": CHALLENGER_G2_POLICY},
+                "challenger": empty_challenger,
                 "adverse_selection_diff": None,
+                "paired_evaluation": _compute_paired_evaluation(
+                    empty_supply,
+                    empty_challenger,
+                    challenger_sample_ready=False,
+                ),
                 "blockers": [
-                    "gate_2_not_passed",
                     "missing_table:quote_observations",
                     "paired_clv_adverse_selection_unevaluated",
                     "human_g2_readjudication_pending",
@@ -283,11 +505,18 @@ def _build_supply_and_policy_gates(
         for cut, window in windows
         if len(window.faces) >= 2  # noqa: PLR2004
     }
+    forward_obs = _collect_forward_observations(windows)
     strict_supply = _evaluate_policy_supply(
-        windows, saleable.STRICT, prior_windows=prior_windows
+        windows,
+        saleable.STRICT,
+        prior_windows=prior_windows,
+        forward_obs=forward_obs,
     )
     challenger_supply = _evaluate_policy_supply(
-        windows, saleable.CHALLENGER, prior_windows=prior_windows
+        windows,
+        saleable.CHALLENGER,
+        prior_windows=prior_windows,
+        forward_obs=forward_obs,
     )
 
     g2_blockers: list[str] = []
@@ -313,18 +542,32 @@ def _build_supply_and_policy_gates(
         "blockers": g2_blockers,
     }
 
-    adverse_selection_diff: float | None = None
+    # G1 = Option A: decouple Gate 3 from gate_2["passed"] (strict_change_5m deadlock).
+    challenger_sample_ready = (
+        challenger_supply["iso_week_count"] >= MIN_FORWARD_GRADE_A_ISO_WEEKS
+        and challenger_supply["disjoint_tickets"]
+        >= MIN_FORWARD_GRADE_A_DISJOINT_TICKETS
+    )
+    paired_evaluation = _compute_paired_evaluation(
+        strict_supply,
+        challenger_supply,
+        challenger_sample_ready=challenger_sample_ready,
+    )
     g3_blockers: list[str] = []
-    if not gate_2["passed"]:
-        g3_blockers.append("gate_2_not_passed")
+    if challenger_supply["iso_week_count"] < MIN_FORWARD_GRADE_A_ISO_WEEKS:
+        g3_blockers.append(
+            f"challenger_iso_weeks={challenger_supply['iso_week_count']}"
+            f"<{MIN_FORWARD_GRADE_A_ISO_WEEKS}"
+        )
     if challenger_supply["disjoint_tickets"] < MIN_FORWARD_GRADE_A_DISJOINT_TICKETS:
         g3_blockers.append(
             f"challenger_disjoint_tickets={challenger_supply['disjoint_tickets']}"
             f"<{MIN_FORWARD_GRADE_A_DISJOINT_TICKETS}"
         )
-    if adverse_selection_diff is None:
+    if not challenger_sample_ready:
         g3_blockers.append("paired_clv_adverse_selection_unevaluated")
-        g3_blockers.append("human_g2_readjudication_pending")
+    # Human written G2 adjudication remains mandatory before switching active G2.
+    g3_blockers.append("human_g2_readjudication_pending")
     gate_3 = {
         "passed": not g3_blockers,
         "sealed_policy": SEALED_G2_POLICY,
@@ -332,7 +575,8 @@ def _build_supply_and_policy_gates(
         "challenger_spec_alias": CHALLENGER_SPEC_ALIAS,
         "strict": strict_supply,
         "challenger": challenger_supply,
-        "adverse_selection_diff": adverse_selection_diff,
+        "adverse_selection_diff": paired_evaluation["adverse_selection_diff"],
+        "paired_evaluation": paired_evaluation,
         "blockers": g3_blockers,
     }
     return gate_2, gate_3
