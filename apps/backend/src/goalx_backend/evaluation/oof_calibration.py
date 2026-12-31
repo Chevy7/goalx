@@ -2,16 +2,25 @@
 
 from __future__ import annotations
 
+import json
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 
+from goalx_backend.data.pit import EvidenceGrade
 from goalx_backend.data.research_ledger import Access
-from goalx_backend.evaluation.challenge import Design, Phase, Trial
+from goalx_backend.evaluation.challenge import (
+    DEFAULT_G3_SEALED_START,
+    Design,
+    Key,
+    Phase,
+    Trial,
+)
 from goalx_backend.evaluation.reliability import (
     Delta,
     Observation,
@@ -447,3 +456,223 @@ def run_oof_calibration_pipeline(  # noqa: PLR0913 - explicit pipeline contract
         version_prefix=version_prefix,
     )
     return PipelineResult(artifact=artifact, folds=tuple(folds), comparison=comparison)
+
+
+def _parse_utc_iso(raw: object, *, label: str) -> datetime:
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError(f"{label} must be a non-empty ISO-8601 UTC timestamp")
+    dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    if dt.tzinfo is None or dt.utcoffset() is None:
+        raise ValueError(f"{label} must be timezone-aware")
+    return dt.astimezone(UTC)
+
+
+def _parse_calibration_sample(raw: Mapping[str, Any]) -> CalibrationSample:
+    cut = _parse_utc_iso(raw["cut"], label="sample.cut")
+    features_at = _parse_utc_iso(raw["features_at"], label="sample.features_at")
+    ready_raw = raw.get("ready")
+    ready = _parse_utc_iso(ready_raw, label="sample.ready") if ready_raw else None
+    market_raw = str(raw["market"])
+    if market_raw not in {"had", "hhad"}:
+        raise ValueError(f"invalid sample market: {market_raw!r}")
+    line_raw = raw.get("line")
+    line = int(line_raw) if line_raw is not None else None
+    grade_raw = str(raw.get("grade", "strict")).lower()
+    grade = EvidenceGrade.STRICT if grade_raw == "strict" else EvidenceGrade.SOURCE
+    key = Key(
+        sid=str(raw["sid"]),
+        version=str(raw.get("version", "v1")),
+        cut=cut,
+        market=market_raw,
+        line=line,
+        benchmark=str(raw["benchmark"]),
+        quote=str(raw["quote"]),
+        grade=grade,
+    )
+    delta_raw = raw["delta_log"]
+    if not isinstance(delta_raw, list) or len(delta_raw) != 4:  # noqa: PLR2004
+        raise ValueError("sample.delta_log must contain 4 finite floats")
+    delta: Delta = (
+        float(delta_raw[0]),
+        float(delta_raw[1]),
+        float(delta_raw[2]),
+        float(delta_raw[3]),
+    )
+    over_raw = raw.get("overdispersed_probability")
+    return CalibrationSample(
+        trial=Trial(key=key, features_at=features_at, ready=ready),
+        bucket=Bucket.from_dict(raw["bucket"]),
+        policy=str(raw["policy"]),
+        model=str(raw.get("model", MODEL)),
+        probability=float(raw["probability"]),
+        hit=bool(raw["hit"]),
+        outcome_code=str(raw["outcome_code"]),
+        outcome_class=int(raw["outcome_class"]),
+        odds=float(raw["odds"]),
+        line=line,
+        market_group=str(raw["market_group"]),
+        delta_log=delta,
+        overdispersed_probability=float(over_raw) if over_raw is not None else None,
+    )
+
+
+def _resolve_design_and_sealed_start(
+    payload: Mapping[str, Any],
+    *,
+    sealed_start_override: str | None,
+    samples: Sequence[CalibrationSample],
+) -> tuple[Design, datetime]:
+    edges_raw = payload.get("design_edges")
+    if sealed_start_override is not None:
+        sealed_start = _parse_utc_iso(sealed_start_override, label="sealed_start")
+    elif "sealed_start" in payload and payload["sealed_start"] is not None:
+        sealed_start = _parse_utc_iso(payload["sealed_start"], label="sealed_start")
+    elif isinstance(edges_raw, list) and len(edges_raw) == 7:  # noqa: PLR2004
+        sealed_start = _parse_utc_iso(edges_raw[4], label="design_edges[4]")
+    else:
+        sealed_start = DEFAULT_G3_SEALED_START
+
+    if isinstance(edges_raw, list) and len(edges_raw) == 7:  # noqa: PLR2004
+        edges = tuple(
+            _parse_utc_iso(e, label=f"design_edges[{i}]")
+            for i, e in enumerate(edges_raw)
+        )
+        design = Design(edges)
+    else:
+        earliest = min(s.trial.key.cut for s in samples) - timedelta(days=1)
+        span = max(timedelta(days=4), sealed_start - earliest)
+        step = span / 4
+        design = Design(
+            (
+                earliest,
+                earliest + step,
+                earliest + step * 2,
+                earliest + step * 3,
+                sealed_start,
+                sealed_start + timedelta(days=30),
+                sealed_start + timedelta(days=60),
+            )
+        )
+    return design, sealed_start
+
+
+def _write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(
+        json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True),
+        encoding="utf-8",
+    )
+    tmp.replace(path)
+
+
+def refresh_calibration_from_json(  # noqa: PLR0913 - explicit CLI contract
+    *,
+    samples_path: Path,
+    output_path: Path,
+    touch_id: str,
+    train_until: str,
+    policy_version: str = "strict_change_5m",
+    valid_days: int = 60,
+    sealed_start: str | None = None,
+    report_output: Path | None = None,
+    min_matches: int = 1,
+    min_weeks: int = 1,
+    n_folds: int = 3,
+    validated: bool = False,
+) -> dict[str, Any]:
+    """
+    Controlled dev-set rolling OOF calibration refresh (never edits live config).
+
+    Hard-validates non-empty ``touch_id``, ``train_until < sealed_start``, and
+    zero sealed/forward/reserved/contaminated samples BEFORE fitting.
+    """
+    if not touch_id or not touch_id.strip():
+        raise ValueError("touch_registration_id (--touch-id) must be non-empty")
+    if valid_days <= 0:
+        raise ValueError("valid_days must be positive")
+    train_until_dt = _parse_utc_iso(train_until, label="train_until")
+
+    payload = json.loads(samples_path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("samples JSON must be an object")
+    raw_samples = payload.get("samples")
+    if not isinstance(raw_samples, list) or not raw_samples:
+        raise ValueError("samples JSON must include a non-empty 'samples' list")
+    samples = [_parse_calibration_sample(item) for item in raw_samples]
+
+    design, sealed_start_dt = _resolve_design_and_sealed_start(
+        payload,
+        sealed_start_override=sealed_start,
+        samples=samples,
+    )
+    if train_until_dt >= sealed_start_dt:
+        raise PermissionError(
+            f"train_until ({train_until_dt.isoformat()}) must be strictly before "
+            f"sealed_start ({sealed_start_dt.isoformat()})"
+        )
+    for sample in samples:
+        if sample.trial.key.cut >= sealed_start_dt:
+            raise PermissionError(
+                f"sample {sample.trial.key.sid} cut "
+                f"{sample.trial.key.cut.isoformat()} crosses sealed_start "
+                f"{sealed_start_dt.isoformat()}"
+            )
+        if sample.trial.key.cut > train_until_dt:
+            raise PermissionError(
+                f"sample {sample.trial.key.sid} cut "
+                f"{sample.trial.key.cut.isoformat()} exceeds train_until "
+                f"{train_until_dt.isoformat()}"
+            )
+
+    origin = str(payload.get("origin") or "calibration-refresh-dev")
+    touched = frozenset(f"sid:{s}" for s in payload.get("touched_sids", ()))
+    reserved = frozenset(f"sid:{s}" for s in payload.get("reserved_sids", ()))
+    contaminated = frozenset(f"sid:{s}" for s in payload.get("contaminated_sids", ()))
+    access = Access(
+        touched=touched | contaminated,
+        reserved=reserved | contaminated,
+        attempts={},
+        origins=frozenset({origin}),
+    )
+
+    latest_ready = max(
+        (s.trial.ready for s in samples if s.trial.ready is not None),
+        default=train_until_dt,
+    )
+    available = max(train_until_dt, latest_ready) + timedelta(seconds=1)
+    expires = available + timedelta(days=valid_days)
+
+    result = run_oof_calibration_pipeline(
+        samples,
+        design=design,
+        access=access,
+        origin=origin,
+        policy_version=policy_version,
+        touch_registration_id=touch_id.strip(),
+        available=available,
+        expires=expires,
+        min_matches=min_matches,
+        min_weeks=min_weeks,
+        n_folds=n_folds,
+        validated=validated,
+    )
+    sha256 = calibrated.write_calibration_artifact(output_path, result.artifact)
+    report: dict[str, Any] = {
+        "artifact_path": str(output_path),
+        "artifact_version": result.artifact.artifact_version,
+        "sha256": sha256,
+        "model_version": result.artifact.model_version,
+        "policy_version": result.artifact.policy_version,
+        "touch_registration_id": result.artifact.touch_registration_id,
+        "train_window_bounds": list(result.artifact.train_window_bounds),
+        "sealed_start": sealed_start_dt.isoformat(),
+        "available": result.artifact.available.isoformat(),
+        "expires": result.artifact.expires.isoformat(),
+        "folds": [f.to_dict() for f in result.folds],
+        "comparison": result.comparison.to_dict(),
+    }
+    if report_output is not None:
+        _write_json_atomic(report_output, report)
+        report["report_path"] = str(report_output)
+    return report

@@ -41,7 +41,7 @@ from goalx_backend.data import (
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.publications import latest_publications
 from goalx_backend.db import table_exists, utc_now_iso
-from goalx_backend.modelling import team_align
+from goalx_backend.modelling import calibrated, team_align
 
 ANCHOR_BOOK_DICTIONARY: dict[str, str] = {
     "cid177": "平博 1X2 (Pinnacle)",
@@ -538,6 +538,59 @@ def _cached_adjudication_counts(
     return value
 
 
+def _record_calibration_health(
+    settings: Settings,
+    *,
+    now: datetime,
+    findings: list[dict[str, str]],
+    degraded_reasons: list[str],
+) -> calibrated.CalibrationHealth:
+    cal_health = calibrated.inspect_calibration_artifact(
+        settings.calibration_artifact_path,
+        now=now,
+    )
+    if cal_health.status == "expired_fail_closed":
+        findings.append(
+            {
+                "fingerprint": "calibration_artifact_expired",
+                "severity": "critical",
+                "title": "GoalX 折外校准工件已过期（Fail-Closed）",
+                "body": (
+                    f"工件 {cal_health.artifact_version} 已于 {cal_health.expires_at} "
+                    "过期，在线估值已退回 diagnostic_only / Unpriced。"
+                ),
+            }
+        )
+    elif cal_health.status == "version_mismatch":
+        findings.append(
+            {
+                "fingerprint": "calibration_artifact_version_mismatch",
+                "severity": "critical",
+                "title": "GoalX 折外校准工件版本或签名校验失败",
+                "body": (
+                    f"校准工件校验失败 ({cal_health.reason})，"
+                    "在线估值已退回 diagnostic_only / Unpriced。"
+                ),
+            }
+        )
+    elif cal_health.status == "expiring_soon":
+        findings.append(
+            {
+                "fingerprint": "calibration_artifact_expiring_soon",
+                "severity": "warning",
+                "title": "GoalX 折外校准工件即将过期",
+                "body": (
+                    f"工件 {cal_health.artifact_version} 仅剩 "
+                    f"{cal_health.remaining_hours:.1f} 小时到期"
+                    f"（{cal_health.expires_at}）。"
+                ),
+            }
+        )
+    elif cal_health.status == "missing":
+        degraded_reasons.append("calibration_artifact_missing")
+    return cal_health
+
+
 def ops_sentinel_snapshot(
     conn: sqlite3.Connection,
     rconn: sqlite3.Connection,
@@ -575,6 +628,13 @@ def ops_sentinel_snapshot(
         }
         for f in findings_raw
     ]
+
+    cal_health = _record_calibration_health(
+        settings,
+        now=current,
+        findings=findings,
+        degraded_reasons=degraded_reasons,
+    )
 
     catalog_present, catalog_total_rows, total_unruled = _cached_adjudication_counts(
         conn, rconn, store, settings
@@ -617,6 +677,7 @@ def ops_sentinel_snapshot(
         "watermarks": watermarks,
         "quarantine": quarantine,
         "disk": disk,
+        "calibration": cal_health.to_dict(),
         "channels": {
             "macos_enabled": bool(settings.alert_macos_enabled),
             "smtp_configured": bool(

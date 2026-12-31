@@ -74,7 +74,7 @@ from goalx_backend.evaluation import (
     quality_gate,
     rag,
 )
-from goalx_backend.modelling import forecast
+from goalx_backend.modelling import calibrated, forecast
 
 OK = "ok"
 DEGRADED = "degraded"
@@ -1341,6 +1341,7 @@ def run_morning_check(
                 ),
                 check_quality_gate(conn),
                 check_identity_observe(store, now=resolved_now),
+                check_calibration_artifact(settings, now=resolved_now),
             )
         )
         with httpx.Client(verify=browser_ssl_context()) as client:
@@ -1477,4 +1478,39 @@ def check_identity_observe(store: CorpusStore, *, now: datetime) -> CheckItem:
         FAIL if problems else OK,
         (f"封账日={closed_day} 不绿: {'; '.join(problems)} | " if problems else "")
         + detail,
+    )
+
+
+def check_calibration_artifact(settings: Settings, *, now: datetime) -> CheckItem:
+    """折外校准工件健康与临期预警（≤7d 黄灯；过期/版本异常红灯 + diagnostic_only）。"""
+    health = calibrated.inspect_calibration_artifact(
+        settings.calibration_artifact_path,
+        now=now,
+    )
+    if health.status == "healthy":
+        return CheckItem(
+            "calibration_artifact",
+            OK,
+            f"status=healthy version={health.artifact_version} "
+            f"remaining_hours={health.remaining_hours:.1f} diagnostic_only=False",
+        )
+    if health.status == "expiring_soon":
+        return CheckItem(
+            "calibration_artifact",
+            DEGRADED,
+            f"status=expiring_soon version={health.artifact_version} "
+            f"remaining_hours={health.remaining_hours:.1f} "
+            f"expires_at={health.expires_at} diagnostic_only=False",
+        )
+    if health.status == "missing":
+        return CheckItem(
+            "calibration_artifact",
+            DEGRADED,
+            f"status=missing reason={health.reason} diagnostic_only=True",
+        )
+    return CheckItem(
+        "calibration_artifact",
+        FAIL,
+        f"status={health.status} version={health.artifact_version} "
+        f"reason={health.reason} expires_at={health.expires_at} diagnostic_only=True",
     )

@@ -2545,8 +2545,29 @@ def _cmd_morning_check() -> None:
 
 
 def _cmd_watchdog(args: argparse.Namespace) -> None:
-    """Serve 栈守护手动/演练触发（票 15；定拍 */30 挂 serve 栈内）。"""
+    """Serve 栈守护手动/演练触发（票 15；外置三联探活，定拍已移出栈内默认集）。"""
     watchdog.main(probe_only=args.probe)
+
+
+def _cmd_calibration_refresh(args: argparse.Namespace) -> None:
+    """开发集受控滚动重算折外校准工件（严禁越界封存确认窗，不改写生效配置）。"""
+    from goalx_backend.evaluation import oof_calibration  # noqa: PLC0415
+
+    report = oof_calibration.refresh_calibration_from_json(
+        samples_path=args.samples,
+        output_path=args.output,
+        touch_id=args.touch_id,
+        train_until=args.train_until,
+        policy_version=args.policy_version,
+        valid_days=args.valid_days,
+        sealed_start=args.sealed_start,
+        report_output=args.report_output,
+        min_matches=args.min_matches,
+        min_weeks=args.min_weeks,
+        n_folds=args.n_folds,
+        validated=args.validated,
+    )
+    sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
 
 
 def _cmd_news_pit_beat(args: argparse.Namespace) -> None:
@@ -5362,6 +5383,43 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         action="store_true",
         help="只读：报栈三态与进程清单，不拉起",
     )
+    cal_refresh = sub.add_parser(
+        "calibration-refresh",
+        help="开发集受控滚动重算折外校准工件（不改写生产配置）",
+    )
+    cal_refresh.add_argument(
+        "--samples", type=Path, required=True, help="开发集样本 JSON"
+    )
+    cal_refresh.add_argument(
+        "--output", type=Path, required=True, help="候选签名工件输出路径"
+    )
+    cal_refresh.add_argument(
+        "--touch-id", required=True, help="非空接触登记号 (touch_registration_id)"
+    )
+    cal_refresh.add_argument(
+        "--train-until", required=True, help="训练截止 UTC ISO-8601（严格早于封存窗）"
+    )
+    cal_refresh.add_argument(
+        "--policy-version", default="strict_change_5m", help="准入策略版本"
+    )
+    cal_refresh.add_argument(
+        "--valid-days", type=int, default=60, help="候选工件有效天数"
+    )
+    cal_refresh.add_argument(
+        "--sealed-start", default=None, help="可选覆盖封存窗起点 UTC ISO-8601"
+    )
+    cal_refresh.add_argument(
+        "--report-output",
+        type=Path,
+        default=None,
+        help="ECE/LogLoss 审计报告 JSON 路径",
+    )
+    cal_refresh.add_argument("--min-matches", type=int, default=1, help="桶最小场次数")
+    cal_refresh.add_argument("--min-weeks", type=int, default=1, help="桶最小周数")
+    cal_refresh.add_argument("--n-folds", type=int, default=3, help="滚动折数")
+    cal_refresh.add_argument(
+        "--validated", action="store_true", help="标记已核验（默认未核验候选）"
+    )
     news_pit_parser = sub.add_parser(
         "news-pit-beat",
         help="新闻/伤停 PIT 前向夜拍手动触发(票17;定拍面挂 daily-wrap 23:30)",
@@ -5716,6 +5774,7 @@ def main(argv: list[str] | None = None) -> int:
         "edge-scan": lambda: _cmd_edge_scan(args),
         "morning-check": _cmd_morning_check,
         "watchdog": lambda: _cmd_watchdog(args),
+        "calibration-refresh": lambda: _cmd_calibration_refresh(args),
         "news-pit-beat": lambda: _cmd_news_pit_beat(args),
         "guardian-status": _cmd_guardian_status,
         "rag-embed": lambda: _cmd_rag_embed(args),

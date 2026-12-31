@@ -16,6 +16,7 @@ import argparse
 import asyncio
 import fcntl
 import heapq
+import json
 import os
 import signal
 import sqlite3
@@ -491,11 +492,36 @@ class EmbeddedScheduler:
             self._last_catchup_jobs = tuple(ran)
             return ran
 
+    def _persist_heartbeat(self) -> None:
+        """Atomically persist scheduler heartbeat under ``<store.root>/runtime/``."""
+        root = getattr(self._store, "root", None)
+        if not isinstance(root, Path):
+            return
+        target = root / "runtime" / "scheduler_heartbeat.json"
+        payload = {
+            "heartbeat_at": self._heartbeat_at,
+            "started_at": self._started_at,
+            "running": self._running,
+            "active_jobs": sorted(self._active_jobs),
+            "pid": os.getpid(),
+        }
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_suffix(".json.tmp")
+            tmp.write_text(
+                json.dumps(payload, ensure_ascii=False, sort_keys=True),
+                encoding="utf-8",
+            )
+            tmp.replace(target)
+        except OSError as exc:
+            logger.warning("scheduler heartbeat write failed: {}", exc)
+
     async def check_wakeup(self) -> float:
         """Heartbeat tick that detects forward macOS sleep-wakeup clock jumps."""
         now = self._now_fn()
         mono = self._monotonic_fn()
         self._heartbeat_at = now.isoformat()
+        self._persist_heartbeat()
         jump = 0.0
         if self._last_wall is not None and self._last_mono is not None:
             wall_delta = (now - self._last_wall).total_seconds()
@@ -562,6 +588,7 @@ class EmbeddedScheduler:
                 self._close_store()
         self._scheduler.start()
         self._running = True
+        self._persist_heartbeat()
         if self._auto_catchup:
             loop = asyncio.get_running_loop()
             self._catchup_task = loop.create_task(self.run_catchup())
@@ -767,10 +794,14 @@ RESUME_DEPLOYMENTS = (
     "daily-wrap",
     "baseline-freeze",
     "baseline-freeze-evening",
-    "stack-watchdog",
     *datasets.resume_names(),
 )
-DEAD_DEPLOYMENTS = ("auto-paper-day", "auto-paper-evening", *datasets.dead_names())
+DEAD_DEPLOYMENTS = (
+    "auto-paper-day",
+    "auto-paper-evening",
+    "stack-watchdog",
+    *datasets.dead_names(),
+)
 RESUME_JOBS = RESUME_DEPLOYMENTS
 DEAD_JOBS = DEAD_DEPLOYMENTS
 
