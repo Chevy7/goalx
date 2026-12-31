@@ -262,21 +262,30 @@ def test_dynamic_capture_reason_and_static_denominator_isolation() -> None:
         srct_shift.classify_capture_reason("英超", is_listed_sporttery=True)
         == srct_shift.CAPTURE_REASON_CORPUS
     )
-    # Non-15-league J-League listed on Sporttery is expanded with explicit reason.
+    # APAC early-window leagues (Ticket 03) enter apac_early_window directly.
     assert (
         srct_shift.classify_capture_reason("日职联", is_listed_sporttery=True)
+        == srct_shift.CAPTURE_REASON_APAC_EARLY
+    )
+    assert (
+        srct_shift.classify_capture_reason("日乙")
+        == srct_shift.CAPTURE_REASON_APAC_EARLY
+    )
+    # Non-15 / non-APAC leagues listed on Sporttery/Pool/Polymarket expand dynamically.
+    assert (
+        srct_shift.classify_capture_reason("巴西甲", is_listed_sporttery=True)
         == srct_shift.CAPTURE_REASON_SPORTTERY
     )
     assert (
-        srct_shift.classify_capture_reason("日职联", is_listed_pool=True)
+        srct_shift.classify_capture_reason("巴西甲", is_listed_pool=True)
         == srct_shift.CAPTURE_REASON_POOL
     )
     assert (
-        srct_shift.classify_capture_reason("日职联", is_listed_polymarket=True)
+        srct_shift.classify_capture_reason("巴西甲", is_listed_polymarket=True)
         == srct_shift.CAPTURE_REASON_POLYMARKET
     )
-    # Unlisted J2 stays out of scope.
-    assert srct_shift.classify_capture_reason("日乙") is None
+    # Unlisted tail league stays out of scope.
+    assert srct_shift.classify_capture_reason("泰乙") is None
 
 
 def test_24x7_shift_default_no_quiet_window_and_prematch_beats(tmp_path: Path) -> None:
@@ -363,9 +372,9 @@ def test_reclassify_scope_expands_listed_sporttery_with_capture_reason(
         store.upsert_shift_match(
             {
                 "sid": "77001",
-                "league": "日职联",
-                "home": "东京FC",
-                "away": "横滨水手",
+                "league": "巴西甲",
+                "home": "帕尔梅拉斯",
+                "away": "弗拉门戈",
                 "kickoff_utc": "2026-12-26T10:00:00+00:00",
                 "in_scope": 0,
                 "beats": 1,
@@ -375,9 +384,9 @@ def test_reclassify_scope_expands_listed_sporttery_with_capture_reason(
         store.upsert_shift_match(
             {
                 "sid": "77002",
-                "league": "日乙",
-                "home": "甲府",
-                "away": "千叶",
+                "league": "泰乙",
+                "home": "曼谷甲",
+                "away": "清迈乙",
                 "kickoff_utc": "2026-12-26T10:00:00+00:00",
                 "in_scope": 0,
                 "beats": 1,

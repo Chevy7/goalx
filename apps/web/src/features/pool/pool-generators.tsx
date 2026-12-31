@@ -1,6 +1,12 @@
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
-import { buildTargetPlan, type ColdVariants, generateColdVariants } from "../../api/goalx";
+import {
+	buildTargetPlan,
+	type ColdVariants,
+	generateColdVariants,
+	optimizePoolWheel,
+	type PoolOptimizeWheelResult,
+} from "../../api/goalx";
 import { POOL_LABELS, type PoolGame, type PoolPickEntry, type PoolSelectionCode } from "../../components/pool-slots";
 import { errorText, TABULAR_NUMS } from "../../lib/ui";
 
@@ -325,6 +331,229 @@ export function PoolTargetPlanner({
 						<p className="text-xs text-info" data-testid="pool-target-message">
 							{targetMessage}
 						</p>
+					) : null}
+				</div>
+			) : null}
+		</section>
+	);
+}
+
+export function PoolWheelOptimizer({
+	activePeriod,
+	game = "pick9",
+	defaultSalesYuan = "40000000",
+	defaultRolloverYuan = "0",
+	defaultBonus1Yuan = "0",
+	onAdopt,
+	onResult,
+}: {
+	activePeriod: string | undefined;
+	game?: PoolGame;
+	defaultSalesYuan?: string;
+	defaultRolloverYuan?: string;
+	defaultBonus1Yuan?: string;
+	onAdopt: (adopted: AdoptedPoolTicket) => void;
+	onResult?: (result: PoolOptimizeWheelResult) => void;
+}) {
+	const [budgetYuan, setBudgetYuan] = useState(64);
+	const [minHamming, setMinHamming] = useState(2);
+	const [hotpotMult, setHotpotMult] = useState(15);
+	const [includeUpset, setIncludeUpset] = useState(false);
+	const [wheelMessage, setWheelMessage] = useState<string | null>(null);
+	const wheelMutation = useMutation({
+		mutationFn: optimizePoolWheel,
+		onSuccess: (data) => {
+			setWheelMessage(null);
+			onResult?.(data);
+		},
+	});
+	const result = wheelMutation.data;
+	const split30Seqs = (result?.annotations ?? []).filter((a) => a.verdict === "anti_draw_split_30");
+	const ghostSeqs = (result?.annotations ?? []).filter((a) => a.is_ghost_favorite);
+	const firstTicket = result?.wheel.tickets[0];
+	const validBudget = Number.isInteger(budgetYuan) && budgetYuan >= 2 && budgetYuan % 2 === 0;
+
+	return (
+		<section
+			aria-labelledby="pool-wheel-heading"
+			className="mb-8 rounded-lg border border-border bg-card p-4"
+			data-testid="pool-wheel-optimizer"
+		>
+			<h2 id="pool-wheel-heading" className="text-sm font-medium">
+				排平 30 · 2,002 反拥挤选场 · 税后负二项缩水票包
+			</h2>
+			<p className="mt-1 text-xs text-muted-foreground">
+				自动识别开放超买局「排平 30」、规避虚热豪门鬼场，并在同奖期计税组合并 20% 偶然所得税下最大化期望对数效用。
+			</p>
+			<div className="mt-3 flex flex-wrap items-end gap-3 text-xs">
+				<label className="flex flex-col gap-1">
+					<span className="text-muted-foreground">偶数预算（¥）</span>
+					<input
+						type="number"
+						data-testid="pool-wheel-budget"
+						min={2}
+						step={2}
+						value={budgetYuan}
+						onChange={(event) => setBudgetYuan(Number(event.target.value))}
+						className="w-24 rounded-md border border-input bg-background px-2 py-1 text-sm"
+					/>
+				</label>
+				<label className="flex flex-col gap-1">
+					<span className="text-muted-foreground">最小汉明距</span>
+					<select
+						data-testid="pool-wheel-hamming"
+						value={minHamming}
+						onChange={(event) => setMinHamming(Number(event.target.value))}
+						className="rounded-md border border-input bg-background px-2 py-1 text-sm"
+					>
+						<option value={1}>1</option>
+						<option value={2}>2</option>
+						<option value={3}>3</option>
+						<option value={4}>4</option>
+					</select>
+				</label>
+				<label className="flex flex-col gap-1">
+					<span className="text-muted-foreground">火锅过滤倍数</span>
+					<input
+						type="number"
+						data-testid="pool-wheel-hotpot"
+						min={0}
+						step={1}
+						value={hotpotMult}
+						onChange={(event) => setHotpotMult(Number(event.target.value))}
+						className="w-20 rounded-md border border-input bg-background px-2 py-1 text-sm"
+					/>
+				</label>
+				{game === "pick9" ? (
+					<label className="flex items-center gap-1.5 pb-1 text-muted-foreground">
+						<input
+							type="checkbox"
+							data-testid="pool-wheel-upset"
+							checked={includeUpset}
+							onChange={(event) => setIncludeUpset(event.target.checked)}
+						/>
+						启用单场反杀豪门冷门
+					</label>
+				) : null}
+				<button
+					type="button"
+					data-testid="pool-wheel-optimize"
+					disabled={!activePeriod || !validBudget || wheelMutation.isPending}
+					onClick={() => {
+						const sales = Number(defaultSalesYuan);
+						if (!Number.isFinite(sales) || sales <= 0 || !activePeriod) return;
+						wheelMutation.mutate({
+							period_no: activePeriod,
+							market_code: game,
+							budget_yuan: budgetYuan,
+							min_hamming_distance: minHamming,
+							hotpot_min_pre_tax_multiple: hotpotMult,
+							include_offensive_upset: includeUpset,
+							estimated_sales_amount: sales,
+							rollover_in: Number(defaultRolloverYuan) || 0,
+							bonus_1: Number(defaultBonus1Yuan) || 0,
+						});
+					}}
+					className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-40"
+				>
+					{wheelMutation.isPending ? "优化中…" : "优化缩水票包"}
+				</button>
+			</div>
+			{!validBudget ? (
+				<p className="mt-2 text-xs text-destructive" data-testid="pool-wheel-budget-error">
+					预算须为 ≥ ¥2 的偶数元金额。
+				</p>
+			) : null}
+			{wheelMutation.isError ? (
+				<p className="mt-2 text-xs text-destructive" data-testid="pool-wheel-error">
+					优化失败：{errorText(wheelMutation.error)}
+				</p>
+			) : null}
+			{result ? (
+				<div className="mt-4 space-y-3" data-testid="pool-wheel-result">
+					<div className="flex flex-wrap gap-2 text-xs">
+						{split30Seqs.map((ann) => (
+							<span
+								key={`split30-${ann.match_seq}`}
+								className="rounded border border-info/40 bg-info/10 px-2 py-0.5 text-info"
+								title={ann.reason}
+							>
+								#{ann.match_seq} 排平 30
+							</span>
+						))}
+						{ghostSeqs.map((ann) => (
+							<span
+								key={`ghost-${ann.match_seq}`}
+								className="rounded border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-destructive"
+								title={ann.reason}
+							>
+								#{ann.match_seq} 虚热鬼场
+							</span>
+						))}
+					</div>
+
+					{result.pick9_skeleton ? (
+						<p className={`text-xs text-muted-foreground ${TABULAR_NUMS}`} data-testid="pool-wheel-skeleton">
+							已穷举 C(14,9) = {result.pick9_skeleton.evaluated_subsets} 种骨架（
+							{result.pick9_skeleton.elapsed_ms.toFixed(1)} ms）· 稳健选场：
+							{result.pick9_skeleton.steady_match_seqs.join(", ")}
+							{result.pick9_skeleton.ghost_favorite_seqs.length > 0
+								? ` · 已剔除鬼场：${result.pick9_skeleton.ghost_favorite_seqs.join(", ")}`
+								: ""}
+							{result.pick9_skeleton.offensive_skeleton
+								? ` · 可选反杀：#${result.pick9_skeleton.offensive_skeleton.upset_match_seq} ${POOL_LABELS[result.pick9_skeleton.offensive_skeleton.upset_code]}`
+								: ""}
+						</p>
+					) : null}
+
+					{result.wheel.advisory_only_warning ? (
+						<div
+							className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning"
+							data-testid="pool-wheel-warning"
+						>
+							{result.wheel.advisory_only_warning}
+						</div>
+					) : null}
+
+					<div
+						className={`grid gap-2 rounded-md border border-border bg-surface-1 p-3 text-xs sm:grid-cols-3 ${TABULAR_NUMS}`}
+					>
+						<div>
+							票包 {result.wheel.total_units} 注 · 合计 ¥{result.wheel.total_stake.toFixed(2)}（最小汉明距{" "}
+							{result.wheel.min_pairwise_hamming}）
+						</div>
+						<div>过滤火锅注：{result.wheel.hotpot_filtered_count}</div>
+						<div>合并期望扣税：¥{result.wheel.expected_tax_withheld.toFixed(2)}</div>
+						<div>税前期望：¥{result.wheel.expected_pre_tax_return.toFixed(2)}</div>
+						<div className={result.wheel.positive_ev ? "font-medium text-info" : ""}>
+							税后期望：¥{result.wheel.expected_after_tax_return.toFixed(2)}（ROI {(result.wheel.roi * 100).toFixed(1)}
+							%）
+						</div>
+						<div>
+							对数效用 vs 复式：{result.wheel.log_utility_gain_vs_compound >= 0 ? "+" : ""}
+							{(result.wheel.log_utility_gain_vs_compound * 1000).toFixed(3)}‰
+						</div>
+					</div>
+
+					{firstTicket ? (
+						<div className="flex flex-wrap items-center gap-2">
+							<button
+								type="button"
+								data-testid="pool-wheel-adopt"
+								className="rounded-md border border-border px-3 py-1.5 text-xs hover:bg-muted"
+								onClick={() => {
+									onAdopt({ marketCode: game, picks: picksRecord(firstTicket) });
+									setWheelMessage(`已采用缩水票包首票（${Object.keys(firstTicket.picks).length} 场）`);
+								}}
+							>
+								一键采用票包首票
+							</button>
+							{wheelMessage ? (
+								<span className="text-xs text-info" data-testid="pool-wheel-message">
+									{wheelMessage}
+								</span>
+							) : null}
+						</div>
 					) : null}
 				</div>
 			) : null}

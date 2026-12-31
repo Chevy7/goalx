@@ -19,10 +19,14 @@ import fcntl
 import hashlib
 import json
 import math
+import os
 import re
-from collections.abc import Iterable, Mapping, Sequence
+import shutil
+import uuid
+from collections.abc import AsyncIterable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, Literal, cast
 
 import duckdb
@@ -32,14 +36,18 @@ import pyarrow.parquet as pq
 from loguru import logger
 
 from goalx_backend.config import Settings
-from goalx_backend.data import silver
 from goalx_backend.data.corpus_store import CorpusStore
 
 POLYMARKET_PROVIDER = "polymarket"
 MARKETS_DATASET = "polymarket_markets"
 ORDERBOOK_DATASET = "polymarket_orderbooks"
 TRADES_DATASET = "polymarket_trades"
-POLYMARKET_SILVER_VERSION = "polymarket_v1"
+POLYMARKET_SILVER_VERSION = "polymarket_v2"
+MIN_FREE_DISK_BYTES = 10 * 1024**3
+DEFAULT_MAX_MARKETS = 500
+DEFAULT_PAGE_SIZE = 100
+BOOTSTRAP_PARTITION_DATE = "1970-01-01"
+BOOTSTRAP_PART_NAME = "part-bootstrap.parquet"
 
 #: 标准化试算名义规模（USDC）
 DEFAULT_NOTIONAL_LADDER: tuple[float, ...] = (100.0, 500.0, 2000.0)
@@ -217,13 +225,15 @@ class PolymarketMarketRecord:
 
 @dataclass(frozen=True)
 class OrderbookSnapshot:
-    """Top-5 L2 订单簿快照（只读录制）。"""
+    """Top-5 L2 订单簿快照（只读录制，含可选 Yes/No 双簿）。"""
 
     market_id: str
     observed_at: datetime
     bids: tuple[OrderbookLevel, ...]
     asks: tuple[OrderbookLevel, ...]
     source_ts: datetime | None = None
+    no_bids: tuple[OrderbookLevel, ...] = ()
+    no_asks: tuple[OrderbookLevel, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -497,6 +507,10 @@ _ORDERBOOK_SCHEMA = pa.schema(
         pa.field("asks_json", pa.string()),
         pa.field("best_bid", pa.float64()),
         pa.field("best_ask", pa.float64()),
+        pa.field("no_bids_json", pa.string()),
+        pa.field("no_asks_json", pa.string()),
+        pa.field("best_no_bid", pa.float64()),
+        pa.field("best_no_ask", pa.float64()),
     ]
 )
 
@@ -617,7 +631,7 @@ def _parse_book_levels(
 def parse_clob_orderbook_payload(
     payload: Mapping[str, Any], *, observed_at: datetime
 ) -> OrderbookSnapshot:
-    """解析公开 CLOB GET /book 或 WS L2 快照（仅保留 Top-5 买/卖档）。"""
+    """解析公开 CLOB GET /book 或 WS L2 快照（仅保留 Top-5 买/卖档，支持双簿）。"""
     market_id = str(payload.get("market") or payload.get("asset_id") or "").strip()
     if not market_id:
         raise ValueError("Polymarket orderbook payload 缺少 market/asset_id")
@@ -628,12 +642,16 @@ def parse_clob_orderbook_payload(
     )
     bids = _parse_book_levels(payload.get("bids"), descending=True)
     asks = _parse_book_levels(payload.get("asks"), descending=False)
+    no_bids = _parse_book_levels(payload.get("no_bids"), descending=True)
+    no_asks = _parse_book_levels(payload.get("no_asks"), descending=False)
     return OrderbookSnapshot(
         market_id=market_id,
         observed_at=obs_utc,
         bids=bids,
         asks=asks,
         source_ts=source_ts,
+        no_bids=no_bids,
+        no_asks=no_asks,
     )
 
 
@@ -642,7 +660,12 @@ def parse_clob_trade_payload(
 ) -> PolymarketTradeRecord:
     """解析公开逐笔成交流快照（零钱包/零私钥）。"""
     mid = str(payload.get("market") or market_id).strip()
-    trade_id = str(payload.get("id") or payload.get("trade_id") or "").strip()
+    trade_id = str(
+        payload.get("id")
+        or payload.get("trade_id")
+        or payload.get("transaction_hash")
+        or ""
+    ).strip()
     if not mid or not trade_id:
         raise ValueError("Polymarket trade payload 缺少 market 或 id")
     side_raw = str(payload.get("side") or "").strip().lower()
@@ -666,10 +689,73 @@ def parse_clob_trade_payload(
     )
 
 
-def _row_dedup_key(dataset: str, row: Mapping[str, Any]) -> tuple[str, ...]:
-    if dataset == TRADES_DATASET:
-        return (str(row.get("trade_id") or ""),)
-    return (str(row.get("market_id") or ""), str(row.get("observed_at") or ""))
+def _default_disk_free_bytes(path: Path) -> int:
+    probe = path if path.exists() else path.parent
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    return shutil.disk_usage(probe).free
+
+
+def _has_free_disk_budget(
+    root: Path, disk_free_fn: Callable[[Path], int] | None
+) -> bool:
+    checker = disk_free_fn if disk_free_fn is not None else _default_disk_free_bytes
+    free_bytes = int(checker(root))
+    if free_bytes < MIN_FREE_DISK_BYTES:
+        logger.warning(
+            "polymarket write skipped due to low disk: free={:.2f}GiB < {:.2f}GiB",
+            free_bytes / float(1024**3),
+            MIN_FREE_DISK_BYTES / float(1024**3),
+        )
+        return False
+    return True
+
+
+def _low_disk_degraded() -> dict[str, object]:
+    return {
+        "status": "degraded",
+        "reason": "low_disk",
+        "markets": 0,
+        "orderbooks": 0,
+        "trades": 0,
+    }
+
+
+def _atomic_write_parquet(
+    path: Path, rows: list[dict[str, Any]], schema: pa.Schema
+) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.parent / f".{path.name}.{os.getpid()}.tmp"
+    pq.write_table(
+        pa.Table.from_pylist(rows, schema=schema), tmp_path, compression="zstd"
+    )
+    tmp_path.replace(path)
+
+
+def _atomic_write_json(path: Path, payload: Mapping[str, object]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.parent / f".{path.name}.{os.getpid()}.tmp"
+    tmp_path.write_text(
+        json.dumps(dict(payload), ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    tmp_path.replace(path)
+
+
+def _obs_date_utc(raw_ts: str) -> str:
+    return _require_aware_utc(
+        datetime.fromisoformat(raw_ts.replace("Z", "+00:00")), "timestamp"
+    ).strftime("%Y-%m-%d")
+
+
+def _encode_levels(levels: Sequence[OrderbookLevel]) -> str:
+    return json.dumps(
+        [
+            {"price": lv.price, "size_usdc": lv.size_usdc}
+            for lv in levels[:MAX_L2_LEVELS]
+        ],
+        ensure_ascii=False,
+    )
 
 
 def _write_dataset(
@@ -678,16 +764,18 @@ def _write_dataset(
     rows: list[dict[str, Any]],
     schema: pa.Schema,
     *,
-    observed_at_iso: str,
+    observed_at_utc: datetime,
 ) -> None:
+    """Append immutable UTC-date partitioned Parquet shards without touching old days."""  # noqa: E501
     if not rows:
         return
+    obs_iso = observed_at_utc.isoformat(timespec="seconds")
     bronze_rows: list[dict[str, object]] = [
         {
             "provider": POLYMARKET_PROVIDER,
             "dataset": dataset,
             "sid": str(r.get("trade_id") or r["market_id"]),
-            "fetched_at": observed_at_iso,
+            "fetched_at": obs_iso,
             "parser_version": POLYMARKET_SILVER_VERSION,
             "raw_sha": hashlib.sha256(
                 json.dumps(r, sort_keys=True, ensure_ascii=False).encode("utf-8")
@@ -697,42 +785,31 @@ def _write_dataset(
         for r in rows
     ]
     store.append_bronze(POLYMARKET_PROVIDER, dataset, bronze_rows)
+
+    ts_field = "traded_at" if dataset == TRADES_DATASET else "observed_at"
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        date_key = _obs_date_utc(str(row[ts_field]))
+        grouped.setdefault(date_key, []).append(row)
+
     root = store.silver_path(POLYMARKET_PROVIDER, dataset)
     root.mkdir(parents=True, exist_ok=True)
+    ts_ms = int(observed_at_utc.timestamp() * 1000)
     lock_path = root / ".write.lock"
     with lock_path.open("a+", encoding="utf-8") as lock_fh:
         fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
         try:
-            merged: dict[tuple[str, ...], dict[str, Any]] = {}
-            existing_path = root / "data.parquet"
-            if existing_path.is_file():
-                for existing_row in pq.read_table(existing_path).to_pylist():
-                    merged[_row_dedup_key(dataset, existing_row)] = existing_row
-            for row in rows:
-                key = _row_dedup_key(dataset, row)
-                prev = merged.get(key)
-                if prev is not None and dataset == MARKETS_DATASET:
-                    # 防止重录时未传 fixture_id/outcome 意外清空既有绑定
-                    merged_row = dict(row)
-                    if merged_row.get("fixture_id") is None and (
-                        prev.get("fixture_id") is not None
-                    ):
-                        merged_row["fixture_id"] = prev["fixture_id"]
-                    if merged_row.get("outcome") is None and (
-                        prev.get("outcome") is not None
-                    ):
-                        merged_row["outcome"] = prev["outcome"]
-                    merged[key] = merged_row
-                else:
-                    merged[key] = row
-            all_rows = [merged[k] for k in sorted(merged)]
-            silver.write_dataset_file(root, all_rows, schema)
-            silver.write_dataset_meta(
-                root,
+            for date_key in sorted(grouped):
+                part_name = f"part-{ts_ms}-{uuid.uuid4().hex[:8]}.parquet"
+                shard_path = root / f"obs_date={date_key}" / part_name
+                _atomic_write_parquet(shard_path, grouped[date_key], schema)
+            _atomic_write_json(
+                root / "_meta.json",
                 {
                     "silver_version": POLYMARKET_SILVER_VERSION,
-                    "rows": len(all_rows),
-                    "built_at": observed_at_iso,
+                    "partitioned_by": "obs_date",
+                    "last_appended_rows": len(rows),
+                    "built_at": obs_iso,
                 },
             )
         finally:
@@ -747,10 +824,12 @@ def record_polymarket_snapshots(
     trades: Sequence[PolymarketTradeRecord] = (),
     fixture_ids: Mapping[str, int] | None = None,
     observed_at: datetime | None = None,
-) -> dict[str, int]:
-    """将只读 Polymarket 目录/L2 五档/成交流快照落盘至 CorpusStore Bronze + Silver。"""
+    disk_free_fn: Callable[[Path], int] | None = None,
+) -> dict[str, object]:
+    """将只读 Polymarket 目录/L2 双簿/成交流快照追加落盘至 UTC 日分区 Parquet。"""
+    if not _has_free_disk_budget(store.root, disk_free_fn):
+        return _low_disk_degraded()
     obs_utc = _require_aware_utc(observed_at or datetime.now(UTC), "observed_at")
-    obs_iso = obs_utc.isoformat(timespec="seconds")
     fmap = fixture_ids or {}
 
     market_rows = [
@@ -773,32 +852,20 @@ def record_polymarket_snapshots(
     book_rows = [
         {
             "market_id": b.market_id,
-            "observed_at": _require_aware_utc(b.observed_at, "observed_at").isoformat(
-                timespec="seconds"
-            ),
+            "observed_at": normalize_utc_iso(b.observed_at, "observed_at"),
             "source_ts": (
-                _require_aware_utc(b.source_ts, "source_ts").isoformat(
-                    timespec="seconds"
-                )
+                normalize_utc_iso(b.source_ts, "source_ts")
                 if b.source_ts is not None
                 else None
             ),
-            "bids_json": json.dumps(
-                [
-                    {"price": lv.price, "size_usdc": lv.size_usdc}
-                    for lv in b.bids[:MAX_L2_LEVELS]
-                ],
-                ensure_ascii=False,
-            ),
-            "asks_json": json.dumps(
-                [
-                    {"price": lv.price, "size_usdc": lv.size_usdc}
-                    for lv in b.asks[:MAX_L2_LEVELS]
-                ],
-                ensure_ascii=False,
-            ),
+            "bids_json": _encode_levels(b.bids),
+            "asks_json": _encode_levels(b.asks),
             "best_bid": b.bids[0].price if b.bids else None,
             "best_ask": b.asks[0].price if b.asks else None,
+            "no_bids_json": _encode_levels(b.no_bids),
+            "no_asks_json": _encode_levels(b.no_asks),
+            "best_no_bid": b.no_bids[0].price if b.no_bids else None,
+            "best_no_ask": b.no_asks[0].price if b.no_asks else None,
         }
         for b in orderbooks
     ]
@@ -809,9 +876,7 @@ def record_polymarket_snapshots(
             "side": t.side,
             "price": t.price,
             "size_usdc": t.size_usdc,
-            "traded_at": _require_aware_utc(t.traded_at, "traded_at").isoformat(
-                timespec="seconds"
-            ),
+            "traded_at": normalize_utc_iso(t.traded_at, "traded_at"),
         }
         for t in trades
     ]
@@ -821,21 +886,21 @@ def record_polymarket_snapshots(
         MARKETS_DATASET,
         market_rows,
         _MARKETS_SCHEMA,
-        observed_at_iso=obs_iso,
+        observed_at_utc=obs_utc,
     )
     _write_dataset(
         store,
         ORDERBOOK_DATASET,
         book_rows,
         _ORDERBOOK_SCHEMA,
-        observed_at_iso=obs_iso,
+        observed_at_utc=obs_utc,
     )
     _write_dataset(
         store,
         TRADES_DATASET,
         trade_rows,
         _TRADES_SCHEMA,
-        observed_at_iso=obs_iso,
+        observed_at_utc=obs_utc,
     )
     return {
         "markets": len(market_rows),
@@ -845,7 +910,7 @@ def record_polymarket_snapshots(
 
 
 def ensure_empty_polymarket_silver(store: CorpusStore) -> None:
-    """Create schema-valid empty Parquet files so DuckDB views register cleanly."""
+    """Create schema-valid empty bootstrap Parquet shard if dataset is empty."""
     now_iso = datetime.now(UTC).isoformat(timespec="seconds")
     for dataset, schema in (
         (MARKETS_DATASET, _MARKETS_SCHEMA),
@@ -853,30 +918,47 @@ def ensure_empty_polymarket_silver(store: CorpusStore) -> None:
         (TRADES_DATASET, _TRADES_SCHEMA),
     ):
         root = store.silver_path(POLYMARKET_PROVIDER, dataset)
-        if (root / "data.parquet").is_file():
+        if root.exists() and any(root.rglob("*.parquet")):
             continue
-        silver.write_dataset_file(root, [], schema)
-        silver.write_dataset_meta(
-            root,
+        boot_path = root / f"obs_date={BOOTSTRAP_PARTITION_DATE}" / BOOTSTRAP_PART_NAME
+        _atomic_write_parquet(boot_path, [], schema)
+        _atomic_write_json(
+            root / "_meta.json",
             {
                 "silver_version": POLYMARKET_SILVER_VERSION,
+                "partitioned_by": "obs_date",
                 "rows": 0,
                 "built_at": now_iso,
             },
         )
 
 
-def _extract_first_clob_token(raw_item: Mapping[str, Any]) -> str | None:
+def _clean_token_id(raw: object) -> str | None:
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    return text or None
+
+
+def extract_clob_token_pair(
+    raw_item: Mapping[str, Any],
+) -> tuple[str | None, str | None]:
+    """Extract ``(yes_token_id, no_token_id)`` from Gamma ``clobTokenIds``."""
     raw_tokens = raw_item.get("clobTokenIds")
-    if isinstance(raw_tokens, str) and raw_tokens.startswith("["):
+    decoded: object = raw_tokens
+    if isinstance(raw_tokens, str):
+        text = raw_tokens.strip()
+        if not text.startswith("["):
+            return None, None
         try:
-            decoded = json.loads(raw_tokens)
+            decoded = json.loads(text)
         except ValueError:
-            return None
-        return str(decoded[0]) if isinstance(decoded, list) and decoded else None
-    if isinstance(raw_tokens, list) and raw_tokens:
-        return str(raw_tokens[0])
-    return None
+            return None, None
+    if not isinstance(decoded, (list, tuple)):
+        return None, None
+    yes_tok = _clean_token_id(decoded[0]) if len(decoded) >= 1 else None
+    no_tok = _clean_token_id(decoded[1]) if len(decoded) >= 2 else None  # noqa: PLR2004
+    return yes_tok, no_tok
 
 
 def _parse_gamma_market_entry(
@@ -884,7 +966,7 @@ def _parse_gamma_market_entry(
     *,
     obs_utc: datetime,
     links: Mapping[str, tuple[int, MarketOutcome | None]],
-) -> tuple[PolymarketMarketRecord, int | None, str | None] | None:
+) -> tuple[PolymarketMarketRecord, int | None, str | None, str | None] | None:
     if not isinstance(raw_item, Mapping):
         return None
     try:
@@ -897,116 +979,617 @@ def _parse_gamma_market_entry(
         fixture_id = link_entry[0]
         if link_entry[1] is not None and rec.outcome is None:
             rec = replace(rec, outcome=link_entry[1])
-    return rec, fixture_id, _extract_first_clob_token(raw_item)
+    yes_tok, no_tok = extract_clob_token_pair(raw_item)
+    return rec, fixture_id, yes_tok, no_tok
 
 
-def _fetch_orderbook_snapshots(
-    client: httpx.Client,
-    clob_base: str,
-    token_targets: Sequence[tuple[str, str]],
-    *,
-    obs_utc: datetime,
-) -> tuple[list[OrderbookSnapshot], int]:
-    orderbooks: list[OrderbookSnapshot] = []
-    errors = 0
-    for market_id, token_id in token_targets:
-        try:
-            book_resp = client.get(
-                f"{clob_base}/book",
-                params={"token_id": token_id},
-                timeout=10.0,
-            )
-            book_resp.raise_for_status()
-            book_payload = book_resp.json()
-            if isinstance(book_payload, Mapping):
-                anchored = dict(book_payload)
-                anchored["market"] = market_id
-                orderbooks.append(
-                    parse_clob_orderbook_payload(anchored, observed_at=obs_utc)
-                )
-        except (httpx.HTTPError, ValueError):
-            errors += 1
-    return orderbooks, errors
-
-
-def collect_public_polymarket_snapshots(
-    store: CorpusStore,
-    settings: Settings,
-    client: httpx.Client,
-    *,
-    linked_markets: Mapping[str, tuple[int, MarketOutcome | None]] | None = None,
-    limit: int = 30,
-    observed_at: datetime | None = None,
-) -> dict[str, object]:
-    """Read-only public GET shadow recorder for Polymarket soccer markets & L2."""
-    ensure_empty_polymarket_silver(store)
-    if not settings.polymarket_enabled:
-        return {"status": "disabled", "markets": 0, "orderbooks": 0, "trades": 0}
-    obs_utc = _require_aware_utc(observed_at or datetime.now(UTC), "observed_at")
-    gamma_base = settings.polymarket_gamma_url.rstrip("/")
-    clob_base = settings.polymarket_clob_url.rstrip("/")
-    try:
-        resp = client.get(
-            f"{gamma_base}/events",
-            params={
-                "active": "true",
-                "closed": "false",
-                "tag_slug": "soccer",
-                "limit": str(limit),
-            },
-            timeout=15.0,
-        )
-        resp.raise_for_status()
-        payload = resp.json()
-    except (httpx.HTTPError, ValueError) as exc:
-        logger.warning("polymarket gamma fetch degraded: {}", exc)
-        return {
-            "status": "degraded",
-            "error": f"{type(exc).__name__}: {exc}"[:160],
-            "markets": 0,
-            "orderbooks": 0,
-            "trades": 0,
-        }
-    raw_entries = payload if isinstance(payload, list) else []
+def _extract_event_markets(
+    raw_entries: Sequence[object],
+) -> list[object]:
     items: list[object] = []
     for entry in raw_entries:
         if isinstance(entry, Mapping) and isinstance(entry.get("markets"), list):
             items.extend(entry["markets"])
         else:
             items.append(entry)
-        if len(items) >= limit:
-            break
-    items = items[:limit]
-    links = linked_markets or {}
+    return items
+
+
+def _market_item_key(raw_item: object) -> str | None:
+    if not isinstance(raw_item, Mapping):
+        return None
+    mid = str(raw_item.get("conditionId") or raw_item.get("id") or "").strip()
+    return mid or None
+
+
+def _parse_trade_list_payload(
+    payload: object, *, market_id: str, obs_utc: datetime
+) -> list[PolymarketTradeRecord]:
+    raw_list: object = payload
+    if isinstance(payload, Mapping) and isinstance(payload.get("data"), list):
+        raw_list = payload["data"]
+    if not isinstance(raw_list, list):
+        return []
+    out: list[PolymarketTradeRecord] = []
+    for entry in raw_list:
+        if not isinstance(entry, Mapping):
+            continue
+        try:
+            out.append(
+                parse_clob_trade_payload(
+                    entry, market_id=market_id, observed_at=obs_utc
+                )
+            )
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+def _build_dual_book_snapshot(
+    market_id: str,
+    yes_payload: object,
+    no_payload: object,
+    *,
+    obs_utc: datetime,
+) -> OrderbookSnapshot | None:
+    if not isinstance(yes_payload, Mapping):
+        return None
+    anchored = dict(yes_payload)
+    anchored["market"] = market_id
+    yes_snap = parse_clob_orderbook_payload(anchored, observed_at=obs_utc)
+    no_bids: tuple[OrderbookLevel, ...] = ()
+    no_asks: tuple[OrderbookLevel, ...] = ()
+    if isinstance(no_payload, Mapping):
+        no_bids = _parse_book_levels(no_payload.get("bids"), descending=True)
+        no_asks = _parse_book_levels(no_payload.get("asks"), descending=False)
+    return replace(yes_snap, no_bids=no_bids, no_asks=no_asks)
+
+
+def _fetch_orderbook_snapshots(
+    client: httpx.Client,
+    clob_base: str,
+    token_targets: Sequence[tuple[str, str, str | None]],
+    *,
+    obs_utc: datetime,
+) -> tuple[list[OrderbookSnapshot], int]:
+    orderbooks: list[OrderbookSnapshot] = []
+    errors = 0
+    for market_id, yes_token, no_token in token_targets:
+        try:
+            yes_resp = client.get(
+                f"{clob_base}/book",
+                params={"token_id": yes_token},
+                timeout=10.0,
+            )
+            yes_resp.raise_for_status()
+            yes_payload: object = yes_resp.json()
+        except (httpx.HTTPError, ValueError):
+            errors += 1
+            continue
+        no_payload: object = None
+        if no_token is not None:
+            try:
+                no_resp = client.get(
+                    f"{clob_base}/book",
+                    params={"token_id": no_token},
+                    timeout=10.0,
+                )
+                no_resp.raise_for_status()
+                no_payload = no_resp.json()
+            except (httpx.HTTPError, ValueError):
+                errors += 1
+        snap = _build_dual_book_snapshot(
+            market_id, yes_payload, no_payload, obs_utc=obs_utc
+        )
+        if snap is not None:
+            orderbooks.append(snap)
+    return orderbooks, errors
+
+
+def _fetch_public_trades(
+    client: httpx.Client,
+    clob_base: str,
+    market_ids: Sequence[str],
+    *,
+    obs_utc: datetime,
+) -> tuple[list[PolymarketTradeRecord], int]:
+    trades: list[PolymarketTradeRecord] = []
+    errors = 0
+    seen: set[str] = set()
+    for market_id in market_ids:
+        if market_id in seen:
+            continue
+        seen.add(market_id)
+        try:
+            resp = client.get(
+                f"{clob_base}/trades",
+                params={"market": market_id},
+                timeout=10.0,
+            )
+            resp.raise_for_status()
+            payload: object = resp.json()
+        except (httpx.HTTPError, ValueError):
+            errors += 1
+            continue
+        trades.extend(
+            _parse_trade_list_payload(payload, market_id=market_id, obs_utc=obs_utc)
+        )
+    return trades, errors
+
+
+def _parse_gamma_batch(
+    items: Sequence[object],
+    *,
+    obs_utc: datetime,
+    links: Mapping[str, tuple[int, MarketOutcome | None]],
+) -> tuple[
+    list[PolymarketMarketRecord],
+    dict[str, int],
+    list[tuple[str, str, str | None]],
+]:
     markets: list[PolymarketMarketRecord] = []
     fixture_ids: dict[str, int] = {}
-    token_targets: list[tuple[str, str]] = []
+    token_targets: list[tuple[str, str, str | None]] = []
     for raw_item in items:
         parsed = _parse_gamma_market_entry(raw_item, obs_utc=obs_utc, links=links)
         if parsed is None:
             continue
-        rec, fid, token_id = parsed
+        rec, fid, yes_tok, no_tok = parsed
         markets.append(rec)
         if fid is not None:
             fixture_ids[rec.market_id] = fid
-        if token_id is not None:
-            token_targets.append((rec.market_id, token_id))
+        if yes_tok is not None:
+            token_targets.append((rec.market_id, yes_tok, no_tok))
+    return markets, fixture_ids, token_targets
+
+
+def _fetch_gamma_events_paginated(
+    client: httpx.Client,
+    gamma_base: str,
+    *,
+    effective_max: int,
+    page_size: int,
+) -> list[object]:
+    eff_page = max(1, min(page_size, effective_max))
+    offset = 0
+    items: list[object] = []
+    seen_keys: set[str] = set()
+    while len(items) < effective_max:
+        resp = client.get(
+            f"{gamma_base}/events",
+            params={
+                "active": "true",
+                "closed": "false",
+                "tag_slug": "soccer",
+                "limit": str(eff_page),
+                "offset": str(offset),
+            },
+            timeout=15.0,
+        )
+        resp.raise_for_status()
+        payload: object = resp.json()
+        raw_entries = payload if isinstance(payload, list) else []
+        if not raw_entries:
+            break
+        batch = _extract_event_markets(raw_entries)
+        added = 0
+        for item in batch:
+            key = _market_item_key(item)
+            if key is not None:
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+            items.append(item)
+            added += 1
+            if len(items) >= effective_max:
+                break
+        if added == 0 or len(raw_entries) < eff_page:
+            break
+        offset += len(raw_entries)
+    return items[:effective_max]
+
+
+def collect_public_polymarket_snapshots(  # noqa: PLR0913
+    store: CorpusStore,
+    settings: Settings,
+    client: httpx.Client,
+    *,
+    linked_markets: Mapping[str, tuple[int, MarketOutcome | None]] | None = None,
+    limit: int | None = None,
+    max_markets: int = DEFAULT_MAX_MARKETS,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    fetch_trades: bool = True,
+    observed_at: datetime | None = None,
+    disk_free_fn: Callable[[Path], int] | None = None,
+) -> dict[str, object]:
+    """Read-only paginated GET recorder for Polymarket markets, dual L2, trades."""
+    if not settings.polymarket_enabled:
+        return {"status": "disabled", "markets": 0, "orderbooks": 0, "trades": 0}
+    if not _has_free_disk_budget(store.root, disk_free_fn):
+        return _low_disk_degraded()
+    ensure_empty_polymarket_silver(store)
+    obs_utc = _require_aware_utc(observed_at or datetime.now(UTC), "observed_at")
+    effective_max = (
+        max(1, min(limit, max_markets)) if limit is not None else max(1, max_markets)
+    )
+    gamma_base = settings.polymarket_gamma_url.rstrip("/")
+    clob_base = settings.polymarket_clob_url.rstrip("/")
+    try:
+        items = _fetch_gamma_events_paginated(
+            client,
+            gamma_base,
+            effective_max=effective_max,
+            page_size=page_size,
+        )
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("polymarket gamma fetch degraded: {}", exc)
+        return {
+            "status": "degraded",
+            "reason": "upstream_error",
+            "error": f"{type(exc).__name__}: {exc}"[:160],
+            "markets": 0,
+            "orderbooks": 0,
+            "trades": 0,
+        }
+    markets, fixture_ids, token_targets = _parse_gamma_batch(
+        items, obs_utc=obs_utc, links=linked_markets or {}
+    )
     orderbooks, err_count = _fetch_orderbook_snapshots(
-        client, clob_base, token_targets[:limit], obs_utc=obs_utc
+        client, clob_base, token_targets[:effective_max], obs_utc=obs_utc
+    )
+    trades: list[PolymarketTradeRecord] = []
+    trade_errors = 0
+    if fetch_trades:
+        trades, trade_errors = _fetch_public_trades(
+            client, clob_base, [m.market_id for m in markets], obs_utc=obs_utc
+        )
+    counts = record_polymarket_snapshots(
+        store,
+        markets=markets,
+        orderbooks=orderbooks,
+        trades=trades,
+        fixture_ids=fixture_ids,
+        observed_at=obs_utc,
+        disk_free_fn=disk_free_fn,
+    )
+    if counts.get("status") == "degraded":
+        return counts
+    return {
+        "status": "ok" if err_count == 0 else "partial",
+        **counts,
+        "book_errors": err_count,
+        "trade_errors": trade_errors,
+    }
+
+
+def _apply_ws_frame(
+    frame: Mapping[str, Any],
+    *,
+    obs_utc: datetime,
+    books: dict[str, OrderbookSnapshot],
+    trades: list[PolymarketTradeRecord],
+) -> None:
+    event_type = str(frame.get("event_type") or frame.get("type") or "").strip().lower()
+    is_book = event_type == "book" or ("bids" in frame or "asks" in frame)
+    is_trade = event_type in {"trade", "last_trade_price"} or (
+        "side" in frame and "price" in frame and "size" in frame
+    )
+    if is_book:
+        mid = str(frame.get("market") or frame.get("asset_id") or "").strip()
+        if not mid:
+            return
+        side_tag = (
+            str(frame.get("side") or frame.get("outcome_side") or "").strip().lower()
+        )
+        frame_obs = _parse_iso_utc(frame.get("timestamp"), obs_utc)
+        existing = books.get(mid)
+        if side_tag == "no":
+            no_bids = _parse_book_levels(frame.get("bids"), descending=True)
+            no_asks = _parse_book_levels(frame.get("asks"), descending=False)
+            if existing is not None:
+                books[mid] = replace(
+                    existing, no_bids=no_bids, no_asks=no_asks, observed_at=frame_obs
+                )
+            else:
+                books[mid] = OrderbookSnapshot(
+                    market_id=mid,
+                    observed_at=frame_obs,
+                    bids=(),
+                    asks=(),
+                    no_bids=no_bids,
+                    no_asks=no_asks,
+                )
+        else:
+            snap = parse_clob_orderbook_payload(frame, observed_at=frame_obs)
+            if existing is not None:
+                books[mid] = replace(
+                    snap,
+                    no_bids=snap.no_bids or existing.no_bids,
+                    no_asks=snap.no_asks or existing.no_asks,
+                )
+            else:
+                books[mid] = snap
+    elif is_trade:
+        mid = str(frame.get("market") or frame.get("asset_id") or "").strip()
+        if not mid:
+            return
+        try:
+            trades.append(
+                parse_clob_trade_payload(frame, market_id=mid, observed_at=obs_utc)
+            )
+        except (KeyError, TypeError, ValueError):
+            return
+
+
+async def _fetch_gamma_events_paginated_async(
+    client: httpx.AsyncClient,
+    gamma_base: str,
+    *,
+    effective_max: int,
+    page_size: int,
+) -> list[object]:
+    eff_page = max(1, min(page_size, effective_max))
+    offset = 0
+    items: list[object] = []
+    seen_keys: set[str] = set()
+    while len(items) < effective_max:
+        resp = await client.get(
+            f"{gamma_base}/events",
+            params={
+                "active": "true",
+                "closed": "false",
+                "tag_slug": "soccer",
+                "limit": str(eff_page),
+                "offset": str(offset),
+            },
+            timeout=15.0,
+        )
+        resp.raise_for_status()
+        payload: object = resp.json()
+        raw_entries = payload if isinstance(payload, list) else []
+        if not raw_entries:
+            break
+        added = 0
+        for item in _extract_event_markets(raw_entries):
+            key = _market_item_key(item)
+            if key is not None:
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+            items.append(item)
+            added += 1
+            if len(items) >= effective_max:
+                break
+        if added == 0 or len(raw_entries) < eff_page:
+            break
+        offset += len(raw_entries)
+    return items[:effective_max]
+
+
+async def _fetch_orderbook_snapshots_async(
+    client: httpx.AsyncClient,
+    clob_base: str,
+    token_targets: Sequence[tuple[str, str, str | None]],
+    *,
+    obs_utc: datetime,
+) -> tuple[list[OrderbookSnapshot], int]:
+    orderbooks: list[OrderbookSnapshot] = []
+    errors = 0
+    for market_id, yes_tok, no_tok in token_targets:
+        try:
+            y_resp = await client.get(
+                f"{clob_base}/book", params={"token_id": yes_tok}, timeout=10.0
+            )
+            y_resp.raise_for_status()
+            y_payload: object = y_resp.json()
+        except (httpx.HTTPError, TimeoutError, ValueError):
+            errors += 1
+            continue
+        n_payload: object = None
+        if no_tok is not None:
+            try:
+                n_resp = await client.get(
+                    f"{clob_base}/book", params={"token_id": no_tok}, timeout=10.0
+                )
+                n_resp.raise_for_status()
+                n_payload = n_resp.json()
+            except (httpx.HTTPError, TimeoutError, ValueError):
+                errors += 1
+        snap = _build_dual_book_snapshot(
+            market_id, y_payload, n_payload, obs_utc=obs_utc
+        )
+        if snap is not None:
+            orderbooks.append(snap)
+    return orderbooks, errors
+
+
+async def _fetch_public_trades_async(
+    client: httpx.AsyncClient,
+    clob_base: str,
+    market_ids: Sequence[str],
+    *,
+    obs_utc: datetime,
+) -> tuple[list[PolymarketTradeRecord], int]:
+    trades: list[PolymarketTradeRecord] = []
+    errors = 0
+    for market_id in dict.fromkeys(market_ids):
+        try:
+            t_resp = await client.get(
+                f"{clob_base}/trades", params={"market": market_id}, timeout=10.0
+            )
+            t_resp.raise_for_status()
+            trades.extend(
+                _parse_trade_list_payload(
+                    t_resp.json(), market_id=market_id, obs_utc=obs_utc
+                )
+            )
+        except (httpx.HTTPError, TimeoutError, ValueError):
+            errors += 1
+    return trades, errors
+
+
+async def _poll_public_async(  # noqa: PLR0913
+    store: CorpusStore,
+    settings: Settings,
+    client: httpx.AsyncClient,
+    *,
+    linked_markets: Mapping[str, tuple[int, MarketOutcome | None]] | None,
+    max_markets: int,
+    page_size: int,
+    obs_utc: datetime,
+    disk_free_fn: Callable[[Path], int] | None,
+    mode: str,
+) -> dict[str, object]:
+    gamma_base = settings.polymarket_gamma_url.rstrip("/")
+    clob_base = settings.polymarket_clob_url.rstrip("/")
+    effective_max = max(1, max_markets)
+    try:
+        items = await _fetch_gamma_events_paginated_async(
+            client, gamma_base, effective_max=effective_max, page_size=page_size
+        )
+    except (httpx.HTTPError, TimeoutError, ValueError) as exc:
+        logger.warning("polymarket async gamma fetch degraded: {}", exc)
+        return {
+            "status": "degraded",
+            "mode": mode,
+            "reason": "upstream_error",
+            "error": f"{type(exc).__name__}: {exc}"[:160],
+            "markets": 0,
+            "orderbooks": 0,
+            "trades": 0,
+        }
+    markets, fixture_ids, token_targets = _parse_gamma_batch(
+        items, obs_utc=obs_utc, links=linked_markets or {}
+    )
+    orderbooks, book_errors = await _fetch_orderbook_snapshots_async(
+        client, clob_base, token_targets[:effective_max], obs_utc=obs_utc
+    )
+    trades, trade_errors = await _fetch_public_trades_async(
+        client, clob_base, [m.market_id for m in markets], obs_utc=obs_utc
     )
     counts = record_polymarket_snapshots(
         store,
         markets=markets,
         orderbooks=orderbooks,
-        trades=(),
+        trades=trades,
         fixture_ids=fixture_ids,
         observed_at=obs_utc,
+        disk_free_fn=disk_free_fn,
     )
+    if counts.get("status") == "degraded":
+        return counts
     return {
-        "status": "ok" if err_count == 0 else "partial",
+        "status": "ok" if book_errors == 0 else "partial",
+        "mode": mode,
         **counts,
-        "book_errors": err_count,
+        "book_errors": book_errors,
+        "trade_errors": trade_errors,
     }
+
+
+async def _consume_ws_stream(
+    ws_frames: AsyncIterable[str | Mapping[str, Any]],
+    *,
+    obs_utc: datetime,
+    max_ws_frames: int,
+) -> tuple[list[OrderbookSnapshot], list[PolymarketTradeRecord]]:
+    books: dict[str, OrderbookSnapshot] = {}
+    trades: list[PolymarketTradeRecord] = []
+    frame_count = 0
+    async for raw in ws_frames:
+        if frame_count >= max_ws_frames:
+            break
+        frame_count += 1
+        parsed: object = json.loads(raw) if isinstance(raw, str) else raw
+        if isinstance(parsed, Mapping):
+            _apply_ws_frame(parsed, obs_utc=obs_utc, books=books, trades=trades)
+    return list(books.values()), trades
+
+
+async def collect_public_polymarket_stream_or_poll(  # noqa: PLR0913
+    store: CorpusStore,
+    settings: Settings,
+    *,
+    ws_frames: AsyncIterable[str | Mapping[str, Any]] | None = None,
+    async_client: httpx.AsyncClient | None = None,
+    linked_markets: Mapping[str, tuple[int, MarketOutcome | None]] | None = None,
+    max_markets: int = DEFAULT_MAX_MARKETS,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    observed_at: datetime | None = None,
+    disk_free_fn: Callable[[Path], int] | None = None,
+    max_ws_frames: int = 1000,
+) -> dict[str, object]:
+    """Read-only async WS frame consumer with automatic HTTP batch poll fallback."""
+    if not settings.polymarket_enabled:
+        return {"status": "disabled", "markets": 0, "orderbooks": 0, "trades": 0}
+    if not _has_free_disk_budget(store.root, disk_free_fn):
+        return _low_disk_degraded()
+    ensure_empty_polymarket_silver(store)
+    obs_utc = _require_aware_utc(observed_at or datetime.now(UTC), "observed_at")
+
+    if ws_frames is not None:
+        try:
+            books, trades = await _consume_ws_stream(
+                ws_frames, obs_utc=obs_utc, max_ws_frames=max_ws_frames
+            )
+            counts = record_polymarket_snapshots(
+                store,
+                orderbooks=books,
+                trades=trades,
+                observed_at=obs_utc,
+                disk_free_fn=disk_free_fn,
+            )
+            return (
+                counts
+                if counts.get("status") == "degraded"
+                else {"status": "ok", "mode": "ws", **counts}
+            )
+        except (
+            TimeoutError,
+            OSError,
+            httpx.HTTPError,
+            RuntimeError,
+            ValueError,
+        ) as exc:
+            logger.warning("polymarket ws degraded, attempting fallback: {}", exc)
+            if async_client is None:
+                return {
+                    "status": "degraded",
+                    "mode": "ws",
+                    "reason": "ws_error",
+                    "error": f"{type(exc).__name__}: {exc}"[:160],
+                    "markets": 0,
+                    "orderbooks": 0,
+                    "trades": 0,
+                }
+            poll_mode = "http_fallback"
+    else:
+        poll_mode = "http_poll"
+
+    if async_client is not None:
+        return await _poll_public_async(
+            store,
+            settings,
+            async_client,
+            linked_markets=linked_markets,
+            max_markets=max_markets,
+            page_size=page_size,
+            obs_utc=obs_utc,
+            disk_free_fn=disk_free_fn,
+            mode=poll_mode,
+        )
+    async with httpx.AsyncClient(timeout=15.0) as owned_client:
+        return await _poll_public_async(
+            store,
+            settings,
+            owned_client,
+            linked_markets=linked_markets,
+            max_markets=max_markets,
+            page_size=page_size,
+            obs_utc=obs_utc,
+            disk_free_fn=disk_free_fn,
+            mode=poll_mode,
+        )
 
 
 def _decode_levels(raw: object) -> tuple[OrderbookLevel, ...]:
@@ -1029,6 +1612,14 @@ def _decode_levels(raw: object) -> tuple[OrderbookLevel, ...]:
     return tuple(out[:MAX_L2_LEVELS])
 
 
+def _table_columns(duck_con: duckdb.DuckDBPyConnection, table_name: str) -> set[str]:
+    try:
+        rows = duck_con.execute(f"DESCRIBE {table_name}").fetchall()
+    except duckdb.Error:
+        return set()
+    return {str(r[0]) for r in rows}
+
+
 def _load_latest_orderbooks(
     duck_con: duckdb.DuckDBPyConnection,
     *,
@@ -1037,6 +1628,8 @@ def _load_latest_orderbooks(
 ) -> dict[str, dict[str, Any]]:
     if market_ids is not None and len(market_ids) == 0:
         return {}
+    cols = _table_columns(duck_con, ORDERBOOK_DATASET)
+    has_dual = "no_bids_json" in cols and "no_asks_json" in cols
     books_by_id: dict[str, dict[str, Any]] = {}
     try:
         where_parts: list[str] = []
@@ -1052,9 +1645,14 @@ def _load_latest_orderbooks(
             )
             b_params.append(as_of_utc)
         b_where = f"WHERE {' AND '.join(where_parts)}" if where_parts else ""
+        select_cols = (
+            "market_id, observed_at, bids_json, asks_json, no_bids_json, no_asks_json"
+            if has_dual
+            else "market_id, observed_at, bids_json, asks_json"
+        )
         for row in duck_con.execute(
             f"""
-            SELECT market_id, observed_at, bids_json, asks_json
+            SELECT {select_cols}
             FROM polymarket_orderbooks
             {b_where}
             QUALIFY ROW_NUMBER() OVER (
@@ -1068,6 +1666,8 @@ def _load_latest_orderbooks(
                 "observed_at": str(row[1]),
                 "bids": _decode_levels(row[2]),
                 "asks": _decode_levels(row[3]),
+                "no_bids": _decode_levels(row[4]) if has_dual else (),
+                "no_asks": _decode_levels(row[5]) if has_dual else (),
             }
     except duckdb.Error:
         return {}
@@ -1081,7 +1681,7 @@ def read_polymarket_shadow_rows(
     fixture_ids: Sequence[int] | None = None,
     as_of: str | None = None,
 ) -> list[dict[str, Any]]:
-    """无锁读取最新 Polymarket 目录与 L2 五档快照（缺视图/文件时诚实返回空）。"""
+    """无锁读取最新 Polymarket 目录与 L2 双簿快照（缺视图/文件时诚实返回空）。"""
     if duck_con is None:
         return []
     if fixture_ids is not None and len(fixture_ids) == 0:
@@ -1097,36 +1697,92 @@ def read_polymarket_shadow_rows(
         }
         if MARKETS_DATASET not in existing:
             return []
-        where_parts: list[str] = []
-        params: list[object] = []
+        base_parts: list[str] = []
+        base_params: list[object] = []
+        fixture_parts: list[str] = []
+        fixture_params: list[object] = []
         if fixture_id is not None:
-            where_parts.append("fixture_id = ?")
-            params.append(fixture_id)
+            base_parts.append(
+                "market_id IN (SELECT DISTINCT market_id FROM polymarket_markets "
+                "WHERE fixture_id = ?)"
+            )
+            base_params.append(fixture_id)
+            fixture_parts.append("fixture_id = ?")
+            fixture_params.append(fixture_id)
         if fixture_ids is not None:
             unique_fids = sorted({int(fid) for fid in fixture_ids})
             placeholders = ", ".join("?" for _ in unique_fids)
-            where_parts.append(f"fixture_id IN ({placeholders})")
-            params.extend(unique_fids)
+            mid_subq = (
+                "market_id IN (SELECT DISTINCT market_id FROM polymarket_markets "  # noqa: S608
+                f"WHERE fixture_id IN ({placeholders}))"
+            )
+            base_parts.append(mid_subq)
+            base_params.extend(unique_fids)
+            fixture_parts.append(f"fixture_id IN ({placeholders})")
+            fixture_params.extend(unique_fids)
         if as_of_utc is not None:
-            where_parts.append(
+            base_parts.append(
                 "TRY_CAST(observed_at AS TIMESTAMPTZ) <= CAST(? AS TIMESTAMPTZ)"
             )
-            params.append(as_of_utc)
-        where_sql = f"WHERE {' AND '.join(where_parts)}" if where_parts else ""
+            base_params.append(as_of_utc)
+        base_where = f"WHERE {' AND '.join(base_parts)}" if base_parts else ""
+        fixture_where = f"WHERE {' AND '.join(fixture_parts)}" if fixture_parts else ""
+        market_cols = _table_columns(duck_con, MARKETS_DATASET)
+        has_rules_text = "rules_text" in market_cols
+        rules_select = "rules_text" if has_rules_text else "NULL AS rules_text"
+        rules_latest = "b.rules_text" if has_rules_text else "NULL AS rules_text"
         market_rows = duck_con.execute(
             f"""
+            WITH base AS (
+                SELECT market_id, fixture_id, outcome, title, rules_hash,
+                       contract_semantics, postponement_clause, fee_bps, observed_at,
+                       {rules_select},
+                       TRY_CAST(observed_at AS TIMESTAMPTZ) AS obs_ts
+                FROM polymarket_markets
+                {base_where}
+            ),
+            bindings AS (
+                SELECT market_id,
+                       arg_max(
+                           fixture_id,
+                           COALESCE(obs_ts, TIMESTAMPTZ '1970-01-01T00:00:00Z')
+                       ) FILTER (WHERE fixture_id IS NOT NULL) AS eff_fixture_id,
+                       arg_max(
+                           outcome,
+                           COALESCE(obs_ts, TIMESTAMPTZ '1970-01-01T00:00:00Z')
+                       ) FILTER (WHERE outcome IS NOT NULL) AS eff_outcome
+                FROM base
+                GROUP BY market_id
+            ),
+            latest AS (
+                SELECT b.market_id,
+                       COALESCE(b.fixture_id, bn.eff_fixture_id) AS fixture_id,
+                       COALESCE(b.outcome, bn.eff_outcome) AS outcome,
+                       b.title,
+                       b.rules_hash,
+                       b.contract_semantics,
+                       b.postponement_clause,
+                       b.fee_bps,
+                       b.observed_at,
+                       {rules_latest},
+                       b.obs_ts
+                FROM base b
+                JOIN bindings bn ON bn.market_id = b.market_id
+                QUALIFY ROW_NUMBER() OVER (
+                    PARTITION BY b.market_id
+                    ORDER BY b.obs_ts DESC NULLS LAST,
+                             (b.fixture_id IS NOT NULL) DESC,
+                             (b.outcome IS NOT NULL) DESC
+                ) = 1
+            )
             SELECT market_id, fixture_id, outcome, title, rules_hash,
-                   contract_semantics, postponement_clause, fee_bps, observed_at
-            FROM polymarket_markets
-            {where_sql}
-            QUALIFY ROW_NUMBER() OVER (
-                PARTITION BY market_id
-                ORDER BY TRY_CAST(observed_at AS TIMESTAMPTZ) DESC NULLS LAST
-            ) = 1
-            ORDER BY TRY_CAST(observed_at AS TIMESTAMPTZ) DESC NULLS LAST,
-                     market_id ASC
+                   contract_semantics, postponement_clause, fee_bps, observed_at,
+                   rules_text
+            FROM latest
+            {fixture_where}
+            ORDER BY obs_ts DESC NULLS LAST, market_id ASC
             """,  # noqa: S608 literal view name with dynamic WHERE clause
-            params,
+            [*base_params, *fixture_params],
         ).fetchall()
     except duckdb.Error:
         return []
@@ -1150,6 +1806,8 @@ def read_polymarket_shadow_rows(
         book = books_by_id.get(mid)
         bids = book["bids"] if book is not None else ()
         asks = book["asks"] if book is not None else ()
+        no_bids = book["no_bids"] if book is not None else ()
+        no_asks = book["no_asks"] if book is not None else ()
         results.append(
             {
                 "market_id": mid,
@@ -1163,11 +1821,107 @@ def read_polymarket_shadow_rows(
                 "postponement_clause": str(row[6]) if row[6] is not None else None,
                 "fee_bps": float(row[7] or 0.0),
                 "observed_at": book["observed_at"] if book is not None else str(row[8]),
+                "rules_text": str(row[9] or "") if row[9] is not None else "",
                 "bids": bids,
                 "asks": asks,
+                "no_bids": no_bids,
+                "no_asks": no_asks,
             }
         )
     return results
+
+
+def _build_trades_where(
+    *,
+    market_ids: Sequence[str] | None,
+    as_of_iso: str | None,
+    since_iso: str | None,
+) -> tuple[str, list[object]] | None:
+    where_parts: list[str] = []
+    params: list[object] = []
+    if market_ids is not None:
+        unique_ids = sorted({str(m) for m in market_ids if str(m).strip()})
+        if not unique_ids:
+            return None
+        placeholders = ", ".join("?" for _ in unique_ids)
+        where_parts.append(f"market_id IN ({placeholders})")
+        params.extend(unique_ids)
+    if as_of_iso is not None:
+        where_parts.append(
+            "TRY_CAST(traded_at AS TIMESTAMPTZ) <= CAST(? AS TIMESTAMPTZ)"
+        )
+        params.append(as_of_iso)
+    if since_iso is not None:
+        where_parts.append(
+            "TRY_CAST(traded_at AS TIMESTAMPTZ) >= CAST(? AS TIMESTAMPTZ)"
+        )
+        params.append(since_iso)
+    return (f"WHERE {' AND '.join(where_parts)}" if where_parts else ""), params
+
+
+def _decode_trade_row(row: Sequence[Any]) -> PolymarketTradeRecord | None:
+    side_raw = str(row[2] or "").strip().lower()
+    if side_raw not in {"buy", "sell"}:
+        return None
+    side: Literal["buy", "sell"] = "buy" if side_raw == "buy" else "sell"
+    try:
+        traded_dt = datetime.fromisoformat(normalize_utc_iso(str(row[5]), "traded"))
+    except ValueError:
+        return None
+    return PolymarketTradeRecord(
+        market_id=str(row[0]),
+        trade_id=str(row[1]),
+        side=side,
+        price=float(row[3]),
+        size_usdc=float(row[4]),
+        traded_at=traded_dt,
+    )
+
+
+def read_polymarket_trades(
+    duck_con: duckdb.DuckDBPyConnection | None,
+    *,
+    market_ids: Sequence[str] | None = None,
+    as_of: str | None = None,
+    since_utc: str | None = None,
+) -> list[PolymarketTradeRecord]:
+    """Read PIT-filtered Polymarket public trades deduplicated by ``trade_id``."""
+    if duck_con is None or (market_ids is not None and len(market_ids) == 0):
+        return []
+    as_of_iso = normalize_utc_iso(as_of, "as_of") if as_of is not None else None
+    since_iso = normalize_utc_iso(since_utc, "since_utc") if since_utc else None
+    built = _build_trades_where(
+        market_ids=market_ids, as_of_iso=as_of_iso, since_iso=since_iso
+    )
+    if built is None:
+        return []
+    where_sql, params = built
+    try:
+        existing = {
+            row[0]
+            for row in duck_con.execute(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema = 'main'"
+            ).fetchall()
+        }
+        if TRADES_DATASET not in existing:
+            return []
+        rows = duck_con.execute(
+            f"""
+            SELECT market_id, trade_id, side, price, size_usdc, traded_at
+            FROM polymarket_trades
+            {where_sql}
+            QUALIFY ROW_NUMBER() OVER (
+                PARTITION BY trade_id
+                ORDER BY TRY_CAST(traded_at AS TIMESTAMPTZ) ASC NULLS LAST
+            ) = 1
+            ORDER BY TRY_CAST(traded_at AS TIMESTAMPTZ) ASC NULLS LAST, trade_id ASC
+            """,  # noqa: S608 literal view name with dynamic WHERE clause
+            params,
+        ).fetchall()
+    except duckdb.Error:
+        return []
+    return [rec for row in rows if (rec := _decode_trade_row(row)) is not None]
 
 
 # ---------------------------------------------------------------------------
@@ -1186,6 +1940,7 @@ class ThreeWayOverroundBand:
     sum_vwap: float | None
     partial_depth: bool
     missing_outcomes: tuple[str, ...] = ()
+    merge_arb_edge: float | None = None
 
 
 @dataclass(frozen=True)
@@ -1285,11 +2040,13 @@ def synthesize_90m_3way_group(  # noqa: C901, PLR0912, PLR0915
     for notional in notional_ladder:
         missing = tuple(o for o in ("h", "d", "a") if o not in by_outcome)
         vwaps: list[float] = []
+        fee_rates: list[float] = []
         partial = bool(missing)
         for o in ("h", "d", "a"):
             entry = by_outcome.get(o)
             if entry is None:
                 continue
+            fee_rates.append(max(0.0, float(entry.get("fee_bps") or 0.0)) / 10_000.0)
             fill = simulate_vwap_fill(entry.get("asks") or (), notional)
             if not fill.fully_filled:
                 partial = True
@@ -1299,6 +2056,10 @@ def synthesize_90m_3way_group(  # noqa: C901, PLR0912, PLR0915
                 partial = True
         if len(vwaps) == _THREE_WAY_OUTCOME_COUNT:
             sum_vwap = round(sum(vwaps), 6)
+            max_fee_rate = max(fee_rates) if fee_rates else 0.0
+            merge_edge: float | None = None
+            if not partial and sum_vwap < 1.0 - max_fee_rate:
+                merge_edge = round((1.0 - max_fee_rate) - sum_vwap, 6)
             ladder.append(
                 ThreeWayOverroundBand(
                     notional_usdc=float(notional),
@@ -1306,6 +2067,7 @@ def synthesize_90m_3way_group(  # noqa: C901, PLR0912, PLR0915
                     sum_vwap=sum_vwap,
                     partial_depth=partial,
                     missing_outcomes=missing,
+                    merge_arb_edge=merge_edge,
                 )
             )
         else:
@@ -1316,6 +2078,7 @@ def synthesize_90m_3way_group(  # noqa: C901, PLR0912, PLR0915
                     sum_vwap=None,
                     partial_depth=True,
                     missing_outcomes=missing,
+                    merge_arb_edge=None,
                 )
             )
 
@@ -1334,7 +2097,12 @@ def synthesize_90m_3way_group(  # noqa: C901, PLR0912, PLR0915
             continue
         fee_rate = max(0.0, float(entry.get("fee_bps") or 0.0)) / 10_000.0
         yes_fill = simulate_vwap_fill(entry.get("asks") or (), ref_notional)
-        no_asks = _bids_to_synthetic_no_asks(entry.get("bids") or ())
+        recorded_no_asks = entry.get("no_asks") or ()
+        no_asks = (
+            recorded_no_asks
+            if recorded_no_asks
+            else _bids_to_synthetic_no_asks(entry.get("bids") or ())
+        )
         no_fill = simulate_vwap_fill(no_asks, ref_notional)
         outcomes_tuple: tuple[MarketOutcome, ...] = ("h", "d", "a")
         others: list[MarketOutcome] = [x for x in outcomes_tuple if x != o]
@@ -1520,9 +2288,16 @@ def read_polymarket_orderbook_history(
                 " AND TRY_CAST(observed_at AS TIMESTAMPTZ) >= CAST(? AS TIMESTAMPTZ)"
             )
             params.append(since_iso)
+        cols = _table_columns(duck_con, ORDERBOOK_DATASET)
+        has_dual = "no_bids_json" in cols and "no_asks_json" in cols
+        select_cols = (
+            "market_id, observed_at, bids_json, asks_json, no_bids_json, no_asks_json"
+            if has_dual
+            else "market_id, observed_at, bids_json, asks_json"
+        )
         rows = duck_con.execute(
             f"""
-            SELECT market_id, observed_at, bids_json, asks_json
+            SELECT {select_cols}
             FROM polymarket_orderbooks
             WHERE market_id IN (SELECT unnest(?))
               AND TRY_CAST(observed_at AS TIMESTAMPTZ) <= CAST(? AS TIMESTAMPTZ)
@@ -1546,6 +2321,8 @@ def read_polymarket_orderbook_history(
                 observed_at=obs_dt,
                 bids=_decode_levels(row[2]),
                 asks=_decode_levels(row[3]),
+                no_bids=_decode_levels(row[4]) if has_dual else (),
+                no_asks=_decode_levels(row[5]) if has_dual else (),
             )
         )
     return out

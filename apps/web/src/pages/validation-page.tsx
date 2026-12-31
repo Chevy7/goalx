@@ -6,6 +6,7 @@ import {
 	type ForwardSkillReport,
 	fetchBacktestRuns,
 	fetchPaperAccount,
+	fetchPolymarketMarkoutLab,
 	fetchPolymarketShadow,
 	fetchValidationProgress,
 	promoteStrategyVersion,
@@ -17,6 +18,7 @@ import { PageFrame } from "../components/app-shell";
 import { ChartErrorBoundary } from "../components/charts/chart-error-boundary";
 import type { EChartsOption } from "../components/charts/echarts";
 import { useECharts, useThemeSnapshot } from "../components/charts/use-echarts";
+import { PolymarketMarkoutLabPanel } from "../components/data/polymarket-markout-lab-panel";
 import { type StrategyStage, StrategyStateMachine } from "../components/data/strategy-state-machine";
 import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
@@ -25,7 +27,13 @@ import { Button } from "../components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import type { GlossaryId } from "../lib/glossary";
 import { resolveChartPalette } from "../lib/oklch";
-import { backtestRunsKey, paperAccountKey, polymarketShadowKey, validationProgressKey } from "../lib/query-keys";
+import {
+	backtestRunsKey,
+	paperAccountKey,
+	polymarketMarkoutLabKey,
+	polymarketShadowKey,
+	validationProgressKey,
+} from "../lib/query-keys";
 import { errorText, formatBeijingTimestamp, pnlClass, signedCny, TABULAR_NUMS } from "../lib/ui";
 
 /**
@@ -574,6 +582,10 @@ export function ValidationPage({ embedded = false }: { embedded?: boolean } = {}
 	const runs = useQuery({ queryKey: backtestRunsKey, queryFn: () => fetchBacktestRuns() });
 	const paperAccount = useQuery({ queryKey: paperAccountKey, queryFn: () => fetchPaperAccount() });
 	const polymarketShadow = useQuery({ queryKey: polymarketShadowKey, queryFn: () => fetchPolymarketShadow() });
+	const polymarketMarkoutLab = useQuery({
+		queryKey: polymarketMarkoutLabKey(),
+		queryFn: () => fetchPolymarketMarkoutLab(),
+	});
 
 	const [showPromoteForm, setShowPromoteForm] = useState(false);
 	const [selectedVersionId, setSelectedVersionId] = useState<number | null>(null);
@@ -1045,6 +1057,14 @@ export function ValidationPage({ embedded = false }: { embedded?: boolean } = {}
 								</Table>
 							)}
 						</section>
+
+						<div className="mt-6">
+							<PolymarketMarkoutLabPanel
+								report={polymarketMarkoutLab.data}
+								isPending={polymarketMarkoutLab.isPending}
+								isError={polymarketMarkoutLab.isError}
+							/>
+						</div>
 					</>
 				) : null}
 			</div>

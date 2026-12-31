@@ -608,7 +608,7 @@ _CATALOG_TABLE_DDL: tuple[str, ...] = (
     "CREATE TABLE IF NOT EXISTS pool_sync_runs (\n            id INTEGER PRIMARY KEY,\n            source TEXT NOT NULL,\n            observed_at TEXT NOT NULL,\n            period_nos TEXT NOT NULL,\n            pages INTEGER NOT NULL,\n            matches INTEGER NOT NULL,\n            share_rows INTEGER NOT NULL,\n            missing_shares INTEGER NOT NULL,\n            parse_version TEXT NOT NULL,\n            created_at TEXT NOT NULL\n        , empty_markets TEXT) STRICT",
     "CREATE TABLE IF NOT EXISTS prematch_standings (\n            sid TEXT NOT NULL,\n            league TEXT NOT NULL,\n            season TEXT NOT NULL,\n            kickoff TEXT NOT NULL,\n            team_id INTEGER,\n            team_name TEXT NOT NULL,\n            pts_home_pre INTEGER NOT NULL,\n            pts_away_pre INTEGER NOT NULL,\n            pts_total_pre INTEGER NOT NULL,\n            played_pre INTEGER NOT NULL,\n            matchday_index INTEGER NOT NULL,\n            rank_total_pre INTEGER NOT NULL,\n            tie_flag INTEGER NOT NULL,\n            snapshot_observed_at TEXT,\n            rebuilt_at TEXT NOT NULL,\n            UNIQUE (sid, team_name)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS price_deviation_ledger (\n            id INTEGER PRIMARY KEY,\n            fixture_id INTEGER NOT NULL,\n            market_code TEXT NOT NULL,\n            selection_code TEXT NOT NULL,\n            jc_odds REAL NOT NULL,\n            observed_at TEXT NOT NULL,\n            source_updated_at TEXT,\n            snapshot_id INTEGER NOT NULL UNIQUE,\n            p_sharp_h REAL,\n            p_sharp_d REAL,\n            p_sharp_a REAL,\n            anchor_ref TEXT,\n            sale_state TEXT,\n            single_eligible INTEGER,\n            reference_backfilled_at TEXT,\n            created_at TEXT NOT NULL\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS public_shares (\n        id INTEGER PRIMARY KEY,\n        pool_period_id INTEGER NOT NULL REFERENCES pool_periods(id),\n        match_seq INTEGER NOT NULL,\n        selection_code TEXT NOT NULL,\n        share REAL NOT NULL,\n        origin TEXT NOT NULL CHECK (origin IN ('estimated', 'published')),\n        source TEXT NOT NULL,\n        captured_at TEXT NOT NULL, meta TEXT,\n        UNIQUE (pool_period_id, match_seq, selection_code, origin, source, captured_at)\n    ) STRICT",
+    "CREATE TABLE IF NOT EXISTS public_shares (\n        id INTEGER PRIMARY KEY,\n        pool_period_id INTEGER NOT NULL REFERENCES pool_periods(id),\n        match_seq INTEGER NOT NULL,\n        selection_code TEXT NOT NULL,\n        share REAL NOT NULL,\n        origin TEXT NOT NULL CHECK (origin IN ('estimated', 'published', 'measured')),\n        source TEXT NOT NULL,\n        captured_at TEXT NOT NULL, meta TEXT,\n        UNIQUE (pool_period_id, match_seq, selection_code, origin, source, captured_at)\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS quote_confirmations (\n            id INTEGER PRIMARY KEY AUTOINCREMENT,\n            observation_id INTEGER NOT NULL REFERENCES quote_observations(id),\n            fixture_id INTEGER NOT NULL,\n            match_id TEXT NOT NULL,\n            business_date TEXT NOT NULL,\n            sale_state TEXT NOT NULL,\n            blocks TEXT NOT NULL,\n            switches TEXT,\n            formulas_sha256 TEXT,\n            created_at TEXT NOT NULL,\n            UNIQUE (observation_id, fixture_id, match_id)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS quote_observations (\n            id INTEGER PRIMARY KEY,\n            source TEXT NOT NULL,\n            purpose TEXT NOT NULL DEFAULT 'live'\n                CHECK (purpose IN ('live', 'historical')),\n            observed_at TEXT NOT NULL,\n            source_updated_at TEXT,\n            snapshot_at TEXT,\n            endpoint TEXT,\n            parse_version TEXT NOT NULL,\n            raw_sha256 TEXT NOT NULL,\n            raw_ref TEXT,\n            summary TEXT,\n            created_at TEXT NOT NULL\n        ) STRICT",
     _RAG_EMBEDDINGS_TABLE_DDL,
@@ -1091,6 +1091,38 @@ def _ensure_workstation_v1_additive_columns(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
 
 
+def _ensure_public_shares_measured_origin(conn: sqlite3.Connection) -> None:
+    """Idempotently widen ``public_shares.origin`` CHECK to allow ``'measured'``."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='public_shares'"
+    ).fetchone()
+    if row is None or "'measured'" in str(row[0] or ""):
+        return
+    conn.execute("DROP TABLE IF EXISTS public_shares__new")
+    conn.execute(
+        "CREATE TABLE public_shares__new (\n"
+        "    id INTEGER PRIMARY KEY,\n"
+        "    pool_period_id INTEGER NOT NULL REFERENCES pool_periods(id),\n"
+        "    match_seq INTEGER NOT NULL,\n"
+        "    selection_code TEXT NOT NULL,\n"
+        "    share REAL NOT NULL,\n"
+        "    origin TEXT NOT NULL CHECK (origin IN ('estimated', 'published', 'measured')),\n"
+        "    source TEXT NOT NULL,\n"
+        "    captured_at TEXT NOT NULL, meta TEXT,\n"
+        "    UNIQUE (pool_period_id, match_seq, selection_code, origin, source, captured_at)\n"
+        ") STRICT"
+    )
+    conn.execute(
+        "INSERT INTO public_shares__new"
+        " (id, pool_period_id, match_seq, selection_code, share, origin,"
+        "  source, captured_at, meta)"
+        " SELECT id, pool_period_id, match_seq, selection_code, share, origin,"
+        "  source, captured_at, meta FROM public_shares"
+    )
+    conn.execute("DROP TABLE public_shares")
+    conn.execute("ALTER TABLE public_shares__new RENAME TO public_shares")
+
+
 def _ensure_catalog_v1_additive_columns(conn: sqlite3.Connection) -> None:
     """Idempotently add additive columns/tables on pre-existing v1 catalog.sqlite."""
     specs = (
@@ -1103,6 +1135,7 @@ def _ensure_catalog_v1_additive_columns(conn: sqlite3.Connection) -> None:
         }
         if cols and col not in cols:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+    _ensure_public_shares_measured_origin(conn)
     conn.execute(_RAG_EMBEDDINGS_TABLE_DDL)
     conn.execute(_RAG_EMBEDDINGS_INDEX_DDL)
     conn.execute(_SRCT_PLAYER_IMPACT_TABLE_DDL)

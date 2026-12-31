@@ -733,6 +733,63 @@
         }
       }
     },
+    "/api/v1/fixtures/{fixture_id}/venue-routing": {
+      "get": {
+        "tags": [
+          "fixtures"
+        ],
+        "summary": "单场三场域策略路由对照卡(竞彩/传统足彩池/Polymarket, 只读)",
+        "description": "并列返回同一 Fixture 在三大场域的最优博弈策略路由（严格只读，零下单）。",
+        "operationId": "get_fixture_venue_routing_api_v1_fixtures__fixture_id__venue_routing_get",
+        "parameters": [
+          {
+            "name": "fixture_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Fixture Id"
+            }
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "PIT 截止时点(带时区 ISO);默认当前时刻",
+              "title": "As Of"
+            },
+            "description": "PIT 截止时点(带时区 ISO);默认当前时刻"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreeVenueRoutingView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "fixture 不存在"
+          },
+          "422": {
+            "description": "as_of 缺少时区信息或格式非法"
+          }
+        }
+      }
+    },
     "/api/v1/markets/goals": {
       "get": {
         "tags": [
@@ -2053,6 +2110,48 @@
         }
       }
     },
+    "/api/v1/bets/parlay-optimize": {
+      "post": {
+        "tags": [
+          "bets"
+        ],
+        "summary": "竞彩跨池占优比价与全局 2串1 最大权图匹配(只读)",
+        "description": "纯计算接口：不修改数据库；live 模式自动合并服务端在途计税组敞口。",
+        "operationId": "parlay_optimize_api_v1_bets_parlay_optimize_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ParlayOptimizeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ParlayOptimizeResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/pool/periods": {
       "get": {
         "tags": [
@@ -2345,6 +2444,44 @@
           },
           "422": {
             "description": "缺少估计销量或选号非法"
+          }
+        }
+      }
+    },
+    "/api/v1/pool/optimize-wheel": {
+      "post": {
+        "tags": [
+          "pool"
+        ],
+        "summary": "传统足彩排平 30 标注、任九 2,002 反拥挤选场与税后缩水票包优化(Ex-E7)",
+        "description": "返回单场量化排平与选场骨架及税后缩水票包。\n\n包括 ``30`` 排平 / 虚热鬼场标注、``pick9`` ``2,002`` 反拥挤选场骨架\n及在同 ``(game, period_no)`` ``计税组`` 合并计税下最大化对数效用的缩水票包。",
+        "operationId": "optimize_pool_wheel_api_v1_pool_optimize_wheel_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PoolOptimizeWheelPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolOptimizeWheelView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "期次不存在"
+          },
+          "422": {
+            "description": "缺少估计销量、预算非偶数元或期次数据不足"
           }
         }
       }
@@ -3720,6 +3857,126 @@
           }
         }
       }
+    },
+    "/api/v1/polymarket/markout-lab": {
+      "get": {
+        "tags": [
+          "polymarket"
+        ],
+        "summary": "Polymarket 只读 Maker/Taker 双模因果 Markout 回放实验室",
+        "description": "只读查询已录制 L2 + ``trades`` 磁带并执行因果延迟防作弊回放。\n\n无录制磁带或缺少尖锐书商因果序列时诚实返回 ``status=\"insufficient_tape\"``\n与空成交列表（严禁造假成交）。",
+        "operationId": "get_polymarket_markout_lab_api_v1_polymarket_markout_lab_get",
+        "parameters": [
+          {
+            "name": "market_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "指定 Polymarket market_id",
+              "title": "Market Id"
+            },
+            "description": "指定 Polymarket market_id"
+          },
+          {
+            "name": "fixture_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "按 fixture_id 过滤",
+              "title": "Fixture Id"
+            },
+            "description": "按 fixture_id 过滤"
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "PIT 截止时点(带时区 ISO)",
+              "title": "As Of"
+            },
+            "description": "PIT 截止时点(带时区 ISO)"
+          },
+          {
+            "name": "cancel_latency_seconds",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "Maker 撤单物理延迟(秒，必须 > 0)",
+              "default": 2.0,
+              "title": "Cancel Latency Seconds"
+            },
+            "description": "Maker 撤单物理延迟(秒，必须 > 0)"
+          },
+          {
+            "name": "reaction_delay_seconds",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "Taker 吃单物理反应延迟(秒，必须 > 0)",
+              "default": 2.0,
+              "title": "Reaction Delay Seconds"
+            },
+            "description": "Taker 吃单物理反应延迟(秒，必须 > 0)"
+          },
+          {
+            "name": "order_size_usdc",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "Maker 单笔被动挂单名义规模(USDC)",
+              "default": 100.0,
+              "title": "Order Size Usdc"
+            },
+            "description": "Maker 单笔被动挂单名义规模(USDC)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolymarketMarkoutLabResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "延迟参数非正或 as_of 缺少时区"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3824,6 +4081,156 @@
         ],
         "title": "ActualTerms",
         "description": "一注的实际执行条款；结算按实际条款，原建议快照保留可追溯。"
+      },
+      "ActuarialWheelPlanView": {
+        "properties": {
+          "game": {
+            "type": "string",
+            "enum": [
+              "ttt14",
+              "pick9"
+            ],
+            "title": "Game"
+          },
+          "budget_yuan": {
+            "type": "number",
+            "title": "Budget Yuan"
+          },
+          "total_units": {
+            "type": "integer",
+            "title": "Total Units"
+          },
+          "total_stake": {
+            "type": "number",
+            "title": "Total Stake"
+          },
+          "min_hamming_constraint": {
+            "type": "integer",
+            "title": "Min Hamming Constraint"
+          },
+          "min_pairwise_hamming": {
+            "type": "integer",
+            "title": "Min Pairwise Hamming"
+          },
+          "hotpot_min_pre_tax_multiple": {
+            "type": "number",
+            "title": "Hotpot Min Pre Tax Multiple"
+          },
+          "hotpot_filtered_count": {
+            "type": "integer",
+            "title": "Hotpot Filtered Count"
+          },
+          "tickets": {
+            "items": {
+              "$ref": "#/components/schemas/WheelTicketView"
+            },
+            "type": "array",
+            "title": "Tickets"
+          },
+          "expected_pre_tax_return": {
+            "type": "number",
+            "title": "Expected Pre Tax Return"
+          },
+          "expected_tax_withheld": {
+            "type": "number",
+            "title": "Expected Tax Withheld"
+          },
+          "expected_after_tax_return": {
+            "type": "number",
+            "title": "Expected After Tax Return"
+          },
+          "roi": {
+            "type": "number",
+            "title": "Roi"
+          },
+          "expected_log_utility": {
+            "type": "number",
+            "title": "Expected Log Utility"
+          },
+          "baseline_compound_log_utility": {
+            "type": "number",
+            "title": "Baseline Compound Log Utility"
+          },
+          "baseline_compound_after_tax_return": {
+            "type": "number",
+            "title": "Baseline Compound After Tax Return"
+          },
+          "baseline_compound_stake": {
+            "type": "number",
+            "title": "Baseline Compound Stake"
+          },
+          "log_utility_gain_vs_compound": {
+            "type": "number",
+            "title": "Log Utility Gain Vs Compound"
+          },
+          "positive_ev": {
+            "type": "boolean",
+            "title": "Positive Ev"
+          },
+          "advisory_only_warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Advisory Only Warning"
+          },
+          "share_source": {
+            "type": "string",
+            "enum": [
+              "measured",
+              "structural_p1",
+              "diagnostic_proxy_share",
+              "none"
+            ],
+            "title": "Share Source",
+            "default": "none"
+          },
+          "estimation_method": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "importance_sampling"
+            ],
+            "title": "Estimation Method",
+            "default": "exact"
+          },
+          "skeleton_match_seqs": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Skeleton Match Seqs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "game",
+          "budget_yuan",
+          "total_units",
+          "total_stake",
+          "min_hamming_constraint",
+          "min_pairwise_hamming",
+          "hotpot_min_pre_tax_multiple",
+          "hotpot_filtered_count",
+          "tickets",
+          "expected_pre_tax_return",
+          "expected_tax_withheld",
+          "expected_after_tax_return",
+          "roi",
+          "expected_log_utility",
+          "baseline_compound_log_utility",
+          "baseline_compound_after_tax_return",
+          "baseline_compound_stake",
+          "log_utility_gain_vs_compound",
+          "positive_ev",
+          "skeleton_match_seqs"
+        ],
+        "title": "ActuarialWheelPlanView",
+        "description": "税后负二项对数效用缩水票包优化方案。"
       },
       "AdjudicationCreateRequest": {
         "properties": {
@@ -6520,6 +6927,7 @@
             "type": "string",
             "enum": [
               "measured",
+              "structural_p1",
               "diagnostic_proxy_share",
               "none"
             ],
@@ -7235,6 +7643,179 @@
         ],
         "title": "CoverageRowView",
         "description": "覆盖率首行（与 forecast_coverage 同源）。"
+      },
+      "CrossPoolCheckInput": {
+        "properties": {
+          "fixture_id": {
+            "type": "integer",
+            "title": "Fixture Id"
+          },
+          "goal_line": {
+            "type": "integer",
+            "enum": [
+              -1,
+              1
+            ],
+            "title": "Goal Line"
+          },
+          "direct_side": {
+            "type": "string",
+            "enum": [
+              "h",
+              "a"
+            ],
+            "title": "Direct Side",
+            "default": "h"
+          },
+          "had_odds": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Had Odds"
+          },
+          "hhad_odds": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Hhad Odds"
+          },
+          "budget_yuan": {
+            "type": "integer",
+            "multipleOf": 2.0,
+            "maximum": 1000000.0,
+            "minimum": 4.0,
+            "title": "Budget Yuan"
+          },
+          "same_group_existing_prize": {
+            "type": "number",
+            "maximum": 1000000000.0,
+            "minimum": 0.0,
+            "title": "Same Group Existing Prize",
+            "default": 0.0
+          },
+          "business_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Business Date"
+          }
+        },
+        "type": "object",
+        "required": [
+          "fixture_id",
+          "goal_line",
+          "had_odds",
+          "hhad_odds",
+          "budget_yuan"
+        ],
+        "title": "CrossPoolCheckInput",
+        "description": "同场 HAD vs HHAD(±1) 跨池确定性占优比价输入。"
+      },
+      "CrossPoolDominanceView": {
+        "properties": {
+          "fixture_id": {
+            "type": "integer",
+            "title": "Fixture Id"
+          },
+          "goal_line": {
+            "type": "integer",
+            "enum": [
+              -1,
+              1
+            ],
+            "title": "Goal Line"
+          },
+          "event_key": {
+            "type": "string",
+            "title": "Event Key"
+          },
+          "budget_yuan": {
+            "type": "integer",
+            "title": "Budget Yuan"
+          },
+          "direct_market": {
+            "type": "string",
+            "enum": [
+              "had",
+              "hhad"
+            ],
+            "title": "Direct Market"
+          },
+          "direct_selection": {
+            "type": "string",
+            "enum": [
+              "h",
+              "a"
+            ],
+            "title": "Direct Selection"
+          },
+          "direct_odds": {
+            "type": "number",
+            "title": "Direct Odds"
+          },
+          "recommended_route": {
+            "type": "string",
+            "enum": [
+              "direct",
+              "dominant_synthetic_route"
+            ],
+            "title": "Recommended Route"
+          },
+          "has_dominant_synthetic": {
+            "type": "boolean",
+            "title": "Has Dominant Synthetic"
+          },
+          "direct_net_payout": {
+            "type": "number",
+            "title": "Direct Net Payout"
+          },
+          "synthetic_worst_branch_net_payout": {
+            "type": "number",
+            "title": "Synthetic Worst Branch Net Payout"
+          },
+          "synthetic_best_branch_net_payout": {
+            "type": "number",
+            "title": "Synthetic Best Branch Net Payout"
+          },
+          "synthetic_splits": {
+            "items": {
+              "$ref": "#/components/schemas/SyntheticSplitLegView"
+            },
+            "type": "array",
+            "title": "Synthetic Splits"
+          },
+          "advantage_yuan": {
+            "type": "number",
+            "title": "Advantage Yuan"
+          }
+        },
+        "type": "object",
+        "required": [
+          "fixture_id",
+          "goal_line",
+          "event_key",
+          "budget_yuan",
+          "direct_market",
+          "direct_selection",
+          "direct_odds",
+          "recommended_route",
+          "has_dominant_synthetic",
+          "direct_net_payout",
+          "synthetic_worst_branch_net_payout",
+          "synthetic_best_branch_net_payout",
+          "synthetic_splits",
+          "advantage_yuan"
+        ],
+        "title": "CrossPoolDominanceView",
+        "description": "同场跨池占优比价视图。"
       },
       "CurvePointView": {
         "properties": {
@@ -9956,6 +10537,140 @@
         "title": "IntelQuality",
         "description": "情报质量列（报告列不设门槛）。"
       },
+      "JingcaiRoutingCardView": {
+        "properties": {
+          "listed": {
+            "type": "boolean",
+            "title": "Listed",
+            "default": false
+          },
+          "sale_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sale State"
+          },
+          "is_single": {
+            "type": "boolean",
+            "title": "Is Single",
+            "default": false
+          },
+          "business_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Business Date"
+          },
+          "had_odds": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SelectionTriple"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hhad_goal_line": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hhad Goal Line"
+          },
+          "hhad_odds": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SelectionTriple"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "best_ev_lower": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best Ev Lower"
+          },
+          "best_selection": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best Selection"
+          },
+          "cross_pool_route": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "direct",
+                  "dominant_synthetic_route"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cross Pool Route"
+          },
+          "cross_pool_advantage_yuan": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cross Pool Advantage Yuan"
+          },
+          "parlay_advice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parlay Advice"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "JingcaiRoutingCardView",
+        "description": "竞彩固定赔率场域路由摘要（只读）。"
+      },
       "Joint": {
         "properties": {
           "valuation_ids": {
@@ -10519,6 +11234,232 @@
         ],
         "title": "MarketRowView",
         "description": "月×玩法×联赛 一行（competition=None 为该月该玩法总体行）。"
+      },
+      "MatchTacticalAnnotation": {
+        "properties": {
+          "match_seq": {
+            "type": "integer",
+            "title": "Match Seq"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "anti_draw_split_30",
+              "anti_draw_shield",
+              "neutral"
+            ],
+            "title": "Verdict"
+          },
+          "recommended_double_codes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recommended Double Codes"
+          },
+          "recommended_digit_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recommended Digit Code"
+          },
+          "p_h": {
+            "type": "number",
+            "title": "P H"
+          },
+          "p_d": {
+            "type": "number",
+            "title": "P D"
+          },
+          "p_a": {
+            "type": "number",
+            "title": "P A"
+          },
+          "s_h": {
+            "type": "number",
+            "title": "S H"
+          },
+          "s_d": {
+            "type": "number",
+            "title": "S D"
+          },
+          "s_a": {
+            "type": "number",
+            "title": "S A"
+          },
+          "r_h": {
+            "type": "number",
+            "title": "R H"
+          },
+          "r_d": {
+            "type": "number",
+            "title": "R D"
+          },
+          "r_a": {
+            "type": "number",
+            "title": "R A"
+          },
+          "draw_overbuy_pp": {
+            "type": "number",
+            "title": "Draw Overbuy Pp"
+          },
+          "expected_total_goals": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Total Goals"
+          },
+          "is_ghost_favorite": {
+            "type": "boolean",
+            "title": "Is Ghost Favorite",
+            "default": false
+          },
+          "selection_prob": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection Prob"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "match_seq",
+          "verdict",
+          "p_h",
+          "p_d",
+          "p_a",
+          "s_h",
+          "s_d",
+          "s_a",
+          "r_h",
+          "r_d",
+          "r_a",
+          "draw_overbuy_pp",
+          "reason"
+        ],
+        "title": "MatchTacticalAnnotation",
+        "description": "单场彩池量化博弈标注（排平 30 / 反排平护盾 / 虚热豪门鬼场）。"
+      },
+      "MatchedParlayView": {
+        "properties": {
+          "leg_a_ref": {
+            "type": "string",
+            "title": "Leg A Ref"
+          },
+          "leg_b_ref": {
+            "type": "string",
+            "title": "Leg B Ref"
+          },
+          "joint_tax_group": {
+            "type": "string",
+            "title": "Joint Tax Group"
+          },
+          "shifts_tax_group": {
+            "type": "boolean",
+            "title": "Shifts Tax Group"
+          },
+          "sequential_hedgeable": {
+            "type": "boolean",
+            "title": "Sequential Hedgeable"
+          },
+          "leg2_lock_profit_max_no_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Leg2 Lock Profit Max No Price"
+          },
+          "signal_ttl_seconds": {
+            "type": "integer",
+            "title": "Signal Ttl Seconds"
+          },
+          "walk_away_joint_odds_floor": {
+            "type": "number",
+            "title": "Walk Away Joint Odds Floor"
+          },
+          "expected_after_tax_log_utility_gain": {
+            "type": "number",
+            "title": "Expected After Tax Log Utility Gain"
+          },
+          "joint_odds": {
+            "type": "number",
+            "title": "Joint Odds"
+          },
+          "p_joint_lower": {
+            "type": "number",
+            "title": "P Joint Lower"
+          },
+          "after_tax_ev_lower": {
+            "type": "number",
+            "title": "After Tax Ev Lower"
+          },
+          "tax_zone": {
+            "type": "string",
+            "enum": [
+              "tax_free",
+              "dead_zone",
+              "above_cliff"
+            ],
+            "title": "Tax Zone"
+          },
+          "same_group_existing_prize": {
+            "type": "number",
+            "title": "Same Group Existing Prize"
+          },
+          "stake_yuan": {
+            "type": "number",
+            "title": "Stake Yuan"
+          }
+        },
+        "type": "object",
+        "required": [
+          "leg_a_ref",
+          "leg_b_ref",
+          "joint_tax_group",
+          "shifts_tax_group",
+          "sequential_hedgeable",
+          "signal_ttl_seconds",
+          "walk_away_joint_odds_floor",
+          "expected_after_tax_log_utility_gain",
+          "joint_odds",
+          "p_joint_lower",
+          "after_tax_ev_lower",
+          "tax_zone",
+          "same_group_existing_prize",
+          "stake_yuan"
+        ],
+        "title": "MatchedParlayView",
+        "description": "全局 2串1 匹配结果视图。"
       },
       "ModeCounts": {
         "properties": {
@@ -11287,6 +12228,229 @@
         "title": "PaperAccountView",
         "description": "纸面账户 P&L 面（票 04）：两策略分列，不混一个数字。"
       },
+      "ParlayLegNodePayload": {
+        "properties": {
+          "leg_ref": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Leg Ref"
+          },
+          "fixture_id": {
+            "type": "integer",
+            "title": "Fixture Id"
+          },
+          "business_date": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Business Date"
+          },
+          "home_team": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Home Team"
+          },
+          "away_team": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Away Team"
+          },
+          "kickoff_utc": {
+            "type": "string",
+            "title": "Kickoff Utc"
+          },
+          "menu_batch_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Menu Batch Id"
+          },
+          "market_code": {
+            "type": "string",
+            "title": "Market Code"
+          },
+          "selection_code": {
+            "type": "string",
+            "title": "Selection Code"
+          },
+          "odds": {
+            "type": "number",
+            "exclusiveMinimum": 1.0,
+            "title": "Odds"
+          },
+          "p_hat": {
+            "type": "number",
+            "exclusiveMaximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "P Hat"
+          },
+          "sigma_p": {
+            "type": "number",
+            "maximum": 0.5,
+            "minimum": 0.0,
+            "title": "Sigma P"
+          },
+          "goal_line": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal Line"
+          },
+          "correlation_group": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correlation Group"
+          },
+          "sharp_velocity_pp_per_15m": {
+            "type": "number",
+            "title": "Sharp Velocity Pp Per 15M",
+            "default": 0.0
+          },
+          "is_open": {
+            "type": "boolean",
+            "title": "Is Open",
+            "default": true
+          },
+          "parlay_eligible": {
+            "type": "boolean",
+            "title": "Parlay Eligible",
+            "default": true
+          },
+          "adverse_selection_trap": {
+            "type": "boolean",
+            "title": "Adverse Selection Trap",
+            "default": false
+          },
+          "anchor_tier": {
+            "type": "string",
+            "enum": [
+              "pinnacle",
+              "crown_fallback",
+              "sbobet_fallback",
+              "soft_only",
+              "none"
+            ],
+            "title": "Anchor Tier",
+            "default": "pinnacle"
+          }
+        },
+        "type": "object",
+        "required": [
+          "leg_ref",
+          "fixture_id",
+          "business_date",
+          "home_team",
+          "away_team",
+          "kickoff_utc",
+          "menu_batch_id",
+          "market_code",
+          "selection_code",
+          "odds",
+          "p_hat",
+          "sigma_p"
+        ],
+        "title": "ParlayLegNodePayload",
+        "description": "全局 2串1 图匹配候选腿输入。"
+      },
+      "ParlayOptimizeRequest": {
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/BetMode",
+            "default": "paper"
+          },
+          "stake_yuan": {
+            "type": "number",
+            "multipleOf": 2.0,
+            "maximum": 1000000000.0,
+            "minimum": 2.0,
+            "title": "Stake Yuan",
+            "default": 100.0
+          },
+          "bankroll_yuan": {
+            "type": "number",
+            "maximum": 1000000000.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Bankroll Yuan",
+            "default": 10000.0
+          },
+          "rho_stress": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Rho Stress",
+            "default": 0.0
+          },
+          "legs": {
+            "items": {
+              "$ref": "#/components/schemas/ParlayLegNodePayload"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Legs"
+          },
+          "cross_pool_inputs": {
+            "items": {
+              "$ref": "#/components/schemas/CrossPoolCheckInput"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Cross Pool Inputs"
+          },
+          "existing_prize_by_tax_group": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Existing Prize By Tax Group"
+          }
+        },
+        "type": "object",
+        "title": "ParlayOptimizeRequest",
+        "description": "跨池占优与全局 2串1 图匹配只读请求。"
+      },
+      "ParlayOptimizeResponse": {
+        "properties": {
+          "matched_parlays": {
+            "items": {
+              "$ref": "#/components/schemas/MatchedParlayView"
+            },
+            "type": "array",
+            "title": "Matched Parlays"
+          },
+          "cross_pool_checks": {
+            "items": {
+              "$ref": "#/components/schemas/CrossPoolDominanceView"
+            },
+            "type": "array",
+            "title": "Cross Pool Checks"
+          },
+          "tax_exposure_used": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "type": "object",
+            "title": "Tax Exposure Used"
+          }
+        },
+        "type": "object",
+        "title": "ParlayOptimizeResponse",
+        "description": "只读全局 2串1 图匹配与跨池占优比价响应。"
+      },
       "PendingDrawFixtureView": {
         "properties": {
           "fixture_id": {
@@ -11376,6 +12540,294 @@
         ],
         "title": "PerMarketView",
         "description": "分玩法盈亏一行（已结算）。"
+      },
+      "Pick9CandidateSummary": {
+        "properties": {
+          "match_seqs": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Match Seqs"
+          },
+          "picks": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Picks"
+          },
+          "hit_prob": {
+            "type": "number",
+            "title": "Hit Prob"
+          },
+          "value_ratio": {
+            "type": "number",
+            "title": "Value Ratio"
+          },
+          "crowding_score": {
+            "type": "number",
+            "title": "Crowding Score"
+          }
+        },
+        "type": "object",
+        "required": [
+          "match_seqs",
+          "picks",
+          "hit_prob",
+          "value_ratio",
+          "crowding_score"
+        ],
+        "title": "Pick9CandidateSummary",
+        "description": "任九 2,002 子集评分前列骨架摘要。"
+      },
+      "Pick9OffensiveSkeleton": {
+        "properties": {
+          "upset_match_seq": {
+            "type": "integer",
+            "title": "Upset Match Seq"
+          },
+          "upset_code": {
+            "type": "string",
+            "title": "Upset Code"
+          },
+          "upset_value_ratio": {
+            "type": "number",
+            "title": "Upset Value Ratio"
+          },
+          "match_seqs": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Match Seqs"
+          },
+          "picks": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Picks"
+          },
+          "hit_prob": {
+            "type": "number",
+            "title": "Hit Prob"
+          },
+          "value_ratio": {
+            "type": "number",
+            "title": "Value Ratio"
+          }
+        },
+        "type": "object",
+        "required": [
+          "upset_match_seq",
+          "upset_code",
+          "upset_value_ratio",
+          "match_seqs",
+          "picks",
+          "hit_prob",
+          "value_ratio"
+        ],
+        "title": "Pick9OffensiveSkeleton",
+        "description": "可选单场反杀虚热豪门冷门进攻骨架（仅在 r_cold > 1.25 时输出）。"
+      },
+      "Pick9SubsetSkeletonView": {
+        "properties": {
+          "evaluated_subsets": {
+            "type": "integer",
+            "title": "Evaluated Subsets"
+          },
+          "elapsed_ms": {
+            "type": "number",
+            "title": "Elapsed Ms"
+          },
+          "ghost_favorite_seqs": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Ghost Favorite Seqs"
+          },
+          "steady_match_seqs": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Steady Match Seqs"
+          },
+          "steady_picks": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Steady Picks"
+          },
+          "steady_hit_prob": {
+            "type": "number",
+            "title": "Steady Hit Prob"
+          },
+          "steady_value_ratio": {
+            "type": "number",
+            "title": "Steady Value Ratio"
+          },
+          "steady_crowding_score": {
+            "type": "number",
+            "title": "Steady Crowding Score"
+          },
+          "top_candidates": {
+            "items": {
+              "$ref": "#/components/schemas/Pick9CandidateSummary"
+            },
+            "type": "array",
+            "title": "Top Candidates"
+          },
+          "offensive_skeleton": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Pick9OffensiveSkeleton"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "evaluated_subsets",
+          "elapsed_ms",
+          "ghost_favorite_seqs",
+          "steady_match_seqs",
+          "steady_picks",
+          "steady_hit_prob",
+          "steady_value_ratio",
+          "steady_crowding_score",
+          "top_candidates"
+        ],
+        "title": "Pick9SubsetSkeletonView",
+        "description": "任选九 C(14, 9) = 2,002 反拥挤穷举评分结果。"
+      },
+      "PolymarketAutoPullView": {
+        "properties": {
+          "triggered_at": {
+            "type": "string",
+            "title": "Triggered At"
+          },
+          "effective_at": {
+            "type": "string",
+            "title": "Effective At"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "velocity_pp_per_15m": {
+            "type": "number",
+            "title": "Velocity Pp Per 15M"
+          }
+        },
+        "type": "object",
+        "required": [
+          "triggered_at",
+          "effective_at",
+          "reason",
+          "velocity_pp_per_15m"
+        ],
+        "title": "PolymarketAutoPullView",
+        "description": "单次防狙击自动撤单事件。"
+      },
+      "PolymarketDiagnosticReferenceView": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source",
+            "default": "m2_monte_carlo"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "team": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Team"
+          },
+          "competition": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Competition"
+          },
+          "prob_point": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prob Point"
+          },
+          "ci_low": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ci Low"
+          },
+          "ci_high": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ci High"
+          },
+          "runs": {
+            "type": "integer",
+            "title": "Runs",
+            "default": 0
+          },
+          "seed": {
+            "type": "integer",
+            "title": "Seed",
+            "default": 0
+          },
+          "scoring_eligible": {
+            "type": "boolean",
+            "title": "Scoring Eligible",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "PolymarketDiagnosticReferenceView",
+        "description": "只读长期盘蒙特卡洛诊断参考（G2 选项 A：不入影子胜率/Markout 分母）。"
       },
       "PolymarketFixtureSynthesisView": {
         "properties": {
@@ -11510,6 +12962,298 @@
         "title": "PolymarketLevelView",
         "description": "L2 单档买卖挂单。"
       },
+      "PolymarketMarkoutFillView": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "market_id": {
+            "type": "string",
+            "title": "Market Id"
+          },
+          "side": {
+            "type": "string",
+            "title": "Side"
+          },
+          "filled_at": {
+            "type": "string",
+            "title": "Filled At"
+          },
+          "fill_price": {
+            "type": "number",
+            "title": "Fill Price"
+          },
+          "size_usdc": {
+            "type": "number",
+            "title": "Size Usdc"
+          },
+          "fee_cost": {
+            "type": "number",
+            "title": "Fee Cost"
+          },
+          "mid_10s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mid 10S"
+          },
+          "mid_60s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mid 60S"
+          },
+          "closing_fair_prob": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closing Fair Prob"
+          },
+          "markout_10s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Markout 10S"
+          },
+          "markout_60s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Markout 60S"
+          },
+          "markout_close": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Markout Close"
+          },
+          "sniped": {
+            "type": "boolean",
+            "title": "Sniped",
+            "default": false
+          },
+          "trigger_reason": {
+            "type": "string",
+            "title": "Trigger Reason"
+          },
+          "trade_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trade Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode",
+          "market_id",
+          "side",
+          "filled_at",
+          "fill_price",
+          "size_usdc",
+          "fee_cost",
+          "trigger_reason"
+        ],
+        "title": "PolymarketMarkoutFillView",
+        "description": "单笔回放成交与因果 +10s / +60s / ClosingLine Markout。"
+      },
+      "PolymarketMarkoutLabResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "market_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Market Id"
+          },
+          "as_of": {
+            "type": "string",
+            "title": "As Of"
+          },
+          "cancel_latency_seconds": {
+            "type": "number",
+            "title": "Cancel Latency Seconds"
+          },
+          "reaction_delay_seconds": {
+            "type": "number",
+            "title": "Reaction Delay Seconds"
+          },
+          "recorded_frame_count": {
+            "type": "integer",
+            "title": "Recorded Frame Count",
+            "default": 0
+          },
+          "recorded_trade_count": {
+            "type": "integer",
+            "title": "Recorded Trade Count",
+            "default": 0
+          },
+          "maker": {
+            "$ref": "#/components/schemas/PolymarketModeMarkoutSummaryView"
+          },
+          "taker": {
+            "$ref": "#/components/schemas/PolymarketModeMarkoutSummaryView"
+          },
+          "auto_pulls": {
+            "items": {
+              "$ref": "#/components/schemas/PolymarketAutoPullView"
+            },
+            "type": "array",
+            "title": "Auto Pulls"
+          },
+          "auto_pull_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Auto Pull Counts"
+          },
+          "fills": {
+            "items": {
+              "$ref": "#/components/schemas/PolymarketMarkoutFillView"
+            },
+            "type": "array",
+            "title": "Fills"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "as_of",
+          "cancel_latency_seconds",
+          "reaction_delay_seconds",
+          "maker",
+          "taker"
+        ],
+        "title": "PolymarketMarkoutLabResponse",
+        "description": "Polymarket 只读 Maker vs Taker 因果磁带回放实验室读模型。"
+      },
+      "PolymarketModeMarkoutSummaryView": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "fill_count": {
+            "type": "integer",
+            "title": "Fill Count",
+            "default": 0
+          },
+          "sniped_fills": {
+            "type": "integer",
+            "title": "Sniped Fills",
+            "default": 0
+          },
+          "turnover_usdc": {
+            "type": "number",
+            "title": "Turnover Usdc",
+            "default": 0.0
+          },
+          "mean_markout_10s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Markout 10S"
+          },
+          "cumulative_markout_10s_usdc": {
+            "type": "number",
+            "title": "Cumulative Markout 10S Usdc",
+            "default": 0.0
+          },
+          "mean_markout_60s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Markout 60S"
+          },
+          "cumulative_markout_60s_usdc": {
+            "type": "number",
+            "title": "Cumulative Markout 60S Usdc",
+            "default": 0.0
+          },
+          "mean_markout_close": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Markout Close"
+          },
+          "cumulative_markout_close_usdc": {
+            "type": "number",
+            "title": "Cumulative Markout Close Usdc",
+            "default": 0.0
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "title": "PolymarketModeMarkoutSummaryView",
+        "description": "Maker 或 Taker 单模式聚合统计。"
+      },
       "PolymarketOutcomeEquivalenceView": {
         "properties": {
           "outcome": {
@@ -11604,6 +13348,109 @@
         ],
         "title": "PolymarketOutcomeEquivalenceView",
         "description": "单向及互补方向 ``Yes`` vs ``No`` 等价滑点路径对比。"
+      },
+      "PolymarketRoutingCardView": {
+        "properties": {
+          "listed": {
+            "type": "boolean",
+            "title": "Listed",
+            "default": false
+          },
+          "market_count": {
+            "type": "integer",
+            "title": "Market Count",
+            "default": 0
+          },
+          "primary_semantics": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primary Semantics"
+          },
+          "comparable_to_90m_had": {
+            "type": "boolean",
+            "title": "Comparable To 90M Had",
+            "default": false
+          },
+          "best_channel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best Channel"
+          },
+          "best_vwap_500": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best Vwap 500"
+          },
+          "net_edge_500": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net Edge 500"
+          },
+          "lag_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lag Seconds"
+          },
+          "lag_status": {
+            "type": "string",
+            "title": "Lag Status",
+            "default": "unavailable"
+          },
+          "maker_status": {
+            "type": "string",
+            "title": "Maker Status",
+            "default": "unavailable"
+          },
+          "merge_arb_edge": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merge Arb Edge"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "PolymarketRoutingCardView",
+        "description": "Polymarket 微观结构场域路由摘要（只读，复用 Ticket 08/09）。"
       },
       "PolymarketShadowMarketView": {
         "properties": {
@@ -11722,6 +13569,70 @@
               }
             ],
             "title": "Net Edge"
+          },
+          "derivative_line": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Derivative Line"
+          },
+          "push_rule": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Push Rule"
+          },
+          "fair_contract_prob": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fair Contract Prob"
+          },
+          "fair_prob_ci": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fair Prob Ci"
+          },
+          "scoring_eligible": {
+            "type": "boolean",
+            "title": "Scoring Eligible",
+            "default": false
+          },
+          "diagnostic_reference": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PolymarketDiagnosticReferenceView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -11734,7 +13645,7 @@
           "observed_at"
         ],
         "title": "PolymarketShadowMarketView",
-        "description": "Polymarket 只读影子市场视图（含硬性合约结算语义锁）。"
+        "description": "Polymarket 只读影子市场视图（含硬性合约结算语义锁与衍生盘定价头）。"
       },
       "PolymarketThreeWayOverroundView": {
         "properties": {
@@ -11983,6 +13894,7 @@
             "type": "string",
             "enum": [
               "measured",
+              "structural_p1",
               "diagnostic_proxy_share",
               "none"
             ],
@@ -12208,6 +14120,200 @@
         ],
         "title": "PoolMatchView",
         "description": "一期一场对阵。"
+      },
+      "PoolOptimizeWheelPayload": {
+        "properties": {
+          "estimated_sales_amount": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Sales Amount"
+          },
+          "rollover_in": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rollover In"
+          },
+          "bonus_1": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bonus 1"
+          },
+          "bonus_2": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bonus 2"
+          },
+          "bonus_1_cap": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bonus 1 Cap"
+          },
+          "bonus_2_cap": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bonus 2 Cap"
+          },
+          "overdispersion_alpha": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Overdispersion Alpha",
+            "default": 0.0
+          },
+          "multiple": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Multiple",
+            "default": 1
+          },
+          "existing_group_gross": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Existing Group Gross",
+            "default": 0.0
+          },
+          "period_no": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Period No"
+          },
+          "market_code": {
+            "type": "string",
+            "enum": [
+              "ttt14",
+              "pick9"
+            ],
+            "title": "Market Code",
+            "default": "pick9"
+          },
+          "budget_yuan": {
+            "type": "number",
+            "minimum": 2.0,
+            "title": "Budget Yuan"
+          },
+          "min_hamming_distance": {
+            "type": "integer",
+            "maximum": 9.0,
+            "minimum": 1.0,
+            "title": "Min Hamming Distance",
+            "default": 2
+          },
+          "hotpot_min_pre_tax_multiple": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Hotpot Min Pre Tax Multiple",
+            "default": 15.0
+          },
+          "bankroll_reference": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Bankroll Reference",
+            "default": 10000.0
+          },
+          "include_offensive_upset": {
+            "type": "boolean",
+            "title": "Include Offensive Upset",
+            "default": false
+          },
+          "seed": {
+            "type": "integer",
+            "title": "Seed",
+            "default": 20261231
+          }
+        },
+        "type": "object",
+        "required": [
+          "period_no",
+          "budget_yuan"
+        ],
+        "title": "PoolOptimizeWheelPayload",
+        "description": "税后负二项对数效用缩水票包优化入参（Ticket 07 / Ex-E7）。"
+      },
+      "PoolOptimizeWheelView": {
+        "properties": {
+          "period_no": {
+            "type": "string",
+            "title": "Period No"
+          },
+          "market_code": {
+            "type": "string",
+            "enum": [
+              "ttt14",
+              "pick9"
+            ],
+            "title": "Market Code"
+          },
+          "annotations": {
+            "items": {
+              "$ref": "#/components/schemas/MatchTacticalAnnotation"
+            },
+            "type": "array",
+            "title": "Annotations"
+          },
+          "pick9_skeleton": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Pick9SubsetSkeletonView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "wheel": {
+            "$ref": "#/components/schemas/ActuarialWheelPlanView"
+          }
+        },
+        "type": "object",
+        "required": [
+          "period_no",
+          "market_code",
+          "annotations",
+          "wheel"
+        ],
+        "title": "PoolOptimizeWheelView",
+        "description": "彩池排平 30 战术标注、任九 2,002 反拥挤骨架与缩水旋转票包响应。"
       },
       "PoolPeriodDetailView": {
         "properties": {
@@ -12462,6 +14568,116 @@
         ],
         "title": "PoolPickPayload",
         "description": "复式票一格的一选。"
+      },
+      "PoolRoutingCardView": {
+        "properties": {
+          "listed": {
+            "type": "boolean",
+            "title": "Listed",
+            "default": false
+          },
+          "games": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Games"
+          },
+          "period_no": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period No"
+          },
+          "match_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Match Seq"
+          },
+          "share_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Share Source"
+          },
+          "p_over_s": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SelectionTriple"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "anti_draw_verdict": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "anti_draw_split_30",
+                  "anti_draw_shield",
+                  "neutral"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Anti Draw Verdict"
+          },
+          "recommended_digit_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recommended Digit Code"
+          },
+          "is_ghost_favorite": {
+            "type": "boolean",
+            "title": "Is Ghost Favorite",
+            "default": false
+          },
+          "advice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Advice"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "PoolRoutingCardView",
+        "description": "传统足彩奖池场域路由摘要（只读，复用 Ticket 07 排平 30 与避鬼判据）。"
       },
       "PoolSelectionView": {
         "properties": {
@@ -14795,6 +17011,60 @@
         "title": "StrategyPromoteResultView",
         "description": "人工审签晋升落账回执。"
       },
+      "SyntheticSplitLegView": {
+        "properties": {
+          "market_code": {
+            "type": "string",
+            "enum": [
+              "had",
+              "hhad"
+            ],
+            "title": "Market Code"
+          },
+          "selection_code": {
+            "type": "string",
+            "enum": [
+              "h",
+              "d",
+              "a"
+            ],
+            "title": "Selection Code"
+          },
+          "goal_line": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal Line"
+          },
+          "odds": {
+            "type": "number",
+            "title": "Odds"
+          },
+          "stake_yuan": {
+            "type": "integer",
+            "title": "Stake Yuan"
+          },
+          "net_payout_after_tax": {
+            "type": "number",
+            "title": "Net Payout After Tax"
+          }
+        },
+        "type": "object",
+        "required": [
+          "market_code",
+          "selection_code",
+          "odds",
+          "stake_yuan",
+          "net_payout_after_tax"
+        ],
+        "title": "SyntheticSplitLegView",
+        "description": "跨池荷兰赌合成路线单票分拆视图。"
+      },
       "TargetPlanPayload": {
         "properties": {
           "estimated_sales_amount": {
@@ -15274,6 +17544,84 @@
         ],
         "title": "TestAlertResponse",
         "description": "Result of dual-channel self-test alert dispatch."
+      },
+      "ThreeVenueRoutingView": {
+        "properties": {
+          "fixture_id": {
+            "type": "integer",
+            "title": "Fixture Id"
+          },
+          "match_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Match Code"
+          },
+          "home_team": {
+            "type": "string",
+            "title": "Home Team"
+          },
+          "away_team": {
+            "type": "string",
+            "title": "Away Team"
+          },
+          "competition": {
+            "type": "string",
+            "title": "Competition"
+          },
+          "kickoff_utc": {
+            "type": "string",
+            "title": "Kickoff Utc"
+          },
+          "as_of": {
+            "type": "string",
+            "title": "As Of"
+          },
+          "recommended_primary_venue": {
+            "type": "string",
+            "enum": [
+              "jingcai",
+              "pool",
+              "polymarket",
+              "none"
+            ],
+            "title": "Recommended Primary Venue",
+            "default": "none"
+          },
+          "summary_reason": {
+            "type": "string",
+            "title": "Summary Reason",
+            "default": ""
+          },
+          "jingcai": {
+            "$ref": "#/components/schemas/JingcaiRoutingCardView"
+          },
+          "pool": {
+            "$ref": "#/components/schemas/PoolRoutingCardView"
+          },
+          "polymarket": {
+            "$ref": "#/components/schemas/PolymarketRoutingCardView"
+          }
+        },
+        "type": "object",
+        "required": [
+          "fixture_id",
+          "home_team",
+          "away_team",
+          "competition",
+          "kickoff_utc",
+          "as_of",
+          "jingcai",
+          "pool",
+          "polymarket"
+        ],
+        "title": "ThreeVenueRoutingView",
+        "description": "单场三场域博弈策略路由对照视图（严格只读，零下单）。"
       },
       "TicketQuoteRequest": {
         "properties": {
@@ -16271,6 +18619,43 @@
         ],
         "title": "WeeklyAnchorAxisView",
         "description": "Latest weekly anchor sentinel verdict for one axis."
+      },
+      "WheelTicketView": {
+        "properties": {
+          "picks": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Picks"
+          },
+          "multiple": {
+            "type": "integer",
+            "title": "Multiple",
+            "default": 1
+          },
+          "stake": {
+            "type": "number",
+            "title": "Stake"
+          },
+          "hit_prob": {
+            "type": "number",
+            "title": "Hit Prob"
+          },
+          "expected_unit_pre_tax_payout": {
+            "type": "number",
+            "title": "Expected Unit Pre Tax Payout"
+          }
+        },
+        "type": "object",
+        "required": [
+          "picks",
+          "stake",
+          "hit_prob",
+          "expected_unit_pre_tax_payout"
+        ],
+        "title": "WheelTicketView",
+        "description": "缩水旋转票包内的单张票面摘要。"
       },
       "WithdrawalPayload": {
         "properties": {

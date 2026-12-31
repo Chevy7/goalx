@@ -9,7 +9,8 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { fetchFixtureResearch } from "../../api/goalx";
+import { fetchFixtureResearch, fetchFixtureVenueRouting } from "../../api/goalx";
+import { ThreeVenueRoutingCard } from "../../components/data/three-venue-routing-card";
 import {
 	DiagnosticBadge,
 	EligibilityBadge,
@@ -19,7 +20,7 @@ import {
 	SELECTIONS,
 } from "../../components/had-quote-ui";
 import { useHadBasket } from "../../features/betting";
-import { fixtureResearchKey } from "../../lib/query-keys";
+import { fixtureResearchKey, fixtureVenueRoutingKey } from "../../lib/query-keys";
 import {
 	type DiagnosticMarketReference,
 	formatDiagnosticDelta,
@@ -45,6 +46,12 @@ export function FixtureInspectorDock() {
 	const researchQuery = useQuery({
 		queryKey: fixtureResearchKey(focused?.fixture_id ?? 0, activeAsOf ?? undefined),
 		queryFn: () => fetchFixtureResearch(focused?.fixture_id ?? 0, activeAsOf ?? undefined),
+		enabled: focused !== null,
+		staleTime: 15_000,
+	});
+	const venueRoutingQuery = useQuery({
+		queryKey: fixtureVenueRoutingKey(focused?.fixture_id ?? 0, activeAsOf ?? undefined),
+		queryFn: () => fetchFixtureVenueRouting(focused?.fixture_id ?? 0, activeAsOf ?? undefined),
 		enabled: focused !== null,
 		staleTime: 15_000,
 	});
@@ -180,6 +187,9 @@ export function FixtureInspectorDock() {
 							))}
 						</div>
 					</div>
+
+					{/* Three-venue routing comparison (PEVE-10 / Ex-E10, compact read-only) */}
+					<ThreeVenueRoutingCard routing={venueRoutingQuery.data} compact />
 
 					{/* Top-5 sharp books */}
 					{topBooks.length > 0 ? (

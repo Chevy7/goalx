@@ -8,6 +8,7 @@ import {
 	fetchPoolPeriodDetail,
 	fetchPoolPeriods,
 	fetchPoolSyncStatus,
+	type MatchTacticalAnnotation,
 	previewPoolSlip,
 	runPoolSync,
 } from "../api/goalx";
@@ -27,7 +28,13 @@ import {
 } from "../components/pool-slots";
 import { bankrollForAdvice, StakeAdviceNote } from "../features/betting";
 import { EvidenceCardSection } from "../features/evidence";
-import { type AdoptedPoolTicket, PoolGenerator, PoolPayoutEntrySection, PoolTargetPlanner } from "../features/pool";
+import {
+	type AdoptedPoolTicket,
+	PoolGenerator,
+	PoolPayoutEntrySection,
+	PoolTargetPlanner,
+	PoolWheelOptimizer,
+} from "../features/pool";
 import { poolTicketAdvice } from "../lib/pool-ticket-ev";
 import {
 	bankrollKey,
@@ -134,6 +141,11 @@ export function MarketPoolPage({ embedded = false }: { embedded?: boolean } = {}
 	const [bankers, setBankers] = useState<number[]>([]);
 	const [submitResult, setSubmitResult] = useState<string | null>(null);
 	const [studyDrawerOpen, setStudyDrawerOpen] = useState(false);
+	const [tacticalAnnotations, setTacticalAnnotations] = useState<MatchTacticalAnnotation[]>([]);
+	const annotationsBySeq = useMemo(
+		() => new Map(tacticalAnnotations.map((ann) => [ann.match_seq, ann])),
+		[tacticalAnnotations],
+	);
 
 	const userPickedPeriod = useRef<string | null>(null);
 	useEffect(() => {
@@ -143,6 +155,7 @@ export function MarketPoolPage({ embedded = false }: { embedded?: boolean } = {}
 			setBankers([]);
 			setSubmitResult(null);
 			setStudyDrawerOpen(false);
+			setTacticalAnnotations([]);
 		}
 	}, [activePeriod]);
 
@@ -597,6 +610,7 @@ export function MarketPoolPage({ embedded = false }: { embedded?: boolean } = {}
 							picks={picks}
 							bankers={effectiveBankers}
 							emptySlots={emptySlots}
+							annotationsBySeq={annotationsBySeq}
 							onPick={(match, selection) => pick(match.match_seq, selection)}
 							onToggleBanker={toggleBanker}
 						/>
@@ -766,6 +780,15 @@ export function MarketPoolPage({ embedded = false }: { embedded?: boolean } = {}
 							onAdopt={adoptTicket}
 						/>
 						<PoolTargetPlanner activePeriod={activePeriod} game={game} onAdopt={adoptTicket} />
+						<PoolWheelOptimizer
+							activePeriod={activePeriod}
+							game={game}
+							defaultSalesYuan={estSalesYuan}
+							defaultRolloverYuan={estRolloverYuan}
+							defaultBonus1Yuan={estBonus1Yuan}
+							onAdopt={adoptTicket}
+							onResult={(res) => setTacticalAnnotations(res.annotations)}
+						/>
 
 						<section
 							aria-labelledby="pool-evidence-heading"

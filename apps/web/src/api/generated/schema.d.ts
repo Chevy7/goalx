@@ -234,6 +234,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/fixtures/{fixture_id}/venue-routing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 单场三场域策略路由对照卡(竞彩/传统足彩池/Polymarket, 只读)
+         * @description 并列返回同一 Fixture 在三大场域的最优博弈策略路由（严格只读，零下单）。
+         */
+        get: operations["get_fixture_venue_routing_api_v1_fixtures__fixture_id__venue_routing_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/markets/goals": {
         parameters: {
             query?: never;
@@ -661,6 +681,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/bets/parlay-optimize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 竞彩跨池占优比价与全局 2串1 最大权图匹配(只读)
+         * @description 纯计算接口：不修改数据库；live 模式自动合并服务端在途计税组敞口。
+         */
+        post: operations["parlay_optimize_api_v1_bets_parlay_optimize_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/pool/periods": {
         parameters: {
             query?: never;
@@ -757,6 +797,29 @@ export interface paths {
          * @description 对单式/复式 ``ttt14`` 或 ``pick9`` 票面执行售前 PIT 精算估值。
          */
         post: operations["evaluate_pool_slip_api_v1_pool_evaluate_slip_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pool/optimize-wheel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 传统足彩排平 30 标注、任九 2,002 反拥挤选场与税后缩水票包优化(Ex-E7)
+         * @description 返回单场量化排平与选场骨架及税后缩水票包。
+         *
+         *     包括 ``30`` 排平 / 虚热鬼场标注、``pick9`` ``2,002`` 反拥挤选场骨架
+         *     及在同 ``(game, period_no)`` ``计税组`` 合并计税下最大化对数效用的缩水票包。
+         */
+        post: operations["optimize_pool_wheel_api_v1_pool_optimize_wheel_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1499,6 +1562,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/polymarket/markout-lab": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Polymarket 只读 Maker/Taker 双模因果 Markout 回放实验室
+         * @description 只读查询已录制 L2 + ``trades`` 磁带并执行因果延迟防作弊回放。
+         *
+         *     无录制磁带或缺少尖锐书商因果序列时诚实返回 ``status="insufficient_tape"``
+         *     与空成交列表（严禁造假成交）。
+         */
+        get: operations["get_polymarket_markout_lab_api_v1_polymarket_markout_lab_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1548,6 +1634,69 @@ export interface components {
             stake: number;
             /** Leg Odds */
             leg_odds?: components["schemas"]["ActualLegOdds"][];
+        };
+        /**
+         * ActuarialWheelPlanView
+         * @description 税后负二项对数效用缩水票包优化方案。
+         */
+        ActuarialWheelPlanView: {
+            /**
+             * Game
+             * @enum {string}
+             */
+            game: "ttt14" | "pick9";
+            /** Budget Yuan */
+            budget_yuan: number;
+            /** Total Units */
+            total_units: number;
+            /** Total Stake */
+            total_stake: number;
+            /** Min Hamming Constraint */
+            min_hamming_constraint: number;
+            /** Min Pairwise Hamming */
+            min_pairwise_hamming: number;
+            /** Hotpot Min Pre Tax Multiple */
+            hotpot_min_pre_tax_multiple: number;
+            /** Hotpot Filtered Count */
+            hotpot_filtered_count: number;
+            /** Tickets */
+            tickets: components["schemas"]["WheelTicketView"][];
+            /** Expected Pre Tax Return */
+            expected_pre_tax_return: number;
+            /** Expected Tax Withheld */
+            expected_tax_withheld: number;
+            /** Expected After Tax Return */
+            expected_after_tax_return: number;
+            /** Roi */
+            roi: number;
+            /** Expected Log Utility */
+            expected_log_utility: number;
+            /** Baseline Compound Log Utility */
+            baseline_compound_log_utility: number;
+            /** Baseline Compound After Tax Return */
+            baseline_compound_after_tax_return: number;
+            /** Baseline Compound Stake */
+            baseline_compound_stake: number;
+            /** Log Utility Gain Vs Compound */
+            log_utility_gain_vs_compound: number;
+            /** Positive Ev */
+            positive_ev: boolean;
+            /** Advisory Only Warning */
+            advisory_only_warning?: string | null;
+            /**
+             * Share Source
+             * @default none
+             * @enum {string}
+             */
+            share_source: "measured" | "structural_p1" | "diagnostic_proxy_share" | "none";
+            /**
+             * Estimation Method
+             * @default exact
+             * @enum {string}
+             */
+            estimation_method: "exact" | "importance_sampling";
+            /** Skeleton Match Seqs */
+            skeleton_match_seqs: number[];
         };
         /**
          * AdjudicationCreateRequest
@@ -2548,7 +2697,7 @@ export interface components {
              * @default none
              * @enum {string}
              */
-            share_source: "measured" | "diagnostic_proxy_share" | "none";
+            share_source: "measured" | "structural_p1" | "diagnostic_proxy_share" | "none";
             /**
              * Valuation Model
              * @default legacy_heuristic
@@ -2845,6 +2994,88 @@ export interface components {
             no_mapping: number;
             /** Unknown */
             unknown: number;
+        };
+        /**
+         * CrossPoolCheckInput
+         * @description 同场 HAD vs HHAD(±1) 跨池确定性占优比价输入。
+         */
+        CrossPoolCheckInput: {
+            /** Fixture Id */
+            fixture_id: number;
+            /**
+             * Goal Line
+             * @enum {integer}
+             */
+            goal_line: -1 | 1;
+            /**
+             * Direct Side
+             * @default h
+             * @enum {string}
+             */
+            direct_side: "h" | "a";
+            /** Had Odds */
+            had_odds: {
+                [key: string]: number;
+            };
+            /** Hhad Odds */
+            hhad_odds: {
+                [key: string]: number;
+            };
+            /** Budget Yuan */
+            budget_yuan: number;
+            /**
+             * Same Group Existing Prize
+             * @default 0
+             */
+            same_group_existing_prize: number;
+            /** Business Date */
+            business_date?: string | null;
+        };
+        /**
+         * CrossPoolDominanceView
+         * @description 同场跨池占优比价视图。
+         */
+        CrossPoolDominanceView: {
+            /** Fixture Id */
+            fixture_id: number;
+            /**
+             * Goal Line
+             * @enum {integer}
+             */
+            goal_line: -1 | 1;
+            /** Event Key */
+            event_key: string;
+            /** Budget Yuan */
+            budget_yuan: number;
+            /**
+             * Direct Market
+             * @enum {string}
+             */
+            direct_market: "had" | "hhad";
+            /**
+             * Direct Selection
+             * @enum {string}
+             */
+            direct_selection: "h" | "a";
+            /** Direct Odds */
+            direct_odds: number;
+            /**
+             * Recommended Route
+             * @enum {string}
+             */
+            recommended_route: "direct" | "dominant_synthetic_route";
+            /** Has Dominant Synthetic */
+            has_dominant_synthetic: boolean;
+            /** Direct Net Payout */
+            direct_net_payout: number;
+            /** Synthetic Worst Branch Net Payout */
+            synthetic_worst_branch_net_payout: number;
+            /** Synthetic Best Branch Net Payout */
+            synthetic_best_branch_net_payout: number;
+            /** Synthetic Splits */
+            synthetic_splits: components["schemas"]["SyntheticSplitLegView"][];
+            /** Advantage Yuan */
+            advantage_yuan: number;
         };
         /**
          * CurvePointView
@@ -3883,6 +4114,45 @@ export interface components {
             avg_sources: number | null;
         };
         /**
+         * JingcaiRoutingCardView
+         * @description 竞彩固定赔率场域路由摘要（只读）。
+         */
+        JingcaiRoutingCardView: {
+            /**
+             * Listed
+             * @default false
+             */
+            listed: boolean;
+            /** Sale State */
+            sale_state?: string | null;
+            /**
+             * Is Single
+             * @default false
+             */
+            is_single: boolean;
+            /** Business Date */
+            business_date?: string | null;
+            had_odds?: components["schemas"]["SelectionTriple"] | null;
+            /** Hhad Goal Line */
+            hhad_goal_line?: number | null;
+            hhad_odds?: components["schemas"]["SelectionTriple"] | null;
+            /** Best Ev Lower */
+            best_ev_lower?: number | null;
+            /** Best Selection */
+            best_selection?: string | null;
+            /** Cross Pool Route */
+            cross_pool_route?: ("direct" | "dominant_synthetic_route") | null;
+            /** Cross Pool Advantage Yuan */
+            cross_pool_advantage_yuan?: number | null;
+            /** Parlay Advice */
+            parlay_advice?: string | null;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+        };
+        /**
          * Joint
          * @description Conditional independence point model with conservative dependence sensitivity.
          */
@@ -4091,6 +4361,93 @@ export interface components {
             verdict_ready: boolean;
             /** Calibration */
             calibration: components["schemas"]["CalibBinView"][];
+        };
+        /**
+         * MatchTacticalAnnotation
+         * @description 单场彩池量化博弈标注（排平 30 / 反排平护盾 / 虚热豪门鬼场）。
+         */
+        MatchTacticalAnnotation: {
+            /** Match Seq */
+            match_seq: number;
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "anti_draw_split_30" | "anti_draw_shield" | "neutral";
+            /** Recommended Double Codes */
+            recommended_double_codes?: string[] | null;
+            /** Recommended Digit Code */
+            recommended_digit_code?: string | null;
+            /** P H */
+            p_h: number;
+            /** P D */
+            p_d: number;
+            /** P A */
+            p_a: number;
+            /** S H */
+            s_h: number;
+            /** S D */
+            s_d: number;
+            /** S A */
+            s_a: number;
+            /** R H */
+            r_h: number;
+            /** R D */
+            r_d: number;
+            /** R A */
+            r_a: number;
+            /** Draw Overbuy Pp */
+            draw_overbuy_pp: number;
+            /** Expected Total Goals */
+            expected_total_goals?: number | null;
+            /**
+             * Is Ghost Favorite
+             * @default false
+             */
+            is_ghost_favorite: boolean;
+            /** Selection Prob */
+            selection_prob?: number | null;
+            /** Reason */
+            reason: string;
+        };
+        /**
+         * MatchedParlayView
+         * @description 全局 2串1 匹配结果视图。
+         */
+        MatchedParlayView: {
+            /** Leg A Ref */
+            leg_a_ref: string;
+            /** Leg B Ref */
+            leg_b_ref: string;
+            /** Joint Tax Group */
+            joint_tax_group: string;
+            /** Shifts Tax Group */
+            shifts_tax_group: boolean;
+            /** Sequential Hedgeable */
+            sequential_hedgeable: boolean;
+            /** Leg2 Lock Profit Max No Price */
+            leg2_lock_profit_max_no_price?: number | null;
+            /** Signal Ttl Seconds */
+            signal_ttl_seconds: number;
+            /** Walk Away Joint Odds Floor */
+            walk_away_joint_odds_floor: number;
+            /** Expected After Tax Log Utility Gain */
+            expected_after_tax_log_utility_gain: number;
+            /** Joint Odds */
+            joint_odds: number;
+            /** P Joint Lower */
+            p_joint_lower: number;
+            /** After Tax Ev Lower */
+            after_tax_ev_lower: number;
+            /**
+             * Tax Zone
+             * @enum {string}
+             */
+            tax_zone: "tax_free" | "dead_zone" | "above_cliff";
+            /** Same Group Existing Prize */
+            same_group_existing_prize: number;
+            /** Stake Yuan */
+            stake_yuan: number;
         };
         /**
          * ModeCounts
@@ -4413,6 +4770,111 @@ export interface components {
             daily_equity: components["schemas"]["DailyEquityPointView"][];
         };
         /**
+         * ParlayLegNodePayload
+         * @description 全局 2串1 图匹配候选腿输入。
+         */
+        ParlayLegNodePayload: {
+            /** Leg Ref */
+            leg_ref: string;
+            /** Fixture Id */
+            fixture_id: number;
+            /** Business Date */
+            business_date: string;
+            /** Home Team */
+            home_team: string;
+            /** Away Team */
+            away_team: string;
+            /** Kickoff Utc */
+            kickoff_utc: string;
+            /** Menu Batch Id */
+            menu_batch_id: string;
+            /** Market Code */
+            market_code: string;
+            /** Selection Code */
+            selection_code: string;
+            /** Odds */
+            odds: number;
+            /** P Hat */
+            p_hat: number;
+            /** Sigma P */
+            sigma_p: number;
+            /** Goal Line */
+            goal_line?: number | null;
+            /** Correlation Group */
+            correlation_group?: string | null;
+            /**
+             * Sharp Velocity Pp Per 15M
+             * @default 0
+             */
+            sharp_velocity_pp_per_15m: number;
+            /**
+             * Is Open
+             * @default true
+             */
+            is_open: boolean;
+            /**
+             * Parlay Eligible
+             * @default true
+             */
+            parlay_eligible: boolean;
+            /**
+             * Adverse Selection Trap
+             * @default false
+             */
+            adverse_selection_trap: boolean;
+            /**
+             * Anchor Tier
+             * @default pinnacle
+             * @enum {string}
+             */
+            anchor_tier: "pinnacle" | "crown_fallback" | "sbobet_fallback" | "soft_only" | "none";
+        };
+        /**
+         * ParlayOptimizeRequest
+         * @description 跨池占优与全局 2串1 图匹配只读请求。
+         */
+        ParlayOptimizeRequest: {
+            /** @default paper */
+            mode: components["schemas"]["BetMode"];
+            /**
+             * Stake Yuan
+             * @default 100
+             */
+            stake_yuan: number;
+            /**
+             * Bankroll Yuan
+             * @default 10000
+             */
+            bankroll_yuan: number;
+            /**
+             * Rho Stress
+             * @default 0
+             */
+            rho_stress: number;
+            /** Legs */
+            legs?: components["schemas"]["ParlayLegNodePayload"][];
+            /** Cross Pool Inputs */
+            cross_pool_inputs?: components["schemas"]["CrossPoolCheckInput"][];
+            /** Existing Prize By Tax Group */
+            existing_prize_by_tax_group?: {
+                [key: string]: number;
+            };
+        };
+        /**
+         * ParlayOptimizeResponse
+         * @description 只读全局 2串1 图匹配与跨池占优比价响应。
+         */
+        ParlayOptimizeResponse: {
+            /** Matched Parlays */
+            matched_parlays?: components["schemas"]["MatchedParlayView"][];
+            /** Cross Pool Checks */
+            cross_pool_checks?: components["schemas"]["CrossPoolDominanceView"][];
+            /** Tax Exposure Used */
+            tax_exposure_used?: {
+                [key: string]: number;
+            };
+        };
+        /**
          * PendingDrawFixtureView
          * @description 待出赛果/在途关联场次视图（近 3 日已开赛无赛果 ∪ 所有挂未结注场次，WC-05）。
          */
@@ -4447,6 +4909,125 @@ export interface components {
             bets_n: number;
             /** Profit */
             profit: number;
+        };
+        /**
+         * Pick9CandidateSummary
+         * @description 任九 2,002 子集评分前列骨架摘要。
+         */
+        Pick9CandidateSummary: {
+            /** Match Seqs */
+            match_seqs: number[];
+            /** Picks */
+            picks: {
+                [key: string]: string;
+            };
+            /** Hit Prob */
+            hit_prob: number;
+            /** Value Ratio */
+            value_ratio: number;
+            /** Crowding Score */
+            crowding_score: number;
+        };
+        /**
+         * Pick9OffensiveSkeleton
+         * @description 可选单场反杀虚热豪门冷门进攻骨架（仅在 r_cold > 1.25 时输出）。
+         */
+        Pick9OffensiveSkeleton: {
+            /** Upset Match Seq */
+            upset_match_seq: number;
+            /** Upset Code */
+            upset_code: string;
+            /** Upset Value Ratio */
+            upset_value_ratio: number;
+            /** Match Seqs */
+            match_seqs: number[];
+            /** Picks */
+            picks: {
+                [key: string]: string;
+            };
+            /** Hit Prob */
+            hit_prob: number;
+            /** Value Ratio */
+            value_ratio: number;
+        };
+        /**
+         * Pick9SubsetSkeletonView
+         * @description 任选九 C(14, 9) = 2,002 反拥挤穷举评分结果。
+         */
+        Pick9SubsetSkeletonView: {
+            /** Evaluated Subsets */
+            evaluated_subsets: number;
+            /** Elapsed Ms */
+            elapsed_ms: number;
+            /** Ghost Favorite Seqs */
+            ghost_favorite_seqs: number[];
+            /** Steady Match Seqs */
+            steady_match_seqs: number[];
+            /** Steady Picks */
+            steady_picks: {
+                [key: string]: string;
+            };
+            /** Steady Hit Prob */
+            steady_hit_prob: number;
+            /** Steady Value Ratio */
+            steady_value_ratio: number;
+            /** Steady Crowding Score */
+            steady_crowding_score: number;
+            /** Top Candidates */
+            top_candidates: components["schemas"]["Pick9CandidateSummary"][];
+            offensive_skeleton?: components["schemas"]["Pick9OffensiveSkeleton"] | null;
+        };
+        /**
+         * PolymarketAutoPullView
+         * @description 单次防狙击自动撤单事件。
+         */
+        PolymarketAutoPullView: {
+            /** Triggered At */
+            triggered_at: string;
+            /** Effective At */
+            effective_at: string;
+            /** Reason */
+            reason: string;
+            /** Velocity Pp Per 15M */
+            velocity_pp_per_15m: number;
+        };
+        /**
+         * PolymarketDiagnosticReferenceView
+         * @description 只读长期盘蒙特卡洛诊断参考（G2 选项 A：不入影子胜率/Markout 分母）。
+         */
+        PolymarketDiagnosticReferenceView: {
+            /**
+             * Source
+             * @default m2_monte_carlo
+             */
+            source: string;
+            /** Target */
+            target?: string | null;
+            /** Team */
+            team?: string | null;
+            /** Competition */
+            competition?: string | null;
+            /** Prob Point */
+            prob_point?: number | null;
+            /** Ci Low */
+            ci_low?: number | null;
+            /** Ci High */
+            ci_high?: number | null;
+            /**
+             * Runs
+             * @default 0
+             */
+            runs: number;
+            /**
+             * Seed
+             * @default 0
+             */
+            seed: number;
+            /**
+             * Scoring Eligible
+             * @default false
+             */
+            scoring_eligible: boolean;
         };
         /**
          * PolymarketFixtureSynthesisView
@@ -4500,6 +5081,132 @@ export interface components {
             size_usdc: number;
         };
         /**
+         * PolymarketMarkoutFillView
+         * @description 单笔回放成交与因果 +10s / +60s / ClosingLine Markout。
+         */
+        PolymarketMarkoutFillView: {
+            /** Mode */
+            mode: string;
+            /** Market Id */
+            market_id: string;
+            /** Side */
+            side: string;
+            /** Filled At */
+            filled_at: string;
+            /** Fill Price */
+            fill_price: number;
+            /** Size Usdc */
+            size_usdc: number;
+            /** Fee Cost */
+            fee_cost: number;
+            /** Mid 10S */
+            mid_10s?: number | null;
+            /** Mid 60S */
+            mid_60s?: number | null;
+            /** Closing Fair Prob */
+            closing_fair_prob?: number | null;
+            /** Markout 10S */
+            markout_10s?: number | null;
+            /** Markout 60S */
+            markout_60s?: number | null;
+            /** Markout Close */
+            markout_close?: number | null;
+            /**
+             * Sniped
+             * @default false
+             */
+            sniped: boolean;
+            /** Trigger Reason */
+            trigger_reason: string;
+            /** Trade Id */
+            trade_id?: string | null;
+        };
+        /**
+         * PolymarketMarkoutLabResponse
+         * @description Polymarket 只读 Maker vs Taker 因果磁带回放实验室读模型。
+         */
+        PolymarketMarkoutLabResponse: {
+            /** Status */
+            status: string;
+            /** Market Id */
+            market_id?: string | null;
+            /** As Of */
+            as_of: string;
+            /** Cancel Latency Seconds */
+            cancel_latency_seconds: number;
+            /** Reaction Delay Seconds */
+            reaction_delay_seconds: number;
+            /**
+             * Recorded Frame Count
+             * @default 0
+             */
+            recorded_frame_count: number;
+            /**
+             * Recorded Trade Count
+             * @default 0
+             */
+            recorded_trade_count: number;
+            maker: components["schemas"]["PolymarketModeMarkoutSummaryView"];
+            taker: components["schemas"]["PolymarketModeMarkoutSummaryView"];
+            /** Auto Pulls */
+            auto_pulls?: components["schemas"]["PolymarketAutoPullView"][];
+            /** Auto Pull Counts */
+            auto_pull_counts?: {
+                [key: string]: number;
+            };
+            /** Fills */
+            fills?: components["schemas"]["PolymarketMarkoutFillView"][];
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+        };
+        /**
+         * PolymarketModeMarkoutSummaryView
+         * @description Maker 或 Taker 单模式聚合统计。
+         */
+        PolymarketModeMarkoutSummaryView: {
+            /** Mode */
+            mode: string;
+            /**
+             * Fill Count
+             * @default 0
+             */
+            fill_count: number;
+            /**
+             * Sniped Fills
+             * @default 0
+             */
+            sniped_fills: number;
+            /**
+             * Turnover Usdc
+             * @default 0
+             */
+            turnover_usdc: number;
+            /** Mean Markout 10S */
+            mean_markout_10s?: number | null;
+            /**
+             * Cumulative Markout 10S Usdc
+             * @default 0
+             */
+            cumulative_markout_10s_usdc: number;
+            /** Mean Markout 60S */
+            mean_markout_60s?: number | null;
+            /**
+             * Cumulative Markout 60S Usdc
+             * @default 0
+             */
+            cumulative_markout_60s_usdc: number;
+            /** Mean Markout Close */
+            mean_markout_close?: number | null;
+            /**
+             * Cumulative Markout Close Usdc
+             * @default 0
+             */
+            cumulative_markout_close_usdc: number;
+        };
+        /**
          * PolymarketOutcomeEquivalenceView
          * @description 单向及互补方向 ``Yes`` vs ``No`` 等价滑点路径对比。
          */
@@ -4535,8 +5242,56 @@ export interface components {
             net_edge_500?: number | null;
         };
         /**
+         * PolymarketRoutingCardView
+         * @description Polymarket 微观结构场域路由摘要（只读，复用 Ticket 08/09）。
+         */
+        PolymarketRoutingCardView: {
+            /**
+             * Listed
+             * @default false
+             */
+            listed: boolean;
+            /**
+             * Market Count
+             * @default 0
+             */
+            market_count: number;
+            /** Primary Semantics */
+            primary_semantics?: string | null;
+            /**
+             * Comparable To 90M Had
+             * @default false
+             */
+            comparable_to_90m_had: boolean;
+            /** Best Channel */
+            best_channel?: string | null;
+            /** Best Vwap 500 */
+            best_vwap_500?: number | null;
+            /** Net Edge 500 */
+            net_edge_500?: number | null;
+            /** Lag Seconds */
+            lag_seconds?: number | null;
+            /**
+             * Lag Status
+             * @default unavailable
+             */
+            lag_status: string;
+            /**
+             * Maker Status
+             * @default unavailable
+             */
+            maker_status: string;
+            /** Merge Arb Edge */
+            merge_arb_edge?: number | null;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+        };
+        /**
          * PolymarketShadowMarketView
-         * @description Polymarket 只读影子市场视图（含硬性合约结算语义锁）。
+         * @description Polymarket 只读影子市场视图（含硬性合约结算语义锁与衍生盘定价头）。
          */
         PolymarketShadowMarketView: {
             /** Market Id */
@@ -4574,6 +5329,20 @@ export interface components {
             lag_seconds?: number | null;
             /** Net Edge */
             net_edge?: number | null;
+            /** Derivative Line */
+            derivative_line?: number | null;
+            /** Push Rule */
+            push_rule?: string | null;
+            /** Fair Contract Prob */
+            fair_contract_prob?: number | null;
+            /** Fair Prob Ci */
+            fair_prob_ci?: number[] | null;
+            /**
+             * Scoring Eligible
+             * @default false
+             */
+            scoring_eligible: boolean;
+            diagnostic_reference?: components["schemas"]["PolymarketDiagnosticReferenceView"] | null;
         };
         /**
          * PolymarketThreeWayOverroundView
@@ -4675,7 +5444,7 @@ export interface components {
              * @default none
              * @enum {string}
              */
-            share_source: "measured" | "diagnostic_proxy_share" | "none";
+            share_source: "measured" | "structural_p1" | "diagnostic_proxy_share" | "none";
             /** Combination Count */
             combination_count: number;
             /** Multiple */
@@ -4759,6 +5528,91 @@ export interface components {
                     [key: string]: number;
                 };
             } | null;
+        };
+        /**
+         * PoolOptimizeWheelPayload
+         * @description 税后负二项对数效用缩水票包优化入参（Ticket 07 / Ex-E7）。
+         */
+        PoolOptimizeWheelPayload: {
+            /** Estimated Sales Amount */
+            estimated_sales_amount?: number | null;
+            /** Rollover In */
+            rollover_in?: number | null;
+            /** Bonus 1 */
+            bonus_1?: number | null;
+            /** Bonus 2 */
+            bonus_2?: number | null;
+            /** Bonus 1 Cap */
+            bonus_1_cap?: number | null;
+            /** Bonus 2 Cap */
+            bonus_2_cap?: number | null;
+            /**
+             * Overdispersion Alpha
+             * @default 0
+             */
+            overdispersion_alpha: number;
+            /**
+             * Multiple
+             * @default 1
+             */
+            multiple: number;
+            /**
+             * Existing Group Gross
+             * @default 0
+             */
+            existing_group_gross: number;
+            /** Period No */
+            period_no: string;
+            /**
+             * Market Code
+             * @default pick9
+             * @enum {string}
+             */
+            market_code: "ttt14" | "pick9";
+            /** Budget Yuan */
+            budget_yuan: number;
+            /**
+             * Min Hamming Distance
+             * @default 2
+             */
+            min_hamming_distance: number;
+            /**
+             * Hotpot Min Pre Tax Multiple
+             * @default 15
+             */
+            hotpot_min_pre_tax_multiple: number;
+            /**
+             * Bankroll Reference
+             * @default 10000
+             */
+            bankroll_reference: number;
+            /**
+             * Include Offensive Upset
+             * @default false
+             */
+            include_offensive_upset: boolean;
+            /**
+             * Seed
+             * @default 20261231
+             */
+            seed: number;
+        };
+        /**
+         * PoolOptimizeWheelView
+         * @description 彩池排平 30 战术标注、任九 2,002 反拥挤骨架与缩水旋转票包响应。
+         */
+        PoolOptimizeWheelView: {
+            /** Period No */
+            period_no: string;
+            /**
+             * Market Code
+             * @enum {string}
+             */
+            market_code: "ttt14" | "pick9";
+            /** Annotations */
+            annotations: components["schemas"]["MatchTacticalAnnotation"][];
+            pick9_skeleton?: components["schemas"]["Pick9SubsetSkeletonView"] | null;
+            wheel: components["schemas"]["ActuarialWheelPlanView"];
         };
         /**
          * PoolPeriodDetailView
@@ -4847,6 +5701,42 @@ export interface components {
             selection_code: string;
             /** Fixture Id */
             fixture_id?: number | null;
+        };
+        /**
+         * PoolRoutingCardView
+         * @description 传统足彩奖池场域路由摘要（只读，复用 Ticket 07 排平 30 与避鬼判据）。
+         */
+        PoolRoutingCardView: {
+            /**
+             * Listed
+             * @default false
+             */
+            listed: boolean;
+            /** Games */
+            games?: string[];
+            /** Period No */
+            period_no?: string | null;
+            /** Match Seq */
+            match_seq?: number | null;
+            /** Share Source */
+            share_source?: string | null;
+            p_over_s?: components["schemas"]["SelectionTriple"] | null;
+            /** Anti Draw Verdict */
+            anti_draw_verdict?: ("anti_draw_split_30" | "anti_draw_shield" | "neutral") | null;
+            /** Recommended Digit Code */
+            recommended_digit_code?: string | null;
+            /**
+             * Is Ghost Favorite
+             * @default false
+             */
+            is_ghost_favorite: boolean;
+            /** Advice */
+            advice?: string | null;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
         };
         /**
          * PoolSelectionView
@@ -5700,6 +6590,30 @@ export interface components {
             reason: string;
         };
         /**
+         * SyntheticSplitLegView
+         * @description 跨池荷兰赌合成路线单票分拆视图。
+         */
+        SyntheticSplitLegView: {
+            /**
+             * Market Code
+             * @enum {string}
+             */
+            market_code: "had" | "hhad";
+            /**
+             * Selection Code
+             * @enum {string}
+             */
+            selection_code: "h" | "d" | "a";
+            /** Goal Line */
+            goal_line?: number | null;
+            /** Odds */
+            odds: number;
+            /** Stake Yuan */
+            stake_yuan: number;
+            /** Net Payout After Tax */
+            net_payout_after_tax: number;
+        };
+        /**
          * TargetPlanPayload
          * @description 反推入参：风险档 steady=14场全稳/balanced=任9+至多1冷/bold=任9+至多3冷。
          */
@@ -5891,6 +6805,40 @@ export interface components {
             email_delivery: string;
             /** Recorded At */
             recorded_at: string;
+        };
+        /**
+         * ThreeVenueRoutingView
+         * @description 单场三场域博弈策略路由对照视图（严格只读，零下单）。
+         */
+        ThreeVenueRoutingView: {
+            /** Fixture Id */
+            fixture_id: number;
+            /** Match Code */
+            match_code?: string | null;
+            /** Home Team */
+            home_team: string;
+            /** Away Team */
+            away_team: string;
+            /** Competition */
+            competition: string;
+            /** Kickoff Utc */
+            kickoff_utc: string;
+            /** As Of */
+            as_of: string;
+            /**
+             * Recommended Primary Venue
+             * @default none
+             * @enum {string}
+             */
+            recommended_primary_venue: "jingcai" | "pool" | "polymarket" | "none";
+            /**
+             * Summary Reason
+             * @default
+             */
+            summary_reason: string;
+            jingcai: components["schemas"]["JingcaiRoutingCardView"];
+            pool: components["schemas"]["PoolRoutingCardView"];
+            polymarket: components["schemas"]["PolymarketRoutingCardView"];
         };
         /**
          * TicketQuoteRequest
@@ -6239,6 +7187,27 @@ export interface components {
             };
             /** Computed At */
             computed_at: string;
+        };
+        /**
+         * WheelTicketView
+         * @description 缩水旋转票包内的单张票面摘要。
+         */
+        WheelTicketView: {
+            /** Picks */
+            picks: {
+                [key: string]: string;
+            };
+            /**
+             * Multiple
+             * @default 1
+             */
+            multiple: number;
+            /** Stake */
+            stake: number;
+            /** Hit Prob */
+            hit_prob: number;
+            /** Expected Unit Pre Tax Payout */
+            expected_unit_pre_tax_payout: number;
         };
         /**
          * WithdrawalPayload
@@ -6674,6 +7643,45 @@ export interface operations {
                 content?: never;
             };
             /** @description 笔记正文为空或格式非法 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_fixture_venue_routing_api_v1_fixtures__fixture_id__venue_routing_get: {
+        parameters: {
+            query?: {
+                /** @description PIT 截止时点(带时区 ISO);默认当前时刻 */
+                as_of?: string | null;
+            };
+            header?: never;
+            path: {
+                fixture_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ThreeVenueRoutingView"];
+                };
+            };
+            /** @description fixture 不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description as_of 缺少时区信息或格式非法 */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -7442,6 +8450,39 @@ export interface operations {
             };
         };
     };
+    parlay_optimize_api_v1_bets_parlay_optimize_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ParlayOptimizeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ParlayOptimizeResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_pool_periods_api_v1_pool_periods_get: {
         parameters: {
             query?: {
@@ -7625,6 +8666,44 @@ export interface operations {
                 content?: never;
             };
             /** @description 缺少估计销量或选号非法 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    optimize_pool_wheel_api_v1_pool_optimize_wheel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PoolOptimizeWheelPayload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PoolOptimizeWheelView"];
+                };
+            };
+            /** @description 期次不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 缺少估计销量、预算非偶数元或期次数据不足 */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -8738,6 +9817,46 @@ export interface operations {
                 };
             };
             /** @description as_of 缺少时区信息或格式非法 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_polymarket_markout_lab_api_v1_polymarket_markout_lab_get: {
+        parameters: {
+            query?: {
+                /** @description 指定 Polymarket market_id */
+                market_id?: string | null;
+                /** @description 按 fixture_id 过滤 */
+                fixture_id?: number | null;
+                /** @description PIT 截止时点(带时区 ISO) */
+                as_of?: string | null;
+                /** @description Maker 撤单物理延迟(秒，必须 > 0) */
+                cancel_latency_seconds?: number;
+                /** @description Taker 吃单物理反应延迟(秒，必须 > 0) */
+                reaction_delay_seconds?: number;
+                /** @description Maker 单笔被动挂单名义规模(USDC) */
+                order_size_usdc?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolymarketMarkoutLabResponse"];
+                };
+            };
+            /** @description 延迟参数非正或 as_of 缺少时区 */
             422: {
                 headers: {
                     [name: string]: unknown;

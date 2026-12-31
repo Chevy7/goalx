@@ -147,6 +147,15 @@ _GOLD_VIEWS: tuple[tuple[str, str, str], ...] = (
     ("match_features", GOLD_PROVIDER, GOLD_DATASET),
 )
 _ALL_VIEWS = _SILVER_VIEWS + _GOLD_VIEWS
+# Views whose shards evolve additively across silver versions (e.g. polymarket
+# v1 -> v2 dual-book columns) require union_by_name = true.
+_UNION_BY_NAME_VIEWS: frozenset[str] = frozenset(
+    {
+        polymarket.MARKETS_DATASET,
+        polymarket.ORDERBOOK_DATASET,
+        polymarket.TRADES_DATASET,
+    }
+)
 
 
 # DuckDB 资源帽（memory_limit + spill + threads 帽）自 data.duck_limits 共享：
@@ -439,11 +448,18 @@ def _register_parquet_views(
                 con.execute(f"DROP VIEW IF EXISTS {view}")  # 视图名=模块常量
             continue
         sql_glob = _sql_literal(glob)
+        # Union-by-name views may mix legacy root data.parquet and obs_date= shards,
+        # which raises a hive partition mismatch unless hive_partitioning = false.
+        read_opts = (
+            "hive_partitioning = false, union_by_name = true"
+            if view in _UNION_BY_NAME_VIEWS
+            else "hive_partitioning = true"
+        )
         con.execute(
             # 视图名/路径来自模块常量与语料树根，非用户输入
             f"""
             CREATE OR REPLACE VIEW {view} AS
-            SELECT * FROM read_parquet('{sql_glob}', hive_partitioning = true)
+            SELECT * FROM read_parquet('{sql_glob}', {read_opts})
             """  # noqa: S608
         )
         created += 1

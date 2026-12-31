@@ -73,6 +73,10 @@ PREMATCH_WINDOWS: dict[int, tuple[int, int]] = {
 }
 # 每档参考窗宽（兼容旧常量导出）
 PREMATCH_WINDOW_MINUTES = 30
+# 停售前首发可达判定：开球距 SaleStop 不超过 90 分钟（如亚太早场 60m、英超早场 60m）
+PRE_SALESTOP_MAX_GAP_MINUTES = 90
+# 停售前拍点安全缓冲：所有停售前首发拍点严格早于 SaleStop 5 分钟
+PRE_SALESTOP_BUFFER_MINUTES = 5
 # 拍键中缀（corpus_store.prematch_snapshot_face 的 LIKE 模式与此同源钉死）
 PREMATCH_KEY_INFIX = "@pre-"
 # 赛前拍独立数据集（W1：不进 match_detail——防 sid 索引掩蔽夜班裸键
@@ -91,6 +95,69 @@ def prematch_key(sid: str, lead_minutes: int, kickoff: datetime) -> str:
         kickoff = kickoff.replace(tzinfo=UTC)
     stamp = kickoff.astimezone(UTC).strftime("%Y%m%d%H%M")
     return f"{sid}{PREMATCH_KEY_INFIX}{lead_minutes}-{stamp}"
+
+
+def _require_aware_utc(moment: datetime, field: str) -> datetime:
+    if moment.tzinfo is None or moment.utcoffset() is None:
+        raise ValueError(f"{field} 必须为带时区 datetime")
+    return moment.astimezone(UTC)
+
+
+def pre_salestop_lineup_feasible(kickoff_utc: datetime, salestop_utc: datetime) -> bool:
+    """
+    判定开球与 ``SaleStop`` 之间是否具备物理停售前首发确认窗口。
+
+    仅当 ``0 < kickoff - salestop <= 90m``（如 13:00 CST 日职联 w/ 12:00 CST 停售、
+    20:30 CST 英超早场）返回 True；凌晨 03:00 CST 夜场（停售在昨夜 22:00 CST）
+    严禁伪造停售前首发可用性。
+    """
+    gap = _require_aware_utc(kickoff_utc, "kickoff_utc") - _require_aware_utc(
+        salestop_utc, "salestop_utc"
+    )
+    return timedelta(0) < gap <= timedelta(minutes=PRE_SALESTOP_MAX_GAP_MINUTES)
+
+
+def pre_salestop_prematch_schedule(
+    kickoff_utc: datetime, salestop_utc: datetime
+) -> tuple[tuple[int, datetime], ...]:
+    """
+    返回停售前多拍首发探针时刻表 ``((lead_min, target_utc), ...)``。
+
+    拍点取 ``min(kickoff - lead, salestop - 5m)``（``lead`` ∈ ``(75, 45, 20)``），
+    确保全部拍点严格早于 ``salestop_utc``；不可达场次返回空元组。
+    """
+    kickoff = _require_aware_utc(kickoff_utc, "kickoff_utc")
+    salestop = _require_aware_utc(salestop_utc, "salestop_utc")
+    if not pre_salestop_lineup_feasible(kickoff, salestop):
+        return ()
+    cap = salestop - timedelta(minutes=PRE_SALESTOP_BUFFER_MINUTES)
+    return tuple(
+        (lead, min(kickoff - timedelta(minutes=lead), cap)) for lead in PREMATCH_LEADS
+    )
+
+
+def due_pre_salestop_prematch_lead(
+    kickoff_utc: datetime, salestop_utc: datetime, now_utc: datetime
+) -> int | None:
+    """
+    判定当前时刻命中的停售前首发拍档（分钟）；不可达或已停售返回 None。
+
+    已到达拍点时取最晚档位（最小 ``lead``，避免同分钟钳制拍重复触发）；
+    尚未到达首档但已落入标准拍窗且严格早于 ``salestop_utc`` 时回退
+    ``due_prematch_lead``。
+    """
+    kickoff = _require_aware_utc(kickoff_utc, "kickoff_utc")
+    salestop = _require_aware_utc(salestop_utc, "salestop_utc")
+    now = _require_aware_utc(now_utc, "now_utc")
+    schedule = pre_salestop_prematch_schedule(kickoff, salestop)
+    if not schedule:
+        return None
+    if now >= salestop:
+        return None
+    reached = [lead for lead, target in schedule if target <= now]
+    if reached:
+        return min(reached)
+    return due_prematch_lead(kickoff, now)
 
 
 def due_prematch_lead(kickoff: datetime, now: datetime) -> int | None:
@@ -145,6 +212,7 @@ class PrematchStats:
     due: int = 0  # 落在拍窗内的候选场数
     beats: int = 0  # 本轮落库快照数
     full_xi: int = 0  # 快照中两侧首发已齐数（首次公开时刻读数的日频面）
+    sharp_refreshes: int = 0  # 赛前拍触发的联动尖锐盘刷新成功数
     skipped_final: int = 0  # 夜班已收口（裸键在）跳过数
     requests: int = 0
     raw_new: int = 0
@@ -179,6 +247,29 @@ def _fetch_prematch_page(
     )
 
 
+def _invoke_sharp_refresh_hook(
+    hook: Callable[[str, datetime, int, bool], object] | None,
+    *,
+    sid: str,
+    kickoff: datetime,
+    lead: int,
+    is_full_xi: bool,
+    key: str,
+    stats: PrematchStats,
+) -> None:
+    """Trigger optional sharp-odds refresh hook without losing the saved lineup beat."""
+    if hook is None:
+        return
+    try:
+        hook(sid, kickoff, lead, is_full_xi)
+        stats.sharp_refreshes += 1
+    except srct.NightStop:
+        raise
+    except Exception as exc:
+        stats.failed[f"{key}:sharp_refresh"] = f"{type(exc).__name__}: {exc}"[:120]
+        logger.warning("srct prematch sharp refresh {} failed ({})", key, exc)
+
+
 def run_prematch_beats(  # noqa: PLR0913 接缝集与当期班拍同构（防封/预算/统计一路传参）
     store: CorpusStore,
     settings: Settings,
@@ -190,6 +281,7 @@ def run_prematch_beats(  # noqa: PLR0913 接缝集与当期班拍同构（防封
     sleeper: Callable[[float], None],
     budget: srct.NightBudget | None = None,
     priority_bucket: PriorityTokenBucket | None = None,
+    on_beat_sharp_refresh: Callable[[str, datetime, int, bool], object] | None = None,
 ) -> PrematchStats:
     """
     推进一轮赛前拍：逐候选判档 → 未拍即抓 → raw+bronze append。
@@ -260,8 +352,18 @@ def run_prematch_beats(  # noqa: PLR0913 接缝集与当期班拍同构（防封
             )
             stats.parsed_ok += 1
             stats.beats += 1
-            if lineup_complete(payload):
+            is_full_xi = lineup_complete(payload)
+            if is_full_xi:
                 stats.full_xi += 1
+            _invoke_sharp_refresh_hook(
+                on_beat_sharp_refresh,
+                sid=sid,
+                kickoff=kickoff,
+                lead=lead,
+                is_full_xi=is_full_xi,
+                key=key,
+                stats=stats,
+            )
     except srct.NightStop as stop:
         stats.stopped = stop.reason  # 已落拍计数保留在摘要（correctness F1）
     return stats

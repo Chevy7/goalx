@@ -46,6 +46,26 @@ export const executionReceiptsKey = ["bets", "execution-receipts"] as const;
 export const taxGroupExposureKey = ["bets", "tax-group-exposure"] as const;
 export const polymarketShadowKey = ["polymarket", "shadow"] as const;
 
+/** PEVE-10: Polymarket Maker/Taker 双模因果 Markout 回放实验室。 */
+export const polymarketMarkoutLabKey = (params?: {
+	marketId?: string | undefined;
+	fixtureId?: number | undefined;
+	asOf?: string | undefined;
+	cancelLatencySeconds?: number | undefined;
+	reactionDelaySeconds?: number | undefined;
+}) =>
+	params
+		? ([
+				"polymarket",
+				"markout-lab",
+				params.marketId ?? null,
+				params.fixtureId ?? null,
+				params.asOf ?? null,
+				params.cancelLatencySeconds ?? 2,
+				params.reactionDelaySeconds ?? 2,
+			] as const)
+		: (["polymarket", "markout-lab"] as const);
+
 // ---- 带参键工厂 ----
 
 /**
@@ -88,12 +108,21 @@ export const fixtureEvidenceKey = (fixtureId: number | null) => ["fixture-eviden
 export const fixtureResearchKey = (fixtureId: number, asOf?: string) =>
 	asOf === undefined ? (["fixture-research", fixtureId] as const) : (["fixture-research", fixtureId, asOf] as const);
 
+/** PEVE-10: 单场三场域策略路由对照卡。 */
+export const fixtureVenueRoutingKey = (fixtureId: number, asOf?: string) =>
+	asOf === undefined
+		? (["fixture-venue-routing", fixtureId] as const)
+		: (["fixture-venue-routing", fixtureId, asOf] as const);
+
 /** MD-03: 单场 RPO=0 人工研判笔记。 */
 export const fixtureNotesKey = (fixtureId: number, asOf?: string) =>
 	asOf === undefined ? (["fixture-notes", fixtureId] as const) : (["fixture-notes", fixtureId, asOf] as const);
 
 /** MD-08: 非单固 2串1 配腿推荐。 */
 export const companionLegsKey = (signature: string) => ["companion-legs", signature] as const;
+
+/** PEVE-05: 跨池占优与全局 2串1 图匹配。 */
+export const parlayOptimizeKey = (signature: string) => ["parlay-optimize", signature] as const;
 
 /** 今日场次跨窗前缀键（价变全失效用；页面消费仍走 todayFixturesKey(days)）。 */
 export const todayFixturesPrefixKey = ["today-fixtures"] as const;

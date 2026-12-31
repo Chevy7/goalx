@@ -476,6 +476,39 @@ export function evaluatePoolSlipActuarial(payload: PoolSlipEvaluateInput): Promi
 	);
 }
 
+type PoolWheelOptionalDefaults =
+	| PoolActuarialOptionalDefaults
+	| "min_hamming_distance"
+	| "hotpot_min_pre_tax_multiple"
+	| "bankroll_reference"
+	| "include_offensive_upset"
+	| "seed";
+export type PoolOptimizeWheelInput = Omit<Schemas["PoolOptimizeWheelPayload"], PoolWheelOptionalDefaults> &
+	Partial<Pick<Schemas["PoolOptimizeWheelPayload"], PoolWheelOptionalDefaults>>;
+export type PoolOptimizeWheelResult = Schemas["PoolOptimizeWheelView"];
+export type MatchTacticalAnnotation = Schemas["MatchTacticalAnnotation"];
+
+/**
+ * 彩池排平 30 战术标注、任九 2,002 反拥挤选场与税后负二项缩水票包优化（Ticket 07 / Ex-E7）。
+ */
+export function optimizePoolWheel(payload: PoolOptimizeWheelInput): Promise<PoolOptimizeWheelResult> {
+	return unwrap(
+		client.POST("/api/v1/pool/optimize-wheel", {
+			body: {
+				overdispersion_alpha: 0,
+				multiple: 1,
+				existing_group_gross: 0,
+				min_hamming_distance: 2,
+				hotpot_min_pre_tax_multiple: 15,
+				bankroll_reference: 10000,
+				include_offensive_upset: false,
+				seed: 20261231,
+				...payload,
+			},
+		}),
+	);
+}
+
 /** 触发一次彩池同步（票 43：源B 期次/对阵/人气；幂等）。 */
 export function runPoolSync(): Promise<PoolSyncStatus> {
 	return unwrap(client.POST("/api/v1/pool-sync/run"));
@@ -668,4 +701,66 @@ export function fetchPolymarketShadow(fixtureId?: number, asOf?: string): Promis
 
 export function recommendCompanionLegs(payload: CompanionLegsRequest): Promise<CompanionLegsResponse> {
 	return unwrap(client.POST("/api/v1/bets/companion-legs", { body: payload }));
+}
+
+// --- PEVE-05 / Ex-E5: Cross-pool dominance & global 2x1 parlay optimization ---
+
+export type ParlayOptimizeRequest = Schemas["ParlayOptimizeRequest"];
+export type ParlayOptimizeResponse = Schemas["ParlayOptimizeResponse"];
+export type MatchedParlay = Schemas["MatchedParlayView"];
+export type CrossPoolDominance = Schemas["CrossPoolDominanceView"];
+export type SyntheticSplitLeg = Schemas["SyntheticSplitLegView"];
+
+export function optimizeParlays(payload: ParlayOptimizeRequest): Promise<ParlayOptimizeResponse> {
+	return unwrap(client.POST("/api/v1/bets/parlay-optimize", { body: payload }));
+}
+
+// --- PEVE-10 / Ex-E10: Three-venue routing & Maker/Taker Markout lab ---
+
+export type ThreeVenueRouting = Schemas["ThreeVenueRoutingView"];
+export type JingcaiRoutingCard = Schemas["JingcaiRoutingCardView"];
+export type PoolRoutingCard = Schemas["PoolRoutingCardView"];
+export type PolymarketRoutingCard = Schemas["PolymarketRoutingCardView"];
+export type PolymarketMarkoutLab = Schemas["PolymarketMarkoutLabResponse"];
+export type PolymarketModeMarkoutSummary = Schemas["PolymarketModeMarkoutSummaryView"];
+export type PolymarketMarkoutFill = Schemas["PolymarketMarkoutFillView"];
+export type PolymarketAutoPull = Schemas["PolymarketAutoPullView"];
+
+export function fetchFixtureVenueRouting(fixtureId: number, asOf?: string): Promise<ThreeVenueRouting> {
+	return unwrap(
+		client.GET("/api/v1/fixtures/{fixture_id}/venue-routing", {
+			params: {
+				path: { fixture_id: fixtureId },
+				query: { ...(asOf ? { as_of: asOf } : {}) },
+			},
+		}),
+	);
+}
+
+export function fetchPolymarketMarkoutLab(params?: {
+	marketId?: string | undefined;
+	fixtureId?: number | undefined;
+	asOf?: string | undefined;
+	cancelLatencySeconds?: number | undefined;
+	reactionDelaySeconds?: number | undefined;
+	orderSizeUsdc?: number | undefined;
+}): Promise<PolymarketMarkoutLab> {
+	return unwrap(
+		client.GET("/api/v1/polymarket/markout-lab", {
+			params: {
+				query: {
+					...(params?.marketId ? { market_id: params.marketId } : {}),
+					...(params?.fixtureId === undefined ? {} : { fixture_id: params.fixtureId }),
+					...(params?.asOf ? { as_of: params.asOf } : {}),
+					...(params?.cancelLatencySeconds === undefined
+						? {}
+						: { cancel_latency_seconds: params.cancelLatencySeconds }),
+					...(params?.reactionDelaySeconds === undefined
+						? {}
+						: { reaction_delay_seconds: params.reactionDelaySeconds }),
+					...(params?.orderSizeUsdc === undefined ? {} : { order_size_usdc: params.orderSizeUsdc }),
+				},
+			},
+		}),
+	);
 }

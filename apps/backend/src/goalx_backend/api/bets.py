@@ -32,6 +32,11 @@ from goalx_backend.betting.bets import (
     resolve_paper_price,
     validate_selections,
 )
+from goalx_backend.betting.parlay_optimizer import (
+    ParlayLegNode,
+    check_cross_pool_dominance,
+    match_global_two_leg_parlays,
+)
 from goalx_backend.betting.staking import StakeSuggestion, suggest_stake
 from goalx_backend.betting.tax_cliff import (
     PortfolioKellyResponse,
@@ -57,6 +62,7 @@ from goalx_backend.markets import (
     LEG_SELECTIONS,
     max_parlay_legs_for_markets,
 )
+from goalx_backend.modelling.pricing_kernel import AnchorTier
 from goalx_backend.models import (
     PRICE_SOURCE_LIVE_BACKFILL,
     BetMode,
@@ -1839,4 +1845,250 @@ def recommend_companion_legs(
         primary_tax_group=group,
         candidates=views[: payload.top_k],
         empty_reason=None if views else NO_POSITIVE_COMPANION_REASON,
+    )
+
+
+# ---------------------------------------------------------------------------
+# PEVE-05 / Ex-E5: 跨池占优比价与全局 2串1 最大权图匹配（只读）
+# ---------------------------------------------------------------------------
+
+
+class ParlayLegNodePayload(BaseModel):
+    """全局 2串1 图匹配候选腿输入。"""
+
+    leg_ref: str = Field(min_length=1, max_length=128)
+    fixture_id: int
+    business_date: str = Field(min_length=1, max_length=32)
+    home_team: str = Field(min_length=1, max_length=120)
+    away_team: str = Field(min_length=1, max_length=120)
+    kickoff_utc: IsoTimestamp
+    menu_batch_id: str = Field(min_length=1, max_length=128)
+    market_code: str
+    selection_code: str
+    odds: float = Field(gt=1.0)
+    p_hat: float = Field(gt=0.0, lt=1.0)
+    sigma_p: float = Field(ge=0.0, le=0.5)
+    goal_line: float | None = None
+    correlation_group: str | None = Field(default=None, max_length=128)
+    sharp_velocity_pp_per_15m: float = Field(default=0.0)
+    is_open: bool = True
+    parlay_eligible: bool = True
+    adverse_selection_trap: bool = False
+    anchor_tier: AnchorTier = "pinnacle"
+
+
+class CrossPoolCheckInput(BaseModel):
+    """同场 HAD vs HHAD(±1) 跨池确定性占优比价输入。"""
+
+    fixture_id: int
+    goal_line: Literal[-1, 1]
+    direct_side: Literal["h", "a"] = "h"
+    had_odds: dict[str, float]
+    hhad_odds: dict[str, float]
+    budget_yuan: int = Field(ge=4, multiple_of=2, le=1_000_000)
+    same_group_existing_prize: float = Field(default=0.0, ge=0.0, le=1e9)
+    business_date: str | None = Field(default=None, max_length=32)
+
+
+class ParlayOptimizeRequest(BaseModel):
+    """跨池占优与全局 2串1 图匹配只读请求。"""
+
+    mode: BetMode = BetMode.PAPER
+    stake_yuan: EvenTicketYuan = 100.0
+    bankroll_yuan: float = Field(default=10_000.0, gt=0.0, le=1e9)
+    rho_stress: float = Field(default=0.0, ge=0.0, le=1.0)
+    legs: list[ParlayLegNodePayload] = Field(default_factory=list, max_length=64)
+    cross_pool_inputs: list[CrossPoolCheckInput] = Field(
+        default_factory=list, max_length=32
+    )
+    existing_prize_by_tax_group: dict[str, float] = Field(default_factory=dict)
+
+
+class SyntheticSplitLegView(BaseModel):
+    """跨池荷兰赌合成路线单票分拆视图。"""
+
+    market_code: Literal["had", "hhad"]
+    selection_code: Literal["h", "d", "a"]
+    goal_line: float | None = None
+    odds: float
+    stake_yuan: int
+    net_payout_after_tax: float
+
+
+class CrossPoolDominanceView(BaseModel):
+    """同场跨池占优比价视图。"""
+
+    fixture_id: int
+    goal_line: Literal[-1, 1]
+    event_key: str
+    budget_yuan: int
+    direct_market: Literal["had", "hhad"]
+    direct_selection: Literal["h", "a"]
+    direct_odds: float
+    recommended_route: Literal["direct", "dominant_synthetic_route"]
+    has_dominant_synthetic: bool
+    direct_net_payout: float
+    synthetic_worst_branch_net_payout: float
+    synthetic_best_branch_net_payout: float
+    synthetic_splits: list[SyntheticSplitLegView]
+    advantage_yuan: float
+
+
+class MatchedParlayView(BaseModel):
+    """全局 2串1 匹配结果视图。"""
+
+    leg_a_ref: str
+    leg_b_ref: str
+    joint_tax_group: str
+    shifts_tax_group: bool
+    sequential_hedgeable: bool
+    leg2_lock_profit_max_no_price: float | None = None
+    signal_ttl_seconds: int
+    walk_away_joint_odds_floor: float
+    expected_after_tax_log_utility_gain: float
+    joint_odds: float
+    p_joint_lower: float
+    after_tax_ev_lower: float
+    tax_zone: Literal["tax_free", "dead_zone", "above_cliff"]
+    same_group_existing_prize: float
+    stake_yuan: float
+
+
+class ParlayOptimizeResponse(BaseModel):
+    """只读全局 2串1 图匹配与跨池占优比价响应。"""
+
+    matched_parlays: list[MatchedParlayView] = Field(default_factory=list)
+    cross_pool_checks: list[CrossPoolDominanceView] = Field(default_factory=list)
+    tax_exposure_used: dict[str, float] = Field(default_factory=dict)
+
+
+@router.post(
+    "/api/v1/bets/parlay-optimize",
+    summary="竞彩跨池占优比价与全局 2串1 最大权图匹配(只读)",
+    response_model=ParlayOptimizeResponse,
+)
+def parlay_optimize(
+    payload: ParlayOptimizeRequest,
+    db: ReadOnlyDbDep,
+) -> ParlayOptimizeResponse:
+    """纯计算接口：不修改数据库；live 模式自动合并服务端在途计税组敞口。"""
+    exposure_map: dict[str, float] = {
+        k: max(0.0, float(v)) for k, v in payload.existing_prize_by_tax_group.items()
+    }
+    if payload.mode is BetMode.LIVE:
+        server_exposure = build_tax_group_exposure_view(
+            ticket.Exposure.read(db, BetMode.LIVE).open_bets
+        ).open_tax_group_exposure
+        for tg, amount in server_exposure.items():
+            exposure_map[tg] = max(exposure_map.get(tg, 0.0), float(amount))
+
+    cross_pool_views: list[CrossPoolDominanceView] = []
+    for item in payload.cross_pool_inputs:
+        existing = item.same_group_existing_prize
+        if item.business_date is not None:
+            existing = max(existing, exposure_map.get(item.business_date, 0.0))
+        try:
+            res = check_cross_pool_dominance(
+                fixture_id=item.fixture_id,
+                goal_line=item.goal_line,
+                direct_side=item.direct_side,
+                had_odds=item.had_odds,
+                hhad_odds=item.hhad_odds,
+                budget_yuan=item.budget_yuan,
+                same_group_existing_prize=existing,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        cross_pool_views.append(
+            CrossPoolDominanceView(
+                fixture_id=res.fixture_id,
+                goal_line=res.goal_line,
+                event_key=res.event_key,
+                budget_yuan=res.budget_yuan,
+                direct_market=res.direct_market,
+                direct_selection=res.direct_selection,
+                direct_odds=res.direct_odds,
+                recommended_route=res.recommended_route,
+                has_dominant_synthetic=res.has_dominant_synthetic,
+                direct_net_payout=res.direct_net_payout,
+                synthetic_worst_branch_net_payout=(
+                    res.synthetic_worst_branch_net_payout
+                ),
+                synthetic_best_branch_net_payout=res.synthetic_best_branch_net_payout,
+                synthetic_splits=[
+                    SyntheticSplitLegView(
+                        market_code=leg.market_code,
+                        selection_code=leg.selection_code,
+                        goal_line=leg.goal_line,
+                        odds=leg.odds,
+                        stake_yuan=leg.stake_yuan,
+                        net_payout_after_tax=leg.net_payout_after_tax,
+                    )
+                    for leg in res.synthetic_splits
+                ],
+                advantage_yuan=res.advantage_yuan,
+            )
+        )
+
+    leg_nodes = [
+        ParlayLegNode(
+            leg_ref=leg.leg_ref,
+            fixture_id=leg.fixture_id,
+            business_date=leg.business_date,
+            home_team=leg.home_team,
+            away_team=leg.away_team,
+            kickoff_utc=datetime.fromisoformat(leg.kickoff_utc),
+            menu_batch_id=leg.menu_batch_id,
+            market_code=leg.market_code,
+            selection_code=leg.selection_code,
+            odds=leg.odds,
+            p_hat=leg.p_hat,
+            sigma_p=leg.sigma_p,
+            goal_line=leg.goal_line,
+            correlation_group=leg.correlation_group,
+            sharp_velocity_pp_per_15m=leg.sharp_velocity_pp_per_15m,
+            is_open=leg.is_open,
+            parlay_eligible=leg.parlay_eligible,
+            adverse_selection_trap=leg.adverse_selection_trap,
+            anchor_tier=leg.anchor_tier,
+        )
+        for leg in payload.legs
+    ]
+
+    try:
+        matched = match_global_two_leg_parlays(
+            leg_nodes,
+            stake_yuan=float(payload.stake_yuan),
+            bankroll_yuan=payload.bankroll_yuan,
+            existing_prize_by_tax_group=exposure_map,
+            rho_stress=payload.rho_stress,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return ParlayOptimizeResponse(
+        matched_parlays=[
+            MatchedParlayView(
+                leg_a_ref=m.leg_a_ref,
+                leg_b_ref=m.leg_b_ref,
+                joint_tax_group=m.joint_tax_group,
+                shifts_tax_group=m.shifts_tax_group,
+                sequential_hedgeable=m.sequential_hedgeable,
+                leg2_lock_profit_max_no_price=m.leg2_lock_profit_max_no_price,
+                signal_ttl_seconds=m.signal_ttl_seconds,
+                walk_away_joint_odds_floor=m.walk_away_joint_odds_floor,
+                expected_after_tax_log_utility_gain=(
+                    m.expected_after_tax_log_utility_gain
+                ),
+                joint_odds=m.joint_odds,
+                p_joint_lower=m.p_joint_lower,
+                after_tax_ev_lower=m.after_tax_ev_lower,
+                tax_zone=m.tax_zone,
+                same_group_existing_prize=m.same_group_existing_prize,
+                stake_yuan=m.stake_yuan,
+            )
+            for m in matched
+        ],
+        cross_pool_checks=cross_pool_views,
+        tax_exposure_used=exposure_map,
     )
