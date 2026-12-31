@@ -27,6 +27,12 @@ from goalx_backend.modelling.pricing_kernel import (
 
 DEFAULT_MAX_SHARP_AGE_MINUTES = 30.0
 DEFAULT_ADVERSE_DRIFT_THRESHOLD = 0.03
+DEFAULT_MAX_CONFIRMED_AGE_SECONDS = 300.0
+DEFAULT_ADVERSE_VELOCITY_THRESHOLD_PP_PER_15M = 3.0
+DEFAULT_STEAM_LAG_MIN_SYNC_SHARP = 2
+DEFAULT_STEAM_LAG_MIN_VELOCITY_PP_PER_15M = 1.5
+STEAM_LAG_MIN_ODDS = 1.35
+STEAM_LAG_MAX_ODDS = 4.50
 CompanionMode = Literal["strict_dual_positive", "bounded_friction"]
 DEFAULT_COMPANION_MODE: CompanionMode = "strict_dual_positive"
 DEFAULT_BOUNDED_FRICTION_EPSILON_MAX = 0.02
@@ -204,6 +210,14 @@ class SelectionCandidate:
     goal_line: float | None = None
     correlation_group: str | None = None
     competition_tier: CompetitionLiquidityTier = "tier1"
+    #: 票 02 三尖锐书商状态空间滤波：同向突破噪声带的独立尖锐书商数 (0..3)
+    synchronous_sharp_count: int = 0
+    #: 票 02 尖锐盘近 15 分钟潜变量隐含概率移动速率（百分点 / 15m）
+    sharp_velocity_pp_per_15m: float | None = None
+    #: 本机最近一次官方 SHA-256 菜单确认在售距今秒数（confirmed_menu_5m 必检）
+    confirmed_age_seconds: float | None = None
+    #: 启用 confirmed_menu_5m 非对称滞后准入政策（默认 False 保持 strict 兼容）
+    use_confirmed_menu_policy: bool = False
 
 
 @dataclass(frozen=True)
@@ -218,6 +232,8 @@ class AdmissionDecision:
     ev_point: float
     ev_lower: float
     adverse_selection_flag: bool
+    positive_steam_lag: bool = False
+    steam_lag_note: str | None = None
 
 
 @dataclass(frozen=True)
@@ -233,12 +249,95 @@ class ParlayAdmissionDecision:
     tax_cliff: TaxCliffEvaluation | None
 
 
-def evaluate_selection_admission(  # noqa: C901
+def _check_confirmed_menu_age(
+    confirmed_age_seconds: float | None,
+    max_confirmed_age_seconds: float,
+) -> str | None:
+    if confirmed_age_seconds is None:
+        return "confirmation_unknown"
+    if (
+        not math.isfinite(confirmed_age_seconds)
+        or confirmed_age_seconds < 0.0
+        or confirmed_age_seconds > max_confirmed_age_seconds
+    ):
+        return "stale_confirmation"
+    return None
+
+
+def _evaluate_steam_and_adverse(
+    candidate: SelectionCandidate,
+    *,
+    adverse_drift_threshold: float,
+    adverse_velocity_threshold: float,
+    reasons: list[str],
+) -> tuple[bool, bool, str | None]:
+    """Check adverse drift/velocity trap and detect favorable sharp steam lag."""
+    adverse_flag = False
+    if candidate.sharp_prob_drift is not None and not math.isfinite(
+        candidate.sharp_prob_drift
+    ):
+        reasons.append("drift_invalid")
+    elif (
+        candidate.sharp_prob_drift is not None
+        and candidate.sharp_prob_drift <= -adverse_drift_threshold
+        and not candidate.jc_repriced
+    ):
+        adverse_flag = True
+        reasons.append("adverse_selection_stale_trap")
+
+    vel = candidate.sharp_velocity_pp_per_15m
+    if vel is not None and not math.isfinite(vel):
+        reasons.append("velocity_invalid")
+    elif (
+        candidate.use_confirmed_menu_policy
+        and not adverse_flag
+        and not candidate.jc_repriced
+        and vel is not None
+        and vel <= -adverse_velocity_threshold
+    ):
+        adverse_flag = True
+        reasons.append("adverse_selection_stale_trap")
+
+    drift_ok = (
+        candidate.sharp_prob_drift is not None
+        and math.isfinite(candidate.sharp_prob_drift)
+        and candidate.sharp_prob_drift > 0.0
+    )
+    vel_ok = (
+        vel is not None
+        and math.isfinite(vel)
+        and vel >= DEFAULT_STEAM_LAG_MIN_VELOCITY_PP_PER_15M
+    )
+    positive_lag = (
+        candidate.use_confirmed_menu_policy
+        and not candidate.jc_repriced
+        and not adverse_flag
+        and candidate.synchronous_sharp_count >= DEFAULT_STEAM_LAG_MIN_SYNC_SHARP
+        and (drift_ok or vel_ok)
+        and STEAM_LAG_MIN_ODDS <= candidate.odds <= STEAM_LAG_MAX_ODDS
+    )
+    if not positive_lag:
+        return adverse_flag, False, None
+
+    parts = [f"sync_sharp={candidate.synchronous_sharp_count}"]
+    if candidate.sharp_prob_drift is not None and math.isfinite(
+        candidate.sharp_prob_drift
+    ):
+        parts.append(f"drift_pp={candidate.sharp_prob_drift * 100.0:+.2f}")
+    if vel is not None and math.isfinite(vel):
+        parts.append(f"vel_pp_15m={vel:+.2f}")
+    parts.append(f"odds={candidate.odds:.2f}")
+    return adverse_flag, True, ",".join(parts)
+
+
+def evaluate_selection_admission(  # noqa: C901 - 保留显式准入门禁步骤
     candidate: SelectionCandidate,
     *,
     k: float = DEFAULT_K_CONSERVATIVE,
     max_sharp_age_minutes: float = DEFAULT_MAX_SHARP_AGE_MINUTES,
     adverse_drift_threshold: float = DEFAULT_ADVERSE_DRIFT_THRESHOLD,
+    max_confirmed_age_seconds: float = DEFAULT_MAX_CONFIRMED_AGE_SECONDS,
+    adverse_velocity_threshold: float = DEFAULT_ADVERSE_VELOCITY_THRESHOLD_PP_PER_15M,
     allow_soft_anchor: bool = False,
 ) -> AdmissionDecision:
     """
@@ -247,6 +346,15 @@ def evaluate_selection_admission(  # noqa: C901
     固定整数让球线若为尖锐盘顺向支持（``sharp_prob_drift >= 0``），视为
     正常跨线错价；若尖锐盘逆向大幅下跌（``<= -threshold``）且竞彩未跟调，
     则以 ``adverse_selection_stale_trap`` 拦截。
+
+    在 ``use_confirmed_menu_policy=True``（``confirmed_menu_5m``）模式下：
+    - 要求本机 ``0 <= confirmed_age_seconds <= max_confirmed_age_seconds``；
+    - 源端 ``published_at`` 保持未变不触发 ``stale_source_change``；
+    - 尖锐漂移 ``<= -adverse_drift_threshold`` 或速度
+      ``<= -adverse_velocity_threshold`` 且未跟调时以
+      ``adverse_selection_stale_trap`` 硬拦；
+    - 满足同步尖锐顺向急跌 + 主流低 FLB 赔率带 + ``ev_lower > 0`` 且准入通过
+      时标注 ``positive_steam_lag = True``。
     """
     decision_utc = _require_aware_utc(candidate.decision_clock, "decision_clock")
     quote_utc = _require_aware_utc(candidate.quote_observed_at, "quote_observed_at")
@@ -269,6 +377,12 @@ def evaluate_selection_admission(  # noqa: C901
         reasons.append("unconfirmed_identity")
     if quote_utc > effective_cutoff:
         reasons.append("lookahead_rejected")
+    if candidate.use_confirmed_menu_policy:
+        confirm_err = _check_confirmed_menu_age(
+            candidate.confirmed_age_seconds, max_confirmed_age_seconds
+        )
+        if confirm_err is not None:
+            reasons.append(confirm_err)
     if candidate.competition_tier == "non_core" and candidate.anchor_tier in (
         "soft_only",
         "none",
@@ -286,24 +400,23 @@ def evaluate_selection_admission(  # noqa: C901
     elif candidate.sharp_quote_age_minutes > max_sharp_age_minutes:
         reasons.append("quote_stale")
 
-    adverse_flag = False
-    if candidate.sharp_prob_drift is not None and not math.isfinite(
-        candidate.sharp_prob_drift
-    ):
-        reasons.append("drift_invalid")
-    elif (
-        candidate.sharp_prob_drift is not None
-        and candidate.sharp_prob_drift <= -adverse_drift_threshold
-        and not candidate.jc_repriced
-    ):
-        adverse_flag = True
-        reasons.append("adverse_selection_stale_trap")
+    adverse_flag, positive_steam_lag, steam_lag_note = _evaluate_steam_and_adverse(
+        candidate,
+        adverse_drift_threshold=adverse_drift_threshold,
+        adverse_velocity_threshold=adverse_velocity_threshold,
+        reasons=reasons,
+    )
 
     if ev_lower <= 0.0:
         reasons.append("ev_lower_non_positive")
 
+    admitted = len(reasons) == 0
+    if not admitted:
+        positive_steam_lag = False
+        steam_lag_note = None
+
     return AdmissionDecision(
-        admitted=len(reasons) == 0,
+        admitted=admitted,
         reason_codes=tuple(reasons),
         p_point=round(candidate.p_point, 6),
         sigma_p=round(candidate.sigma_p, 6),
@@ -311,6 +424,8 @@ def evaluate_selection_admission(  # noqa: C901
         ev_point=round(ev_point, 6),
         ev_lower=round(ev_lower, 6),
         adverse_selection_flag=adverse_flag,
+        positive_steam_lag=positive_steam_lag,
+        steam_lag_note=steam_lag_note,
     )
 
 
