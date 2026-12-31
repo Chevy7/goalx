@@ -145,6 +145,9 @@ class DecisionEvidence:
     received_ms: int
     confirmed_ms: int | None
     ticket_accepted_ms: None = None
+    synchronous_sharp_count: int = 0
+    sharp_velocity_pp_per_15m: float | None = None
+    positive_steam_lag: bool = False
 
 
 #: 缺省政策：价龄阈值沿用现行 HAD 深链口径（quote_evidence.DEFAULT_FRESHNESS_SECONDS）。
