@@ -1,49 +1,6 @@
+import type { PolymarketMarkoutLab } from "../../api/goalx";
 import { TABULAR_NUMS } from "../../lib/ui";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../ui/table";
-
-export interface MarkoutModeSummaryInput {
-	mode: string;
-	fill_count: number;
-	sniped_fills: number;
-	turnover_usdc: number;
-	mean_markout_10s?: number | null | undefined;
-	cumulative_markout_10s_usdc: number;
-	mean_markout_60s?: number | null | undefined;
-	cumulative_markout_60s_usdc: number;
-	mean_markout_close?: number | null | undefined;
-	cumulative_markout_close_usdc: number;
-}
-
-export interface MarkoutFillInput {
-	mode: string;
-	market_id: string;
-	side: string;
-	filled_at: string;
-	fill_price: number;
-	size_usdc: number;
-	fee_cost: number;
-	markout_10s?: number | null | undefined;
-	markout_60s?: number | null | undefined;
-	markout_close?: number | null | undefined;
-	sniped: boolean;
-	trigger_reason: string;
-	trade_id?: string | null | undefined;
-}
-
-export interface PolymarketMarkoutLabInput {
-	status: string;
-	market_id?: string | null | undefined;
-	as_of: string;
-	cancel_latency_seconds: number;
-	reaction_delay_seconds: number;
-	recorded_frame_count?: number | undefined;
-	recorded_trade_count?: number | undefined;
-	maker: MarkoutModeSummaryInput;
-	taker: MarkoutModeSummaryInput;
-	auto_pull_counts?: Readonly<Record<string, number>> | undefined;
-	fills?: readonly MarkoutFillInput[] | undefined;
-	note?: string | undefined;
-}
 
 function fmtSignedEdge(value: number | null | undefined): string {
 	if (value === null || value === undefined || !Number.isFinite(value)) return "—";
@@ -65,7 +22,7 @@ export function PolymarketMarkoutLabPanel({
 	isPending = false,
 	isError = false,
 }: {
-	report: PolymarketMarkoutLabInput | null | undefined;
+	report: PolymarketMarkoutLab | null | undefined;
 	isPending?: boolean | undefined;
 	isError?: boolean | undefined;
 }) {

@@ -394,3 +394,27 @@ def test_sharp_nowcaster_soft_only_deadband_and_kernel_wiring() -> None:
     assert solved.nowcast.synchronous_sharp_count == 3
     assert solved.nowcast.filtered_future_quotes == 1
     assert solved.nowcast.latent_ah_prob == ref.latent_ah_prob
+
+
+def test_sharp_nowcaster_stationary_cross_book_spread_is_not_synchronous() -> None:
+    """Two sharp families each emitting 1 stationary quote >0.5pp apart != sync move."""
+    t_30 = _CUT - timedelta(minutes=30)
+    t_15 = _CUT - timedelta(minutes=15)
+    # Pinnacle quotes 0.50 once; Crown quotes 0.53 once (3pp static spread, no move).
+    ah_static = (
+        BookLineQuote("srct:ah:47", -0.5, *_fair_line_odds(0.500), t_30),
+        BookLineQuote("srct:ah:3", -0.5, *_fair_line_odds(0.530), t_15),
+    )
+    q_1x2_static = (
+        Book1X2Quote("srct:1x2:177", 2.00, 3.40, 3.80, t_30),
+        Book1X2Quote("srct:1x2:545", 1.86, 3.50, 4.20, t_15),
+    )
+    ou_static = (
+        BookLineQuote("srct:ou:47", 2.5, *_fair_line_odds(0.490), t_30),
+        BookLineQuote("srct:ou:3", 2.5, *_fair_line_odds(0.525), t_15),
+    )
+    now = run_sharp_nowcaster(
+        q_1x2_static, ah_static, ou_static, cutoff=_CUT, window_minutes=60.0
+    )
+    assert now.synchronous_sharp_count == 0
+    assert set(now.active_sharp_families) == {"pinnacle", "crown_fallback"}

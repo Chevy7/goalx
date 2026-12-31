@@ -283,6 +283,67 @@ def test_replay_returns_insufficient_tape_when_empty() -> None:
     assert summary.auto_pulls == ()
 
 
+def test_replay_filters_post_kickoff_sharp_quotes() -> None:
+    """Post-kickoff sharp jump sentinel must not alter maker/taker replay outputs."""
+    ko = datetime(2026, 12, 31, 20, 0, tzinfo=UTC)
+    mid = "mkt-pit-ko"
+    t_120 = ko - timedelta(minutes=120)
+    t_100 = ko - timedelta(minutes=100)
+    t_post = ko + timedelta(minutes=5)
+
+    pre_sharp = [
+        SharpTimelinePoint(
+            observed_at=t_120, fair_prob=0.50, sharp_velocity_pp_per_15m=0.0
+        ),
+        SharpTimelinePoint(
+            observed_at=t_100, fair_prob=0.50, sharp_velocity_pp_per_15m=0.0
+        ),
+    ]
+    with_post_jump = [
+        *pre_sharp,
+        SharpTimelinePoint(
+            observed_at=t_post,
+            fair_prob=0.85,
+            sharp_velocity_pp_per_15m=20.0,
+            synchronous_sharp_count=3,
+        ),
+    ]
+    frames = [
+        _book(mid, t_120, 0.48, 0.52),
+        _book(mid, t_100, 0.48, 0.52),
+        _book(mid, t_post, 0.48, 0.52),
+        _book(mid, t_post + timedelta(seconds=10), 0.49, 0.53),
+    ]
+    trades = [
+        _trade(mid, "tr-post", "sell", 0.49, 100.0, t_post + timedelta(seconds=1)),
+    ]
+    cfg = MakerTakerReplayConfig(
+        cancel_latency_seconds=3.0,
+        reaction_delay_seconds=2.0,
+        velocity_pull_threshold_pp_per_15m=1.5,
+        taker_velocity_threshold_pp_per_15m=2.0,
+    )
+    base = replay_maker_taker_markout(
+        market_id=mid,
+        kickoff_utc=ko,
+        frames=frames,
+        trades=trades,
+        sharp_timeline=pre_sharp,
+        config=cfg,
+    )
+    polluted = replay_maker_taker_markout(
+        market_id=mid,
+        kickoff_utc=ko,
+        frames=frames,
+        trades=trades,
+        sharp_timeline=with_post_jump,
+        config=cfg,
+    )
+    assert polluted == base
+    assert polluted.auto_pull_counts["sharp_velocity_auto_pull"] == 0
+    assert polluted.taker.fill_count == 0
+
+
 def test_replay_quote_both_sides_and_taker_fee_deduction() -> None:
     ko = datetime(2026, 12, 31, 20, 0, tzinfo=UTC)
     mid = "mkt-both-sides"
@@ -622,3 +683,200 @@ def test_venue_routing_api_assembles_all_three_venues(tmp_path) -> None:
         )
         assert early.status_code == 200
         assert early.json()["polymarket"]["listed"] is False
+
+
+def test_venue_routing_wires_kernel_tau_fair_probs_and_velocity_pull(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Live wiring: tau<=2.15 shield, sharp fair_probs_90m, and velocity_pull."""
+    import json
+    import sqlite3
+
+    from fastapi.testclient import TestClient
+
+    from goalx_backend.data import pool as pool_store
+    from goalx_backend.evaluation import live_pricing
+    from goalx_backend.main import create_app
+    from goalx_backend.modelling.score_matrix import ScoreMatrix
+
+    settings, fid, now = _seed_three_venue_fixture(tmp_path)
+    # Seed a low-draw-share, high-draw-prob fixture (p_d=0.30, s_d=0.25 -> r_d=1.20)
+    # which ONLY triggers anti_draw_shield when expected_total_goals <= 2.15 is passed
+    # (because p_d=0.30 < 0.31 fallback threshold when expected_total_goals is None).
+    conn = sqlite3.connect(str(settings.db_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        pid = pool_store.pool_period_id(conn, "pick9", "26190")
+        assert pid is not None
+        conn.execute(
+            "DELETE FROM public_shares WHERE pool_period_id = ?",
+            (pid,),
+        )
+        pool_store.ingest_measured_public_shares(
+            conn,
+            pid,
+            [
+                pool_store.PoolShareInput(
+                    match_seq=3, shares={"3": 0.40, "1": 0.25, "0": 0.35}
+                )
+            ],
+            source="test_feed_shield",
+            captured_at=now.isoformat(),
+            raw_payload_sha256="shield123",
+        )
+        forecast_payload = {
+            "lambda_home": 1.0,
+            "lambda_away": 1.0,
+            "matrix": [[0.30, 0.34], [0.36, 0.0]],
+        }
+        conn.execute(
+            "UPDATE forecasts SET payload = ? WHERE fixture_id = ?",
+            (json.dumps(forecast_payload), fid),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    sharp_had = {"h": 0.48, "d": 0.24, "a": 0.28}
+    grid = [[0.0] * 11 for _ in range(11)]
+    grid[1][0] = 0.48
+    grid[0][0] = 0.24
+    grid[0][1] = 0.28
+    sharp_matrix = ScoreMatrix(
+        grid=tuple(tuple(r) for r in grid), lam_home=0.48, lam_away=0.28
+    )
+
+    monkeypatch.setattr(
+        live_pricing,
+        "solve_fixture_routing_kernel",
+        lambda *_a, **_kw: (sharp_had, sharp_matrix, 2.05, 1.8),
+    )
+
+    app = create_app(settings=settings)
+    with TestClient(app) as client:
+        # 120m before kickoff (outside [55, 80] lineup window) -> velocity_pull!
+        resp = client.get(
+            f"/api/v1/fixtures/{fid}/venue-routing",
+            params={"as_of": (now + timedelta(minutes=1)).isoformat()},
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["pool"]["anti_draw_verdict"] == "anti_draw_shield"
+        assert data["polymarket"]["maker_status"] == "velocity_pull"
+        # Sharp fair_probs_90m wired into synthesize_90m_3way_group -> net_edge_500 set
+        assert data["polymarket"]["net_edge_500"] is not None
+        assert data["polymarket"]["net_edge_500"] == pytest.approx(0.07, abs=1e-4)
+
+        # Inside [55, 80] lineup window (ko is 18:00Z -> 16:50Z is 70m before ko)
+        resp_lineup = client.get(
+            f"/api/v1/fixtures/{fid}/venue-routing",
+            params={"as_of": (now + timedelta(hours=6, minutes=50)).isoformat()},
+        )
+        assert resp_lineup.status_code == 200
+        assert resp_lineup.json()["polymarket"]["maker_status"] == "lineup_window_pull"
+
+
+def test_fixture_research_wires_sharp_score_matrix_to_derivatives(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """get_fixture_research passes sharp score_matrix to ou_90m/to_advance only."""
+    from fastapi.testclient import TestClient
+
+    from goalx_backend.data.corpus_store import CorpusStore
+    from goalx_backend.evaluation import live_pricing
+    from goalx_backend.main import create_app
+    from goalx_backend.modelling.score_matrix import ScoreMatrix
+
+    settings, fid, now = _seed_three_venue_fixture(tmp_path)
+    store = CorpusStore(settings.corpus_root)
+    ou_rules = (
+        "90 minutes regular time plus stoppage time. Over 2.5 total goals. "
+        "Extra time and penalties do not count."
+    )
+    adv_rules = "Team to advance to the next round including extra time and penalties."
+    out_rules = "Team to win the tournament outright."
+    t1 = now + timedelta(seconds=10)
+    extra_records = [
+        pm.build_market_record(
+            market_id="pm-ou-25",
+            title="Bayern vs Dortmund Over 2.5 goals",
+            rules_text=ou_rules,
+            observed_at=t1,
+            outcome=None,
+        ),
+        pm.build_market_record(
+            market_id="pm-adv",
+            title="Which team will advance: Bayern?",
+            rules_text=adv_rules,
+            observed_at=t1,
+            outcome=None,
+        ),
+        pm.build_market_record(
+            market_id="pm-out",
+            title="Will Bayern win the Champions League champion title?",
+            rules_text=out_rules,
+            observed_at=t1,
+            outcome=None,
+        ),
+    ]
+    extra_books = [
+        pm.OrderbookSnapshot(
+            market_id=mid,
+            observed_at=t1,
+            bids=(pm.OrderbookLevel(price=0.44, size_usdc=600.0),),
+            asks=(pm.OrderbookLevel(price=0.46, size_usdc=600.0),),
+        )
+        for mid in ("pm-ou-25", "pm-adv", "pm-out")
+    ]
+    pm.record_polymarket_snapshots(
+        store,
+        markets=extra_records,
+        orderbooks=extra_books,
+        trades=[],
+        fixture_ids={"pm-ou-25": fid, "pm-adv": fid, "pm-out": fid},
+        observed_at=t1,
+        disk_free_fn=lambda _p: 50 * 1024**3,
+    )
+    store.close()
+
+    grid = [[0.0] * 11 for _ in range(11)]
+    grid[2][1] = 0.55  # 3 goals (> 2.5) and home win
+    grid[1][0] = 0.25  # 1 goal (<= 2.5) and home win
+    grid[1][1] = 0.20  # 2 goals (<= 2.5) and draw
+    sharp_matrix = ScoreMatrix(
+        grid=tuple(tuple(r) for r in grid), lam_home=0.48, lam_away=0.28
+    )
+    sharp_had = dict(sharp_matrix.had())
+
+    monkeypatch.setattr(
+        live_pricing,
+        "solve_fixture_research_kernel",
+        lambda *_a, **_kw: (sharp_had, sharp_matrix, 2.7, 0.4),
+    )
+
+    app = create_app(settings=settings)
+    with TestClient(app) as client:
+        resp = client.get(
+            f"/api/v1/fixtures/{fid}/research",
+            params={"as_of": (now + timedelta(minutes=1)).isoformat()},
+        )
+        assert resp.status_code == 200
+        by_id = {m["market_id"]: m for m in resp.json()["polymarket_shadow"]}
+        ou = by_id["pm-ou-25"]
+        assert ou["contract_semantics"] == "ou_90m"
+        assert ou["fair_contract_prob"] == pytest.approx(0.55, abs=1e-4)
+        assert ou["net_edge"] == pytest.approx(0.09, abs=1e-4)
+        assert ou["scoring_eligible"] is True
+
+        adv = by_id["pm-adv"]
+        assert adv["contract_semantics"] == "to_advance"
+        assert adv["fair_contract_prob"] is not None
+        assert adv["fair_prob_ci"] is not None
+        assert adv["net_edge"] is not None
+        assert adv["scoring_eligible"] is True
+
+        # G2 = Option A: outright stays strictly diagnostic-only
+        out = by_id["pm-out"]
+        assert out["contract_semantics"] == "outright"
+        assert out["net_edge"] is None
+        assert out["scoring_eligible"] is False

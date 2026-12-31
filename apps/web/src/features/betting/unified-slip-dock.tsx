@@ -551,8 +551,8 @@ export function UnifiedSlipDock() {
 				sharp_velocity_pp_per_15m: 0,
 				is_open: true,
 				parlay_eligible: val.parlay_eligible,
-				adverse_selection_trap: false,
-				anchor_tier: "pinnacle" as const,
+				adverse_selection_trap: val.reasons.includes("adverse_selection_stale_trap"),
+				anchor_tier: "none" as const,
 			},
 		];
 	});

@@ -391,6 +391,95 @@ def test_public_shares_upgrade_migrates_legacy_check_constraint(tmp_path) -> Non
         conn.close()
 
 
+def test_public_shares_upgrade_recovers_from_interrupted_migration(tmp_path) -> None:
+    """Leftover public_shares__new from an interrupted upgrade must be dropped."""
+    from goalx_backend.migrations import ensure_v80_post_iteration_schema
+    from goalx_backend.storage_schemas import (
+        _ensure_catalog_v1_additive_columns,
+        connect_domain,
+    )
+
+    for use_strict in (True, False):
+        db_path = tmp_path / (
+            "interrupted_strict.sqlite" if use_strict else "interrupted_legacy.sqlite"
+        )
+        conn = (
+            connect_domain("catalog", db_path)
+            if use_strict
+            else sqlite3.connect(str(db_path))
+        )
+        try:
+            suffix = " STRICT" if use_strict else ""
+            conn.execute(
+                "CREATE TABLE pool_periods ("
+                " id INTEGER PRIMARY KEY, market_code TEXT NOT NULL,"
+                " period_no TEXT NOT NULL, sales_deadline TEXT,"
+                f" UNIQUE (market_code, period_no)){suffix}"
+            )
+            conn.execute(
+                "CREATE TABLE public_shares ("
+                " id INTEGER PRIMARY KEY,"
+                " pool_period_id INTEGER NOT NULL REFERENCES pool_periods(id),"
+                " match_seq INTEGER NOT NULL,"
+                " selection_code TEXT NOT NULL,"
+                " share REAL NOT NULL,"
+                " origin TEXT NOT NULL CHECK (origin IN ('estimated', 'published')),"
+                " source TEXT NOT NULL,"
+                " captured_at TEXT NOT NULL, meta TEXT,"
+                " UNIQUE (pool_period_id, match_seq, selection_code,"
+                "  origin, source, captured_at)"
+                f"){suffix}"
+            )
+            # Simulate leftover staging table from a crashed earlier migration.
+            conn.execute("CREATE TABLE public_shares__new (junk INTEGER)")
+            conn.execute(
+                "INSERT INTO pool_periods (id, market_code, period_no, sales_deadline)"
+                " VALUES (1, 'ttt14', '26190', '2026-12-31T13:30:00Z')"
+            )
+            conn.execute(
+                "INSERT INTO public_shares"
+                " (id, pool_period_id, match_seq, selection_code, share,"
+                "  origin, source, captured_at)"
+                " VALUES (11, 1, 2, '1', 0.31, 'estimated', 'legacy',"
+                "  '2026-12-31T10:00:00Z')"
+            )
+            conn.commit()
+
+            if use_strict:
+                _ensure_catalog_v1_additive_columns(conn)
+            else:
+                # Minimal tables referenced by ensure_v80_post_iteration_schema
+                for tbl, cols in (
+                    ("source_match_links", "id INTEGER PRIMARY KEY"),
+                    (
+                        "sale_statuses",
+                        "id INTEGER PRIMARY KEY, sale_state TEXT, observed_at TEXT",
+                    ),
+                    ("pool_matches", "id INTEGER PRIMARY KEY, source_match_id TEXT"),
+                    ("bet_slips", "id INTEGER PRIMARY KEY"),
+                    ("pool_picks", "id INTEGER PRIMARY KEY"),
+                    ("bets", "id INTEGER PRIMARY KEY"),
+                ):
+                    conn.execute(f"CREATE TABLE {tbl} ({cols})")
+                ensure_v80_post_iteration_schema(conn)
+            conn.commit()
+
+            rows = conn.execute(
+                "SELECT id, origin, share FROM public_shares ORDER BY id"
+            ).fetchall()
+            assert [(r[0], r[1], r[2]) for r in rows] == [(11, "estimated", 0.31)]
+            strict_flag = conn.execute(
+                "SELECT strict FROM pragma_table_list WHERE name = 'public_shares'"
+            ).fetchone()[0]
+            assert strict_flag == (1 if use_strict else 0)
+            leftover = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name = 'public_shares__new'"
+            ).fetchone()
+            assert leftover is None
+        finally:
+            conn.close()
+
+
 # ---- P1 structural crowd-bias model (Seam 1 pure functions) ----
 
 

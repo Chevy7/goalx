@@ -1098,6 +1098,7 @@ def _ensure_public_shares_measured_origin(conn: sqlite3.Connection) -> None:
     ).fetchone()
     if row is None or "'measured'" in str(row[0] or ""):
         return
+    conn.execute("DROP TABLE IF EXISTS public_shares__new")
     conn.execute(
         "CREATE TABLE public_shares__new (\n"
         "    id INTEGER PRIMARY KEY,\n"

@@ -40,7 +40,13 @@ export function ParlayOptimizeHints({ crossPoolChecks, matchedParlays }: ParlayO
 							<Shuffle className="size-3 shrink-0" aria-hidden="true" />
 							{check.has_dominant_synthetic ? "合成路线占优" : "直购路线占优"}
 						</span>
-						<span className={check.has_dominant_synthetic ? "font-mono font-medium text-profit" : "font-mono"}>
+						<span
+							className={
+								check.has_dominant_synthetic && check.advantage_yuan > 0
+									? "font-mono font-medium text-profit"
+									: "font-mono"
+							}
+						>
 							{check.advantage_yuan >= 0 ? "+" : ""}¥{check.advantage_yuan.toFixed(2)}
 						</span>
 					</div>
@@ -84,7 +90,7 @@ export function ParlayOptimizeHints({ crossPoolChecks, matchedParlays }: ParlayO
 							</span>
 						) : null}
 						<span className="text-muted-foreground">红线 ≥ {parlay.walk_away_joint_odds_floor.toFixed(2)}</span>
-						<span className="font-medium text-profit">
+						<span className={parlay.after_tax_ev_lower > 0 ? "font-medium text-profit" : "font-medium text-foreground"}>
 							税后 EV {parlay.after_tax_ev_lower * 100 >= 0 ? "+" : ""}
 							{(parlay.after_tax_ev_lower * 100).toFixed(2)}%
 						</span>

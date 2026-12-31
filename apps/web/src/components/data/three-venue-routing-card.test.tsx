@@ -63,6 +63,50 @@ test("ThreeVenueRoutingCard renders Ex-E10 Jingcai stopped, Pool split-30/ghost,
 	expect(screen.getByTestId("routing-pool-ghost")).toHaveTextContent("虚热鬼场");
 	expect(screen.getByTestId("routing-pm-maker-status")).toHaveTextContent("首发窗自动撤单");
 	expect(screen.getByTestId("routing-pm-merge-arb")).toHaveTextContent("+2.00pp");
+	expect(screen.getByTestId("routing-pm-merge-arb")).toHaveClass("text-profit");
+	expect(screen.getByTestId("routing-pool-antidraw")).not.toHaveClass("text-positive");
+	expect(screen.getByTestId("routing-pool-antidraw")).toHaveClass("text-info");
+});
+
+test("ThreeVenueRoutingCard uses neutral/sale-open styling for non-EV statuses", () => {
+	render(
+		<ThreeVenueRoutingCard
+			routing={{
+				fixture_id: 43,
+				match_code: "周四002",
+				home_team: "阿森纳",
+				away_team: "切尔西",
+				competition: "英超",
+				kickoff_utc: "2026-12-31T20:00:00+00:00",
+				as_of: "2026-12-31T18:00:00+00:00",
+				recommended_primary_venue: "jingcai",
+				summary_reason: "在售但合成无正优势",
+				jingcai: {
+					listed: true,
+					sale_state: "on_sale",
+					is_single: true,
+					cross_pool_route: "dominant_synthetic_route",
+					cross_pool_advantage_yuan: 0,
+					note: "竞彩开列中",
+				},
+				pool: {
+					listed: false,
+					is_ghost_favorite: false,
+					note: "未入期",
+				},
+				polymarket: {
+					listed: false,
+					market_count: 0,
+					comparable_to_90m_had: false,
+					lag_status: "unavailable",
+					maker_status: "unavailable",
+					note: "无快照",
+				},
+			}}
+		/>,
+	);
+	expect(screen.getByText("在售")).toHaveClass("text-sale-open");
+	expect(screen.getByTestId("routing-cross-pool-badge")).not.toHaveClass("text-profit");
 });
 
 test("ThreeVenueRoutingCard renders honest empty state when routing is absent", () => {

@@ -932,6 +932,7 @@ def ensure_v80_post_iteration_schema(conn: sqlite3.Connection) -> None:
     if public_shares_row is not None and "'measured'" not in str(
         public_shares_row[0] or ""
     ):
+        conn.execute("DROP TABLE IF EXISTS public_shares__new")
         conn.execute(
             "CREATE TABLE public_shares__new (\n"
             "    id INTEGER PRIMARY KEY,\n"

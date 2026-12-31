@@ -221,6 +221,25 @@ def test_due_pre_salestop_prematch_lead_boundaries(
     )
 
 
+def test_pre_salestop_helpers_reject_naive_datetimes() -> None:
+    naive_ko = datetime(2026, 12, 26, 5, 0)
+    naive_stop = datetime(2026, 12, 26, 4, 0)
+    naive_now = datetime(2026, 12, 26, 3, 50)
+    aware_ko = naive_ko.replace(tzinfo=UTC)
+    aware_stop = naive_stop.replace(tzinfo=UTC)
+
+    with pytest.raises(ValueError, match="kickoff_utc"):
+        srct_prematch.pre_salestop_lineup_feasible(naive_ko, aware_stop)
+    with pytest.raises(ValueError, match="salestop_utc"):
+        srct_prematch.pre_salestop_lineup_feasible(aware_ko, naive_stop)
+    with pytest.raises(ValueError, match="kickoff_utc"):
+        srct_prematch.pre_salestop_prematch_schedule(naive_ko, aware_stop)
+    with pytest.raises(ValueError, match="salestop_utc"):
+        srct_prematch.pre_salestop_prematch_schedule(aware_ko, naive_stop)
+    with pytest.raises(ValueError, match="now_utc"):
+        srct_prematch.due_pre_salestop_prematch_lead(aware_ko, aware_stop, naive_now)
+
+
 # ---------------------------------------------------------------------------
 # Seam 2: Capture reason, reclassify_scope, silver normalization & deep build
 # ---------------------------------------------------------------------------
