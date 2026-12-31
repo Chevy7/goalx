@@ -542,7 +542,7 @@ def test_capture_face_requests_pinnacle_filter_and_stores(
     assert stats.requests_used == 1
     assert requests == [
         "https://api.prop-line.com/v1/sports/soccer_epl/odds"
-        "?markets=h2h&bookmakers=pinnacle"
+        "?markets=h2h%2Cspreads%2Ctotals&bookmakers=pinnacle"
     ]
     assert stats.ingest.snapshots == 3  # 仅 pinnacle 一书三向
     sources = {

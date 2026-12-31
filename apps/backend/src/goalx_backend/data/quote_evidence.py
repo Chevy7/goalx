@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import contextlib
+import math
 import sqlite3
 import time
 from collections.abc import Callable, Generator, Iterable, Sequence
@@ -58,6 +59,8 @@ SRCT_MARKET = "1x2"
 # 源T 1x2d 百家行主锚（bookmaker 字典 space=1x2；sharp 锚活路径，票75
 # 收盘锚同书）。原票 75 段内定义，票 02 上移至读侧常量区（消费在桥+锚）
 SRCT_PINNACLE_BOOK = "srct:1x2:177"
+SRCT_PINNACLE_AH_BOOK = "srct:ah:47"
+SRCT_PINNACLE_OU_BOOK = "srct:ou:47"
 # had 判定 EU 段新鲜度门（票 02 人裁决默认）：corpus 行 admitted = 本机
 # 观测年龄 ≤60min，替代 odds_api 快照新鲜度语义；pair-gap（300s 两源时差
 # 门）对 corpus 行不适用——srct 的 price-since（published_at）跨日不动，
@@ -2319,6 +2322,8 @@ def _srct_pinnacle_asof(
 
 #: 哨兵第二源腿的快照源标签（票 34：propline 采集面的 pinnacle-only 写入）
 PROPLINE_PINNACLE_SOURCE = "propline:pinnacle"
+LineMarket = propline_proof.LineMarket
+LineQuote = propline_proof.LineQuote
 
 
 def propline_pinnacle_closing_triplet(
@@ -2330,6 +2335,113 @@ def propline_pinnacle_closing_triplet(
 ) -> tuple[float, float, float] | None:
     """同一归档观测的最后完整组，仅限断点诊断。"""
     return propline_proof.closing(conn, fixture_id, kickoff_utc, raw_root)
+
+
+def propline_pinnacle_closing_line(
+    conn: sqlite3.Connection,
+    fixture_id: int,
+    kickoff_utc: str,
+    *,
+    market: propline_proof.LineMarket,
+    raw_root: Path | None = None,
+) -> propline_proof.LineQuote | None:
+    """Certified pre-kickoff ``propline:pinnacle`` AH/OU line quote for sentinel."""
+    return propline_proof.closing_line(
+        conn, fixture_id, kickoff_utc, market, root=raw_root
+    )
+
+
+def propline_pinnacle_asof_had(
+    conn: sqlite3.Connection,
+    fixture_id: int,
+    as_of_utc: datetime,
+    *,
+    max_age_seconds: float = EU_AGE_MAX_SECONDS,
+    raw_root: Path | None = None,
+) -> tuple[float, float, float] | None:
+    """Certified pre-cutoff ``propline:pinnacle`` 1X2 triplet for grayscale outage."""
+    return propline_proof.asof_triplet(
+        conn, fixture_id, as_of_utc, max_age_seconds=max_age_seconds, root=raw_root
+    )
+
+
+def _to_line_quote(
+    market: LineMarket, event: tuple[Any, ...] | None
+) -> LineQuote | None:
+    if event is None or any(val is None for val in event):
+        return None
+    raw_line, raw_hw, raw_aw = float(event[0]), float(event[1]), float(event[2])
+    if not (
+        math.isfinite(raw_line) and math.isfinite(raw_hw) and math.isfinite(raw_aw)
+    ):
+        return None
+    if raw_hw <= 0.0 or raw_aw <= 0.0:
+        return None
+    if market == "ah":
+        norm_line = -raw_line if raw_line != 0.0 else 0.0
+    elif raw_line <= 0.0:
+        return None
+    else:
+        norm_line = raw_line
+    return LineQuote(
+        market=market,
+        line=norm_line,
+        side_a_odds=round(1.0 + raw_hw, 4),
+        side_b_odds=round(1.0 + raw_aw, 4),
+    )
+
+
+def srct_pinnacle_line_closing(
+    con: duckdb.DuckDBPyConnection,
+    home: str,
+    away: str,
+    kickoff_utc: str,
+    *,
+    market: LineMarket,
+    sid: str | None = None,
+    allow_fallback: bool = False,
+) -> LineQuote | None:
+    """
+    Read pre-kickoff Source T ``cid47`` AH/OU closing quote (GoalX sign convention).
+
+    Source T AH ``line`` uses inverted sign relative to GoalX/PropLine (``+0.75``
+    means home gives ``0.75`` goals), so it is negated to ``-0.75``. Source T HK
+    net waters convert to decimal odds via ``1.0 + water``.
+    """
+    if market not in ("ah", "ou"):
+        return None
+    book_id = SRCT_PINNACLE_AH_BOOK if market == "ah" else SRCT_PINNACLE_OU_BOOK
+    try:
+        cutoff = parse_ts(kickoff_utc)
+        resolved_sid = sid
+        if resolved_sid is None:
+            if not allow_fallback:
+                return None
+            resolved_sid = _resolve_sid_fallback(
+                con, home, away, fx_store.beijing_naive(kickoff_utc)
+            )
+        if resolved_sid is None:
+            return None
+        base = (
+            "sid = ? AND market = ? AND bookmaker_id = ?"
+            " AND published_at <= ? AND observed_at <= ?"
+        )
+        params: list[object] = [resolved_sid, market, book_id, cutoff, cutoff]
+        event = con.execute(
+            f"""
+            SELECT line, home_water, away_water FROM odds_change_event
+            WHERE {base} AND NOT {far_rows.FAR_EVENT_SQL}
+            ORDER BY published_at DESC LIMIT 1
+            """,  # noqa: S608 base=模块内常量拼装的筛选子句，值全参数绑定
+            params,
+        ).fetchone()
+        far_rows.note_isolated(
+            resolved_sid, _count_far(con, base, params), where="srct_pinnacle_line"
+        )
+    except (duckdb.Error, ValueError) as exc:
+        logger.warning("srct line closing query degraded: {}", exc)
+        return None
+    return _to_line_quote(market, event)
 
 
 def assert_odds_change_event_view(con: duckdb.DuckDBPyConnection) -> None:

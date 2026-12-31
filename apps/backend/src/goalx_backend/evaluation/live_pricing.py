@@ -13,8 +13,10 @@ import sqlite3
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Protocol
 
+from goalx_backend import odds_math as om
 from goalx_backend.betting import decision, saleable
 from goalx_backend.betting.decision import build_market_bundle
 from goalx_backend.data import (
@@ -36,6 +38,7 @@ from goalx_backend.data.selection import (
     CanonicalSelectionValuation as Priced,
 )
 from goalx_backend.data.selection import (
+    DiagnosticMarketReference,
     Market,
     Selection,
     Unpriced,
@@ -58,6 +61,7 @@ _CROSS_LINE_DIFF_MIN = 0.15
 _CROSS_LINE_DIFF_MAX = 0.85
 _TRAJECTORY_MAX_POINTS = 48
 _RESEARCH_TIMELINE_MAX_POINTS = 120
+PROPLINE_OUTAGE_BLOCKING_REASON = "srct_outage_propline_reference"
 
 
 class ResearchViewTarget[TLab, TTimeline, TAnchor, TCard](Protocol):
@@ -336,6 +340,13 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
             cuts[sid] = min(cut, cuts.get(sid, cut))
     sids = sorted({s for s in sid_by_fx.values() if s})
     if not sids:
+        for row in rows:
+            attach_propline_outage_diagnostic(
+                conn,
+                row,
+                as_of_utc=as_of_utc,
+                salestop_utc=_salestop_from_kickoff(row.kickoff_utc),
+            )
         return
 
     seasons = quote_evidence.candidate_seasons_for_kickoffs(
@@ -383,6 +394,12 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
     for row in rows:
         sid = sid_by_fx.get(row.fixture_id)
         if sid is None:
+            attach_propline_outage_diagnostic(
+                conn,
+                row,
+                as_of_utc=as_of_utc,
+                salestop_utc=_salestop_from_kickoff(row.kickoff_utc),
+            )
             continue
         if sid in confirmed_sids:
             row.lineup_confirmed = True
@@ -402,6 +419,12 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
         else:
             inputs = intraday.get(row.fixture_id, markets_bulk.get(sid))
             if inputs is None:
+                attach_propline_outage_diagnostic(
+                    conn,
+                    row,
+                    as_of_utc=as_of_utc,
+                    salestop_utc=_salestop_from_kickoff(row.kickoff_utc),
+                )
                 continue
             salestop_utc = _salestop_from_kickoff(row.kickoff_utc)
             ko_utc = fx_store.kickoff_to_utc(row.kickoff_utc)
@@ -419,6 +442,12 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
                 allow_soft_fallback=True,
             )
             if kernel is None:
+                attach_propline_outage_diagnostic(
+                    conn,
+                    row,
+                    as_of_utc=as_of_utc,
+                    salestop_utc=salestop_utc,
+                )
                 continue
         comp_tier = classify_competition_liquidity_tier(row.competition, row.tier)
         row.competition_liquidity_tier = comp_tier
@@ -608,6 +637,139 @@ def _attach_diagnostic_references(  # noqa: PLR0913 - explicit diagnostic contex
             if pair is not None and math.isfinite(pair[0]) and pair[0] > 1.0:
                 _append_diag("hhad", sel, hhad_goal_line, pair[0])
     row.valuations = fallback_rows
+
+
+def _build_outage_diag(
+    sel: str,
+    odd: float | None,
+    probs: dict[str, float],
+) -> DiagnosticMarketReference:
+    prob = probs.get(sel)
+    prob_pt = (
+        round(float(prob), 6)
+        if prob is not None and math.isfinite(prob) and 0.0 < prob < 1.0
+        else None
+    )
+    valid_odd = odd is not None and math.isfinite(odd) and odd > 1.0
+    delta_pct = (
+        round(prob_pt * odd - 1.0, 6)
+        if prob_pt is not None and valid_odd and odd is not None
+        else None
+    )
+    return DiagnosticMarketReference(
+        scope="diagnostic_only_never_actionable",
+        consensus_prob_point=prob_pt,
+        raw_price_delta_pct=delta_pct,
+        anchor_book_count=1,
+        blocking_reason_code=PROPLINE_OUTAGE_BLOCKING_REASON,
+        reference_source=quote_evidence.PROPLINE_PINNACLE_SOURCE,
+        outage_alert=True,
+    )
+
+
+def _outage_fallback_valuations(
+    fixture_id: int,
+    had_prices: dict[str, float | None],
+    probs: dict[str, float],
+    *,
+    as_of_utc: datetime,
+    effective_stop: datetime,
+) -> list[Selection]:
+    fallback_rows: list[Selection] = []
+    for sel in SELECTIONS:
+        odd = had_prices.get(sel)
+        if odd is None or not math.isfinite(odd) or odd <= 1.0:
+            continue
+        fallback_rows.append(
+            Unpriced(
+                status="unpriced",
+                fixture_id=fixture_id,
+                market_code="had",
+                selection_code=sel,
+                goal_line=None,
+                valuation_id=f"outage:{fixture_id}:had:{sel}:{odd}",
+                quote_version="propline-outage-diagnostic",
+                calibration_version=None,
+                policy_version=saleable.STRICT.version,
+                evidence_grade=EvidenceGrade.QUARANTINED,
+                model_version=calibrated.MODEL,
+                data_version="propline-outage-diagnostic",
+                decision_cutoff_utc=as_of_utc,
+                quote_published_at_utc=None,
+                local_received_at_utc=as_of_utc,
+                quote_confirmed_at_utc=None,
+                reference_anchor_at_utc=None,
+                effective_salestop_utc=effective_stop,
+                reasons=(PROPLINE_OUTAGE_BLOCKING_REASON,),
+                diagnostic_reference=_build_outage_diag(sel, odd, probs),
+            )
+        )
+    return fallback_rows
+
+
+def attach_propline_outage_diagnostic(
+    conn: sqlite3.Connection,
+    row: TodayFixtureView,
+    *,
+    as_of_utc: datetime,
+    salestop_utc: datetime | None = None,
+    max_age_seconds: float = quote_evidence.EU_AGE_MAX_SECONDS,
+    raw_root: Path | None = None,
+) -> bool:
+    """
+    G1 Option A: keep main kernel strictly ``Unpriced`` with read-only PropLine ref.
+
+    Fires only when an ``on_sale`` fixture has no priced ``CanonicalSelectionValuation``
+    (Source T outage/stale) AND holds a fresh, pre-cutoff, verified two-sided signed
+    ``propline:pinnacle`` 1X2 triplet. Never enters the Grade A executable denominator.
+    """
+    if row.had_quote is None or row.had_quote.sale_state != "on_sale":
+        return False
+    if any(isinstance(v, Priced) for v in row.valuations):
+        return False
+    triplet = quote_evidence.propline_pinnacle_asof_had(
+        conn,
+        row.fixture_id,
+        as_of_utc,
+        max_age_seconds=max_age_seconds,
+        raw_root=raw_root,
+    )
+    if triplet is None:
+        return False
+    probs = dict(zip(SELECTIONS, om.shin_implied(triplet), strict=True))
+    had_prices: dict[str, float | None] = {
+        "h": row.jc_odds.h,
+        "d": row.jc_odds.d,
+        "a": row.jc_odds.a,
+    }
+    row.ev = None
+    row.ev_interval = None
+    if row.valuations:
+        row.valuations = [
+            val.model_copy(
+                update={
+                    "diagnostic_reference": _build_outage_diag(
+                        val.selection_code, had_prices.get(val.selection_code), probs
+                    )
+                }
+            )
+            if isinstance(val, Unpriced) and val.market_code == "had"
+            else val
+            for val in row.valuations
+        ]
+        return True
+    effective_stop = salestop_utc if salestop_utc is not None else as_of_utc
+    fallback_rows = _outage_fallback_valuations(
+        row.fixture_id,
+        had_prices,
+        probs,
+        as_of_utc=as_of_utc,
+        effective_stop=effective_stop,
+    )
+    if not fallback_rows:
+        return False
+    row.valuations = fallback_rows
+    return True
 
 
 def _timeline_events(

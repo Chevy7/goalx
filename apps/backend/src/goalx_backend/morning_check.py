@@ -696,6 +696,23 @@ def check_prematch_snapshots(store: CorpusStore, *, now: datetime) -> CheckItem:
     )
 
 
+def _format_sentinel_line_part(axis: str, row: dict[str, Any]) -> tuple[str, str]:
+    status = str(row["status"])
+    metrics: dict[str, Any] = row["metrics"]
+    if axis in (
+        anchor_sentinel.AXIS_COVERAGE_SECOND_AH,
+        anchor_sentinel.AXIS_COVERAGE_SECOND_OU,
+    ):
+        metric = metrics.get("rate")
+        value = "" if metric is None else f" {float(metric):.3f}"
+        return status, f"{axis}={status}{value}(n={row['n_fixtures']})"
+    metric = metrics.get("mean")
+    value = "" if metric is None else f" {float(metric):.3f}"
+    mm = int(metrics.get("line_mismatch_count", 0))
+    mm_note = f" line_mismatch={mm}" if mm > 0 else ""
+    return status, f"{axis}={status}{value}{mm_note}(n={row['n_fixtures']})"
+
+
 def check_anchor_sentinel(conn: sqlite3.Connection, *, now: datetime) -> CheckItem:
     """
     项 20 断点哨兵（autoresearch 票 34，设计稿 13-sentinel-design §六）。
@@ -732,10 +749,26 @@ def check_anchor_sentinel(conn: sqlite3.Connection, *, now: datetime) -> CheckIt
         )
         value = "" if metric is None else f" {float(metric):.3f}"
         parts.append(f"{axis}={status}{value}(n={row['n_fixtures']})")
-        if status == "alert":
-            worst = FAIL
-        elif status in ("warn", "insufficient") and worst != FAIL:
-            worst = DEGRADED
+        worst = (
+            FAIL
+            if status == "alert"
+            else DEGRADED
+            if status in ("warn", "insufficient") and worst != FAIL
+            else worst
+        )
+    for axis in anchor_sentinel.LINE_AXES:
+        row = face.get(axis)
+        if row is None:
+            continue
+        status, part = _format_sentinel_line_part(axis, row)
+        parts.append(part)
+        worst = (
+            FAIL
+            if status == "alert"
+            else DEGRADED
+            if status in ("warn", "insufficient") and worst != FAIL
+            else worst
+        )
     latest_computed = max(str(row["computed_at"]) for row in face.values())
     age = _age_hours(latest_computed, now)
     if age is None or age > _SENTINEL_STALE_DAYS * 24:
