@@ -23,7 +23,7 @@ import zlib
 from collections import Counter
 from collections.abc import Callable, Generator, Mapping, Sequence
 from concurrent.futures.process import BrokenProcessPool
-from contextlib import ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
@@ -71,6 +71,7 @@ from goalx_backend.data import (
     mapping,
     ops_alerts,
     pedigree,
+    player_impact,
     prematch_standings,
     price_ledger,
     publications,
@@ -769,12 +770,30 @@ def _srct_shift_post_beat_worker(settings: Settings) -> dict[str, object]:
 
 _SRCT_REMAT_CRON = "10 8 * * *"
 _GOLD_REBUILD_CRON = "40 8 * * *"
+_SRCT_DEEP_SILVER_CRON = "55 8 * * *"
+_PLAYER_IMPACT_REMAT_CRON = "5 8 * * *"
+_MORNING_MATERIALIZE_CRON = "5 8 * * *"
+
+
+def _maybe_silver_lock(
+    store: CorpusStore, *, lock_held: bool
+) -> AbstractContextManager[None]:
+    """Acquire ``silver_build_lock`` unless caller already holds it."""
+    if lock_held:
+        return nullcontext()
+    return srct_remat.silver_build_lock(store)
+
+
+def _in_child_process() -> bool:
+    """True when executing inside a spawned worker process (never nest pools)."""
+    return multiprocessing.current_process().name != "MainProcess"
 
 
 def srct_remat_run(
     *,
     full: bool = False,
     allow_full: bool = True,
+    lock_held: bool = False,
     settings: Settings | None = None,
 ) -> dict[str, object]:
     """
@@ -783,11 +802,16 @@ def srct_remat_run(
     fixture/xg 按水位门控全量；odds 水位增量（触及分区重写）；护栏命中
     自动全量兜底。full=True 强制全量（维护口径）。allow_full=False 用于
     拍后增量钩子（遇全量护栏直接让位，避免在 worker-1 内触发全量重建）。
+    lock_held=True 时调用方已持有 ``silver_build_lock``（早间六段编排流）。
     """
     resolved = settings if settings is not None else get_settings()
     store = CorpusStore(resolved.corpus_root)
     try:
-        if allow_full:
+        if lock_held:
+            report = srct_remat.run_remat(
+                store, full=full, allow_full=allow_full, lock_held=True
+            )
+        elif allow_full:
             report = srct_remat.run_remat(store, full=full)
         else:
             report = srct_remat.run_remat(store, full=full, allow_full=False)
@@ -907,7 +931,11 @@ def _gold_rebuild_derivations_worker(settings: Settings) -> dict[str, object]:
 
 
 def _rebuild_stale_derivations(
-    store: CorpusStore, settings: Settings, payload: dict[str, object]
+    store: CorpusStore,
+    settings: Settings,
+    payload: dict[str, object],
+    *,
+    spawn_segments: bool = True,
 ) -> tuple[dict[str, object], dict[str, object] | None, dict[str, object] | None]:
     """
     派生保鲜段：(落后原因, 重算报告, 让位报告)。
@@ -926,11 +954,21 @@ def _rebuild_stale_derivations(
     if not any(stale.values()):
         return {}, None, None
     logger.info("gold-rebuild derivations stale ({}), rebuilding", stale)
-    built, deferred = _segment_in_child_or_defer(
-        _gold_rebuild_derivations_worker,
-        settings,
-        "derivations",
-        {**payload, "stale": stale},
+    built, deferred = (
+        _segment_in_child_or_defer(
+            _gold_rebuild_derivations_worker,
+            settings,
+            "derivations",
+            {**payload, "stale": stale},
+        )
+        if spawn_segments
+        else _segment_in_child_or_defer(
+            _gold_rebuild_derivations_worker,
+            settings,
+            "derivations",
+            {**payload, "stale": stale},
+            spawn_segments=False,
+        )
     )
     if deferred is not None:
         return {"stale": stale}, None, deferred
@@ -957,14 +995,21 @@ def _segment_in_child_or_defer[T](
     settings: Settings,
     tag: str,
     payload: dict[str, object],
+    *,
+    spawn_segments: bool = True,
 ) -> tuple[T | None, dict[str, object] | None]:
     """
     段子进程执行；硬死（OOM 等）→（None, deferred 报告）让位明日自愈。
+
+    当 ``spawn_segments=False`` 或已运行在 spawn 子进程内时直接同进程执行，
+    严禁嵌套派生孙级 ``ProcessPoolExecutor``。
 
     只捕 BrokenProcessPool：spawn 基建本身失败（executor 信号量 OSError
     等）不转 deferred 而硬闯 Crashed——环境级故障需人眼，静默让位会把
     每日定拍变成永久跳过（correctness 2026-11-06 裁决=fail-loud）。
     """
+    if not spawn_segments or _in_child_process():
+        return func(settings), None
     try:
         return _run_segment_in_child(func, settings), None
     except BrokenProcessPool as exc:
@@ -973,7 +1018,12 @@ def _segment_in_child_or_defer[T](
         return None, {**payload, "deferred": note}
 
 
-def gold_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
+def gold_rebuild(
+    *,
+    settings: Settings | None = None,
+    lock_held: bool = False,
+    spawn_segments: bool = True,
+) -> dict[str, object]:
     """
     Gold 日频重算（misprice 票 03①）+ 发布账（续修批 2d）。
 
@@ -985,7 +1035,11 @@ def gold_rebuild(*, settings: Settings | None = None) -> dict[str, object]:
     try:
         # 构建前盘上 Gold 的行数：新增计数的基线（构建会改写它，须在读段体之前取）
         prior = _prior_gold_rows(resolved)
-        result = _gold_rebuild_segments(settings=resolved)
+        result = _gold_rebuild_segments(
+            settings=resolved,
+            lock_held=lock_held,
+            spawn_segments=spawn_segments,
+        )
     except Exception as exc:  # 构建器异常也留账：失败不得记成「没跑」
         _record_publication(
             resolved,
@@ -1334,7 +1388,10 @@ def _jc_silver_new(
 
 
 def _gold_rebuild_segments(  # noqa: PLR0911, C901 deferred 状态机：锁忙/三探/派生保鲜/两段子进程硬死，线性分支即审计面
-    *, settings: Settings | None = None
+    *,
+    settings: Settings | None = None,
+    lock_held: bool = False,
+    spawn_segments: bool = True,
 ) -> dict[str, object]:
     """
     Gold 日频重算（misprice 票 03①）：market_quote 保鲜 + gold 全量重建。
@@ -1365,14 +1422,24 @@ def _gold_rebuild_segments(  # noqa: PLR0911, C901 deferred 状态机：锁忙/�
     store = CorpusStore(resolved.corpus_root)
     derivations: dict[str, object] = {}
     try:
-        with srct_remat.silver_build_lock(store):
+        with _maybe_silver_lock(store, lock_held=lock_held):
             headroom = srct_remat.headroom_bytes()
             if headroom < srct_remat.FULL_REMAT_MIN_HEADROOM_BYTES:
                 note = f"deferred_low_headroom: {headroom / 1024**3:.1f}GiB"
                 logger.warning("gold-rebuild {}", note)
                 return {"deferred": note}  # with 出口释放预算，明日定拍自愈
-            market_report, deferred = _segment_in_child_or_defer(
-                _gold_rebuild_market_worker, resolved, "market", {}
+            market_report, deferred = (
+                _segment_in_child_or_defer(
+                    _gold_rebuild_market_worker, resolved, "market", {}
+                )
+                if spawn_segments
+                else _segment_in_child_or_defer(
+                    _gold_rebuild_market_worker,
+                    resolved,
+                    "market",
+                    {},
+                    spawn_segments=False,
+                )
             )
             if deferred is not None:
                 return deferred
@@ -1393,18 +1460,31 @@ def _gold_rebuild_segments(  # noqa: PLR0911, C901 deferred 状态机：锁忙/�
             # 任何定拍的产物，完赛语料扩了它不会自己跟——旧特征因此被用到新比赛
             # 切片（11-28 复审 2,782 场缺 Elo）。输入摘要变了才重算。
             derivations, rebuilt, deferred = _rebuild_stale_derivations(
-                store, resolved, {"market": asdict(market_report)}
+                store,
+                resolved,
+                {"market": asdict(market_report)},
+                spawn_segments=spawn_segments,
             )
             if deferred is not None:
                 return deferred
             # 派生段已重算即进账：后续任一段让位时发布账也要记到（correctness I3）
             elo_block: dict[str, object] = {**derivations, **(rebuilt or {})}
             try:
-                report, deferred = _segment_in_child_or_defer(
-                    _gold_rebuild_gold_worker,
-                    resolved,
-                    "gold",
-                    {"market": asdict(market_report), **elo_block},
+                report, deferred = (
+                    _segment_in_child_or_defer(
+                        _gold_rebuild_gold_worker,
+                        resolved,
+                        "gold",
+                        {"market": asdict(market_report), **elo_block},
+                    )
+                    if spawn_segments
+                    else _segment_in_child_or_defer(
+                        _gold_rebuild_gold_worker,
+                        resolved,
+                        "gold",
+                        {"market": asdict(market_report), **elo_block},
+                        spawn_segments=False,
+                    )
                 )
             except read_manifest.InputDrift as exc:
                 # 构建期间上游更新（读前清单与读后复核对不上）：让位不发布，
@@ -3160,7 +3240,9 @@ def _next_run(cron: str) -> str | None:
     return identity_ledger.next_cron_after(cron, datetime.now(UTC))
 
 
-def identity_reconcile_run(*, settings: Settings | None = None) -> dict[str, object]:
+def identity_reconcile_run(
+    *, settings: Settings | None = None, lock_held: bool = False
+) -> dict[str, object]:
     """
     批 4 在售发现接线（spec story 6）：day_catalog 重建 + 目录身份面物化。
 
@@ -3169,7 +3251,7 @@ def identity_reconcile_run(*, settings: Settings | None = None) -> dict[str, obj
     """
     resolved = settings if settings is not None else get_settings()
     try:
-        return _identity_reconcile_run(resolved)
+        return _identity_reconcile_run(resolved, lock_held=lock_held)
     except Exception as exc:
         note = f"{type(exc).__name__}: {exc}"[:200]
         for dataset, status, prefix in (
@@ -3190,7 +3272,9 @@ def identity_reconcile_run(*, settings: Settings | None = None) -> dict[str, obj
         raise
 
 
-def _identity_reconcile_run(resolved: Settings) -> dict[str, object]:
+def _identity_reconcile_run(
+    resolved: Settings, *, lock_held: bool = False
+) -> dict[str, object]:
     """
     批 4 在售发现接线（spec story 6）：day_catalog 重建 + 目录身份面物化。
 
@@ -3208,7 +3292,7 @@ def _identity_reconcile_run(resolved: Settings) -> dict[str, object]:
     store = CorpusStore(resolved.corpus_root)
     try:
         try:
-            with srct_remat.silver_build_lock(store):
+            with _maybe_silver_lock(store, lock_held=lock_held):
                 catalog_report = srct_silver.build_day_catalog(store)
                 # correctness F5（gold 同款护栏）：API 只读连接短暂持锁会让
                 # 写开库 IOException——短重试后仍占则记账跳过（面物化照跑，
@@ -3288,7 +3372,7 @@ def _identity_reconcile_run(resolved: Settings) -> dict[str, object]:
                 # 互斥，账上记的 Silver 版本就是这次构建读到的那版（复审
                 # Standards P2：锁外记账会把构建后才换上的版本记成输入）
                 try:
-                    with srct_remat.silver_build_lock(store):
+                    with _maybe_silver_lock(store, lock_held=lock_held):
                         hhad_report = _rebuild_hhad_gold(store, duck_con, resolved)
                         hhad_report = _record_hhad_publication(
                             run_conn, bridge_state, hhad_report
@@ -6258,26 +6342,366 @@ def _catalog_identity(
 def srct_deep_silver_run(
     *,
     force: bool = False,
+    lock_held: bool = False,
     settings: Settings | None = None,
 ) -> dict[str, object]:
     """Zero-network rebuild of the 8 Source T deep Silver Parquet tables."""
     resolved = settings if settings is not None else get_settings()
     store = CorpusStore(resolved.corpus_root)
     try:
-        with srct_remat.silver_build_lock(store):
+        with _maybe_silver_lock(store, lock_held=lock_held):
             if not force and not srct_deep.srct_deep_needs_rebuild(store):
+                _record_publication(
+                    resolved,
+                    publications.SRCT_DEEP_SILVER_DATASET,
+                    status=publications.STATUS_BUILT,
+                    note="up_to_date",
+                    inputs={
+                        "mode": "skip",
+                        "next_run_at": _next_run(_SRCT_DEEP_SILVER_CRON),
+                    },
+                    reads=0,
+                    new=0,
+                )
                 return {"mode": "skip", "reason": "up_to_date"}
             report = srct_deep.build_srct_deep_silver(store)
             duck_path = corpus_duckdb.build_corpus_duckdb(store)
+            total_rows = (
+                report.half_stats_rows
+                + report.events_rows
+                + report.lineups_rows
+                + report.injuries_rows
+                + report.ratings_rows
+                + report.day_halftime_rows
+                + report.odds_entities_rows
+                + report.analysis_deep_rows
+            )
+            _record_publication(
+                resolved,
+                publications.SRCT_DEEP_SILVER_DATASET,
+                status=publications.STATUS_BUILT,
+                note="",
+                inputs={
+                    "mode": "built",
+                    "built_at": report.built_at,
+                    "duckdb": str(duck_path),
+                    "next_run_at": _next_run(_SRCT_DEEP_SILVER_CRON),
+                },
+                reads=report.sids_scanned,
+                new=total_rows,
+            )
             return {
                 "mode": "built",
                 "duckdb": str(duck_path),
                 **asdict(report),
             }
     except srct_remat.RematLockBusy as exc:
+        note = f"deferred_silver_build_lock_busy: {exc}"
+        _record_publication(
+            resolved,
+            publications.SRCT_DEEP_SILVER_DATASET,
+            status=publications.STATUS_DEFERRED,
+            note=note,
+            inputs={"next_run_at": _next_run(_SRCT_DEEP_SILVER_CRON)},
+        )
         return {"mode": "deferred", "busy": str(exc)}
+    except Exception as exc:
+        _record_publication(
+            resolved,
+            publications.SRCT_DEEP_SILVER_DATASET,
+            status=publications.STATUS_FAILED,
+            note=f"{type(exc).__name__}: {exc}"[:200],
+            inputs={"next_run_at": _next_run(_SRCT_DEEP_SILVER_CRON)},
+        )
+        raise
     finally:
         store.close()
+
+
+def player_impact_remat_run(
+    *,
+    lookback_days: int = 90,
+    lock_held: bool = False,
+    settings: Settings | None = None,
+) -> dict[str, object]:
+    """
+    Materialize opponent-adjusted ``catalog.srct_player_impact`` outside write locks.
+
+    All DuckDB reads (via lock-free Parquet views) and forward-only residual
+    calculations complete before opening a brief ``atomic(catalog_conn)`` upsert.
+    """
+    resolved = settings if settings is not None else get_settings()
+    store = CorpusStore(resolved.corpus_root)
+    try:
+        with _maybe_silver_lock(store, lock_held=lock_held):
+            try:
+                duck_con = corpus_duckdb.connect_lockfree(resolved, attach_sqlite=False)
+            except FileNotFoundError:
+                _record_publication(
+                    resolved,
+                    publications.PLAYER_IMPACT_DATASET,
+                    status=publications.STATUS_BUILT,
+                    note="no_parquet_views",
+                    inputs={
+                        "mode": "skip",
+                        "lookback_days": lookback_days,
+                        "next_run_at": _next_run(_PLAYER_IMPACT_REMAT_CRON),
+                    },
+                    reads=0,
+                    new=0,
+                )
+                return {
+                    "mode": "skip",
+                    "reason": "no_parquet_views",
+                    "matches_processed": 0,
+                    "rows_written": 0,
+                }
+            catalog_conn = connect(resolved.db_path)
+            try:
+                migrate(catalog_conn)
+                res = player_impact.materialize_player_impact(
+                    duck_con,
+                    catalog_conn,
+                    lookback_days=lookback_days,
+                )
+            finally:
+                duck_con.close()
+                catalog_conn.close()
+            _record_publication(
+                resolved,
+                publications.PLAYER_IMPACT_DATASET,
+                status=publications.STATUS_BUILT,
+                note="",
+                inputs={
+                    "mode": "built",
+                    "lookback_days": lookback_days,
+                    "materialized_at": res.materialized_at,
+                    "source_version": player_impact.SOURCE_VERSION,
+                    "next_run_at": _next_run(_PLAYER_IMPACT_REMAT_CRON),
+                },
+                reads=res.matches_processed,
+                new=res.rows_written,
+            )
+            return {"mode": "built", **asdict(res)}
+    except srct_remat.RematLockBusy as exc:
+        note = f"deferred_silver_build_lock_busy: {exc}"
+        _record_publication(
+            resolved,
+            publications.PLAYER_IMPACT_DATASET,
+            status=publications.STATUS_DEFERRED,
+            note=note,
+            inputs={"next_run_at": _next_run(_PLAYER_IMPACT_REMAT_CRON)},
+        )
+        return {"mode": "deferred", "busy": str(exc)}
+    except Exception as exc:
+        _record_publication(
+            resolved,
+            publications.PLAYER_IMPACT_DATASET,
+            status=publications.STATUS_FAILED,
+            note=f"{type(exc).__name__}: {exc}"[:200],
+            inputs={"next_run_at": _next_run(_PLAYER_IMPACT_REMAT_CRON)},
+        )
+        raise
+    finally:
+        store.close()
+
+
+_MORNING_STAGE_SPECS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("srct-remat", publications.SRCT_REMAT_DATASET, ()),
+    ("srct-deep-silver", publications.SRCT_DEEP_SILVER_DATASET, ("srct-remat",)),
+    ("player-impact-remat", publications.PLAYER_IMPACT_DATASET, ("srct-deep-silver",)),
+    (
+        "identity-reconcile",
+        publications.IDENTITY_DATASET,
+        ("srct-remat", "srct-deep-silver"),
+    ),
+    (
+        "gold-rebuild",
+        publications.GOLD_DATASET,
+        (
+            "srct-remat",
+            "srct-deep-silver",
+            "player-impact-remat",
+            "identity-reconcile",
+        ),
+    ),
+)
+
+
+def _stage_deferred_upstream(res: Mapping[str, object]) -> bool:
+    """True when a morning build stage deferred, was busy, or degraded."""
+    if res.get("busy") or res.get("deferred"):
+        return True
+    mode = str(res.get("mode") or "")
+    return mode in ("deferred", "degraded", "failed")
+
+
+def _record_morning_deferred(
+    resolved: Settings,
+    dataset_key: str,
+    *,
+    note: str,
+    next_run: str | None,
+    upstream: str | None = None,
+) -> None:
+    """Record a deferred BuildPublication row for a morning DAG build stage."""
+    inputs: dict[str, object] = {"mode": "deferred", "next_run_at": next_run}
+    if upstream is not None:
+        inputs["upstream"] = upstream
+    _record_publication(
+        resolved,
+        dataset_key,
+        status=publications.STATUS_DEFERRED,
+        note=note,
+        inputs=inputs,
+    )
+
+
+def _morning_stage_runners(
+    resolved: Settings,
+    *,
+    spawn_segments: bool,
+    force_deep: bool,
+    full_remat: bool,
+) -> dict[str, Callable[[], dict[str, object]]]:
+    """Build stage callables sharing the caller's held ``silver_build_lock``."""
+    return {
+        "srct-remat": lambda: srct_remat_run(
+            full=full_remat, allow_full=True, lock_held=True, settings=resolved
+        ),
+        "srct-deep-silver": lambda: srct_deep_silver_run(
+            force=force_deep, lock_held=True, settings=resolved
+        ),
+        "player-impact-remat": lambda: player_impact_remat_run(
+            lock_held=True, settings=resolved
+        ),
+        "identity-reconcile": lambda: identity_reconcile_run(
+            lock_held=True, settings=resolved
+        ),
+        "gold-rebuild": lambda: gold_rebuild(
+            settings=resolved, lock_held=True, spawn_segments=spawn_segments
+        ),
+    }
+
+
+def _defer_morning_lock_busy(
+    resolved: Settings,
+    stages: dict[str, dict[str, object]],
+    blocked: set[str],
+    *,
+    lock_busy: str,
+    next_run: str | None,
+) -> None:
+    """Record lock-busy deferral for all five build stages of the morning DAG."""
+    note = f"deferred_silver_build_lock_busy: {lock_busy}"
+    logger.warning("morning-materialize {}", note)
+    for stage_name, dataset_key, _deps in _MORNING_STAGE_SPECS:
+        _record_morning_deferred(resolved, dataset_key, note=note, next_run=next_run)
+        stages[stage_name] = {"mode": "deferred", "busy": lock_busy}
+        blocked.add(stage_name)
+
+
+def morning_materialize_run(
+    *,
+    settings: Settings | None = None,
+    now: datetime | None = None,
+    spawn_segments: bool = False,
+    force_deep: bool = False,
+    full_remat: bool = False,
+) -> dict[str, object]:
+    """
+    Morning 08:05 6-stage sequential materialization DAG under one build lock.
+
+    Order:
+    1. ``srct-remat``
+    2. ``srct-deep-silver``
+    3. ``player-impact-remat``
+    4. ``identity-reconcile``
+    5. ``gold-rebuild`` (reads fresh deep silver & player impact; no nested pools)
+    6. ``identity-observe`` (always runs outside build lock, honestly records state)
+
+    If any upstream stage defers or fails, dependent downstream build stages do
+    NOT overwrite on-disk good artifacts; they record ``BuildPublication`` with
+    ``status="deferred"`` and ``note="deferred_upstream:<upstream_stage>"``.
+    """
+    resolved = settings if settings is not None else get_settings()
+    store = CorpusStore(resolved.corpus_root)
+    stages: dict[str, dict[str, object]] = {}
+    blocked: set[str] = set()
+    deferred_upstream: dict[str, str] = {}
+    failed_stages: list[str] = []
+    lock_busy: str | None = None
+    next_run = _next_run(_MORNING_MATERIALIZE_CRON)
+    stage_runners = _morning_stage_runners(
+        resolved,
+        spawn_segments=spawn_segments,
+        force_deep=force_deep,
+        full_remat=full_remat,
+    )
+
+    try:
+        try:
+            with srct_remat.silver_build_lock(store):
+                for stage_name, dataset_key, deps in _MORNING_STAGE_SPECS:
+                    blocking = next((d for d in deps if d in blocked), None)
+                    if blocking is not None:
+                        note = f"deferred_upstream:{blocking}"
+                        logger.warning("morning-materialize {} {}", stage_name, note)
+                        _record_morning_deferred(
+                            resolved,
+                            dataset_key,
+                            note=note,
+                            next_run=next_run,
+                            upstream=blocking,
+                        )
+                        stages[stage_name] = {
+                            "mode": "deferred",
+                            "deferred": note,
+                            "upstream": blocking,
+                        }
+                        deferred_upstream[stage_name] = blocking
+                        blocked.add(stage_name)
+                        continue
+                    try:
+                        res = stage_runners[stage_name]()
+                    except Exception as exc:
+                        err = f"{type(exc).__name__}: {exc}"[:200]
+                        logger.warning(
+                            "morning-materialize {} failed: {}", stage_name, err
+                        )
+                        stages[stage_name] = {"mode": "failed", "error": err}
+                        failed_stages.append(stage_name)
+                        blocked.add(stage_name)
+                        continue
+                    stages[stage_name] = res
+                    if _stage_deferred_upstream(res):
+                        blocked.add(stage_name)
+        except srct_remat.RematLockBusy as exc:
+            lock_busy = str(exc)
+            _defer_morning_lock_busy(
+                resolved, stages, blocked, lock_busy=lock_busy, next_run=next_run
+            )
+    finally:
+        store.close()
+
+    observe: dict[str, object]
+    try:
+        observe = dict(identity_observe_run(settings=resolved, now=now))
+    except Exception as exc:
+        err = f"{type(exc).__name__}: {exc}"[:200]
+        logger.warning("morning-materialize identity-observe failed: {}", err)
+        failed_stages.append("identity-observe")
+        observe = {"mode": "failed", "error": err}
+    stages["identity-observe"] = observe
+
+    return {
+        "mode": "deferred" if lock_busy or deferred_upstream else "completed",
+        "lock_busy": lock_busy,
+        "deferred_upstream": deferred_upstream,
+        "failed_stages": failed_stages,
+        "stages": stages,
+        "observe": observe,
+    }
 
 
 def polymarket_shadow_sync(

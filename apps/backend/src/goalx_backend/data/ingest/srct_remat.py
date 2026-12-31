@@ -677,6 +677,7 @@ def run_remat(
     *,
     full: bool = False,
     allow_full: bool = True,
+    lock_held: bool = False,
     headroom_fn: Callable[[], int] | None = None,
     disk_free_fn: Callable[[Path], int] | None = None,
 ) -> RematReport:
@@ -684,10 +685,21 @@ def run_remat(
     一轮增量物化：水位快照 → 门控重建（fixture/xg/odds）→ 成功才推水位。
 
     full=True 强制全量（维护口径；护栏命中自动同路）。store 由调用方开合
-    （cli/flow 共用；测试注入临时树）。headroom_fn / disk_free_fn 注入内存与磁盘
-    余量探测（测试用；护栏场景余量不足全量直接 deferred，见票 13）。
+    （cli/flow 共用；测试注入临时树）。lock_held=True 时调用方已持有
+    ``silver_build_lock``（如早间六段编排流），跳过重复抢锁避免自撞。
+    headroom_fn / disk_free_fn 注入内存与磁盘余量探测（测试用；护栏场景余量不足
+    全量直接 deferred，见票 13）。
     """
     report = RematReport(built_at=utc_now_iso())
+    if lock_held:
+        return _run_remat_locked(
+            store,
+            report,
+            full=full,
+            allow_full=allow_full,
+            headroom_fn=headroom_fn,
+            disk_free_fn=disk_free_fn,
+        )
     run_token = uuid.uuid4().hex
     holder = store.try_acquire_remat_lock(
         stale_after_seconds=REMAT_LOCK_STALE_SECONDS, run_token=run_token

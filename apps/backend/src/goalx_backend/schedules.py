@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import fcntl
+import heapq
 import os
 import signal
 import sqlite3
@@ -43,6 +44,7 @@ from goalx_backend.flows import (
     daily_capture_flow,
     daily_wrap_flow,
     draw_results_sync_flow,
+    morning_materialize_flow,
     stack_watchdog_flow,
     weekly_refresh_flow,
 )
@@ -56,8 +58,20 @@ DEFAULT_MISFIRE_GRACE_SECONDS = 300
 
 
 def build_jobs() -> dict[str, ScheduledJob]:
-    """Assemble all 46 scheduled jobs (12 composed + 34 dataset registry)."""
+    """Assemble all 48 scheduled jobs (13 composed + 35 dataset registry)."""
     jobs: dict[str, ScheduledJob] = {
+        "morning-materialize": ScheduledJob(
+            key="morning-materialize",
+            name="protocol-v1",
+            job_name="morning-materialize",
+            cron="5 8 * * *",
+            timezone="Asia/Shanghai",
+            func=morning_materialize_flow,
+            entrypoint="goalx_backend.flows:morning_materialize_flow",
+            heavy=True,
+            catchup=True,
+            catchup_after=("draw-results-sweep",),
+        ),
         "daily-capture": ScheduledJob(
             key="daily-capture",
             name="protocol-v1",
@@ -215,6 +229,64 @@ def _last_expected_fire(
     return last_fire
 
 
+def _build_catchup_graph(
+    indexed: Sequence[ScheduledJob],
+) -> tuple[dict[str, int], dict[str, int], dict[str, list[str]]]:
+    """Validate keys/self-loops and build Kahn in-degree + adjacency tables."""
+    pos_by_key: dict[str, int] = {}
+    for idx, job in enumerate(indexed):
+        if job.key in pos_by_key:
+            msg = f"duplicate job key in catchup topological sort: {job.key}"
+            raise ValueError(msg)
+        pos_by_key[job.key] = idx
+
+    in_degree: dict[str, int] = {job.key: 0 for job in indexed}
+    dependents: dict[str, list[str]] = {job.key: [] for job in indexed}
+    for job in indexed:
+        seen_deps: set[str] = set()
+        for dep in job.catchup_after:
+            if dep == job.key:
+                msg = f"catchup self-loop detected on job: {job.key}"
+                raise ValueError(msg)
+            if dep in seen_deps or dep not in pos_by_key:
+                continue
+            seen_deps.add(dep)
+            dependents[dep].append(job.key)
+            in_degree[job.key] += 1
+    return pos_by_key, in_degree, dependents
+
+
+def topological_sort_catchup_jobs(jobs: Sequence[ScheduledJob]) -> list[ScheduledJob]:
+    """
+    Deterministic Kahn topological sort over ``ScheduledJob.catchup_after``.
+
+    - Dependencies not present in ``jobs`` are ignored cleanly.
+    - Ties at the same topological depth preserve original declaration order.
+    - Self-loops and cycles raise ``ValueError``.
+    """
+    indexed: list[ScheduledJob] = list(jobs)
+    pos_by_key, in_degree, dependents = _build_catchup_graph(indexed)
+    ready: list[tuple[int, str]] = [
+        (pos_by_key[key], key) for key, deg in in_degree.items() if deg == 0
+    ]
+    heapq.heapify(ready)
+
+    ordered: list[ScheduledJob] = []
+    while ready:
+        idx, key = heapq.heappop(ready)
+        ordered.append(indexed[idx])
+        for child in dependents[key]:
+            in_degree[child] -= 1
+            if in_degree[child] == 0:
+                heapq.heappush(ready, (pos_by_key[child], child))
+
+    if len(ordered) != len(indexed):
+        cyclic = sorted(key for key, deg in in_degree.items() if deg > 0)
+        msg = f"catchup dependency cycle detected among jobs: {cyclic}"
+        raise ValueError(msg)
+    return ordered
+
+
 def detect_missed_jobs(
     now: datetime,
     jobs: Sequence[ScheduledJob],
@@ -239,7 +311,7 @@ def detect_missed_jobs(
         last_ok = _parse_iso_utc(wm.get("last_succeeded_at")) if wm else None
         if last_ok is None or last_ok < last_expected.astimezone(UTC):
             missed.append(job)
-    return missed
+    return topological_sort_catchup_jobs(missed)
 
 
 class EmbeddedScheduler:
@@ -685,6 +757,7 @@ def main(only: str | None = None) -> None:
 
 
 RESUME_DEPLOYMENTS = (
+    "morning-materialize",
     "daily-capture",
     "daily-capture-window",
     "daily-capture-window-evening",

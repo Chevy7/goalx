@@ -426,7 +426,7 @@ def cron_matches_weekday(cron: str, day: str) -> bool:
 REQUIRED_RUNS: tuple[tuple[str, str], ...] = (
     ("srct-night", "0 1 * * *"),
     ("srct-remat", "10 8 * * *"),
-    ("identity-reconcile", "15 8,13 * * *"),
+    ("identity-reconcile", "15 13 * * *"),
     ("gold-rebuild", "40 8 * * *"),
     ("draw-results-sync", "*/30 0-5,18-23 * * *"),
     ("jc-silver-rebuild", "40 3 * * 2"),
