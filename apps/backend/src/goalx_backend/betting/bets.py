@@ -224,7 +224,16 @@ def resolve_paper_price(
             all_bound = False
             bound.append(leg)
             continue
-        bound.append(leg.model_copy(update={"snapshot_id": row.snapshot_id}))
+        bound.append(
+            leg.model_copy(
+                update={
+                    "snapshot_id": row.snapshot_id,
+                    "observation_sha256": row.observation_sha256,
+                    "quote_source": row.quote_source,
+                    "quote_observed_at": row.quote_observed_at,
+                }
+            )
+        )
         if not math.isclose(leg.locked_odds, row.odds, rel_tol=_ODDS_EPSILON):
             mismatches.append(
                 LegQuoteView(
@@ -277,7 +286,16 @@ def rebind_paper_price(
             rebound.append(leg)
             continue
         if math.isclose(leg.locked_odds, row.odds, rel_tol=_ODDS_EPSILON):
-            rebound.append(leg.model_copy(update={"snapshot_id": row.snapshot_id}))
+            rebound.append(
+                leg.model_copy(
+                    update={
+                        "snapshot_id": row.snapshot_id,
+                        "observation_sha256": row.observation_sha256,
+                        "quote_source": row.quote_source,
+                        "quote_observed_at": row.quote_observed_at,
+                    }
+                )
+            )
         else:
             mismatches.append(
                 LegQuoteView(
@@ -290,7 +308,13 @@ def rebind_paper_price(
             )
             rebound.append(
                 leg.model_copy(
-                    update={"locked_odds": row.odds, "snapshot_id": row.snapshot_id}
+                    update={
+                        "locked_odds": row.odds,
+                        "snapshot_id": row.snapshot_id,
+                        "observation_sha256": row.observation_sha256,
+                        "quote_source": row.quote_source,
+                        "quote_observed_at": row.quote_observed_at,
+                    }
                 )
             )
     if mismatches and not allow_update:
@@ -337,6 +361,9 @@ def _record_auto_confirm_stages(
             odds=leg.locked_odds,
             snapshot_id=leg.snapshot_id,
             recorded_at=recorded_at,
+            observation_sha256=leg.observation_sha256,
+            quote_source=leg.quote_source,
+            quote_observed_at=leg.quote_observed_at,
         )
 
 
@@ -479,6 +506,9 @@ def _record_discovery_stages(
             odds=leg.locked_odds,
             snapshot_id=leg.snapshot_id,
             recorded_at=recorded_at,
+            observation_sha256=leg.observation_sha256,
+            quote_source=leg.quote_source,
+            quote_observed_at=leg.quote_observed_at,
         )
 
 
@@ -680,6 +710,10 @@ def _bet_legs(bet: sqlite3.Row) -> list[LegInput]:
             market_code=str(leg["market_code"]),
             selection_code=str(leg["selection_code"]),
             locked_odds=float(leg["locked_odds"]),
+            snapshot_id=leg.get("snapshot_id"),
+            observation_sha256=leg.get("observation_sha256"),
+            quote_source=leg.get("quote_source"),
+            quote_observed_at=leg.get("quote_observed_at"),
             goal_line=leg["goal_line"],
             valuation_id=leg.get("valuation_id"),
             recheck_price=leg.get("recheck_price"),
@@ -725,10 +759,24 @@ def _rebind_paper_legs(
                 odds=binding.odds if binding is not None else None,
                 snapshot_id=binding.snapshot_id if binding is not None else None,
                 recorded_at=decision_at,
+                observation_sha256=(
+                    binding.observation_sha256 if binding is not None else None
+                ),
+                quote_source=binding.quote_source if binding is not None else None,
+                quote_observed_at=(
+                    binding.quote_observed_at if binding is not None else None
+                ),
             )
             if leg != new:
                 bt_store.update_leg_price_binding(
-                    conn, bet_id, new.fixture_id, new.locked_odds, new.snapshot_id
+                    conn,
+                    bet_id,
+                    new.fixture_id,
+                    new.locked_odds,
+                    new.snapshot_id,
+                    observation_sha256=new.observation_sha256,
+                    quote_source=new.quote_source,
+                    quote_observed_at=new.quote_observed_at,
                 )
 
 
@@ -754,6 +802,9 @@ def _record_confirm_stages(
                 odds=float(leg["locked_odds"]),
                 snapshot_id=leg["snapshot_id"],
                 recorded_at=confirm_at,
+                observation_sha256=leg["observation_sha256"],
+                quote_source=leg["quote_source"],
+                quote_observed_at=leg["quote_observed_at"],
             )
 
 

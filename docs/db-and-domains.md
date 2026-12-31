@@ -1838,6 +1838,9 @@ append-only 触发器：`intel_observations_no_delete`、`intel_observations_no_
 | `snapshot_id` | INTEGER | FK→odds_snapshots.id |
 | `meta` | TEXT | — |
 | `actual_odds` | REAL | — |
+| `observation_sha256` | TEXT | — |
+| `quote_source` | TEXT | — |
+| `quote_observed_at` | TEXT | — |
 <!-- schema-doc:END:table:bet_legs -->
 <!-- schema-doc:BEGIN:table:bet_execution_receipts -->
 #### `bet_execution_receipts`
@@ -1893,6 +1896,9 @@ append-only 触发器：`fixture_notes_no_delete`、`fixture_notes_no_update`
 | `odds` | REAL | — |
 | `snapshot_id` | INTEGER | FK→odds_snapshots.id |
 | `recorded_at` | TEXT | NOT NULL |
+| `observation_sha256` | TEXT | — |
+| `quote_source` | TEXT | — |
+| `quote_observed_at` | TEXT | — |
 
 唯一键 `UNIQUE(`bet_id`, `fixture_id`, `stage`)`
 <!-- schema-doc:END:table:bet_price_timeline -->

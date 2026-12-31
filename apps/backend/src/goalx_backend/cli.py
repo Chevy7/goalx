@@ -226,7 +226,7 @@ from goalx_backend.tasks import (
 
 def _cmd_migrate() -> None:
     """执行 schema 迁移。"""
-    conn = connect()
+    conn = connect(writable_peers=True)
     version = migrate(conn)
     conn.close()
     logger.info("schema at version {}", version)
@@ -1898,7 +1898,7 @@ def _cmd_propline_verify_bind(args: argparse.Namespace) -> None:
     propline_verified_binds；identity_exclusions 不动（自动 join 仍禁）。
     """
     settings = get_settings()
-    conn = connect(settings.db_path)
+    conn = connect(settings.db_path, writable_peers=True)
     try:
         evidence = propline.verify_event_pair(
             conn,
@@ -1941,7 +1941,7 @@ def _cmd_propline_backfill_verified(args: argparse.Namespace) -> None:
     外的新行供数。
     """
     settings = get_settings()
-    conn = connect(settings.db_path)
+    conn = connect(settings.db_path, writable_peers=True)
     try:
         report = propline.backfill_verified_binds(
             conn, raw_root=settings.observations_dir, apply=args.apply
@@ -2047,7 +2047,7 @@ def _cmd_zucai_goals4_heal(args: argparse.Namespace) -> None:
     （治愈后再跑=空集）。
     """
     settings = get_settings()
-    conn = connect(settings.db_path)
+    conn = connect(settings.db_path, writable_peers=True)
     try:
         with httpx.Client() as client:
             result = zucai_official.heal_goals4_wrong_keys(
@@ -2871,7 +2871,7 @@ def _cmd_repair_sale_status(
     resolved = settings if settings is not None else get_settings()
     if not resolved.db_path.exists():
         raise FileNotFoundError(f"运行面库不存在: {resolved.db_path}")
-    conn = connect(resolved.db_path)
+    conn = connect(resolved.db_path, writable_peers=True)
     try:
         migrate(conn)
         report = sporttery.repair_sale_status_semantics(
@@ -3851,7 +3851,7 @@ def _cmd_prematch_standings(
     resolved = settings if settings is not None else get_settings()
     store = CorpusStore(resolved.corpus_root)
     try:
-        conn = connect(resolved.db_path)
+        conn = connect(resolved.db_path, writable_peers=True)
         try:
             migrate(conn)
             with corpus_duckdb.reader(resolved) as duck_con:
@@ -4076,7 +4076,7 @@ def _cmd_seed_demo() -> None:
     """写入演示/E2E 种子（拒绝非隔离库；票 36）。"""
     from goalx_backend.data.ingest.demo import seed_demo  # noqa: PLC0415
 
-    conn = connect()
+    conn = connect(writable_peers=True)
     try:
         migrate(conn)
         info = seed_demo(conn)
@@ -4094,7 +4094,7 @@ def _cmd_e2e_corpus() -> None:
     )
 
     require_isolated_paths(get_settings())  # 裸跑守卫:缺省路径=主库/真实语料树,拒
-    conn = connect()
+    conn = connect(writable_peers=True)
     try:
         migrate(conn)
         ensure_isolated_db(conn)  # 同 seed-demo 红线：拒绝写主库伪造实采
