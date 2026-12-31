@@ -322,6 +322,15 @@ class PricingKernelResult:
     kappa_source: KappaSource = "prior"
     kappa_prior_version: str | None = None
     nowcast: SharpNowcastResult | None = None
+    alpha_ht_home: float = math.nan
+    alpha_ht_away: float = math.nan
+
+    def __post_init__(self) -> None:
+        """Default asymmetric HT split fields to scalar ``alpha_ht`` when omitted."""
+        if math.isnan(self.alpha_ht_home):
+            object.__setattr__(self, "alpha_ht_home", self.alpha_ht)
+        if math.isnan(self.alpha_ht_away):
+            object.__setattr__(self, "alpha_ht_away", self.alpha_ht)
 
     def verdict(
         self, market: Market, selection: str, goal_line: float | None = None
@@ -334,8 +343,10 @@ class PricingKernelResult:
         return self.identification.check(market, selection, goal_line)
 
     def hafu(self) -> dict[str, float]:
-        """按定价核反解（或先验回退）的 ``alpha_ht`` 生成半全场九格视图。"""
-        return self.matrix.hafu(half_split=self.alpha_ht)
+        """按定价核反解（或先验回退）的半场强度比生成半全场九格视图。"""
+        if self.alpha_ht_home == self.alpha_ht_away:
+            return self.matrix.hafu(half_split=self.alpha_ht_home)
+        return self.matrix.hafu(half_split=(self.alpha_ht_home, self.alpha_ht_away))
 
 
 @dataclass(frozen=True)
@@ -842,27 +853,45 @@ def _invert_alpha_ht(
     ht_ah: Sequence[_ConsensusLine],
     ht_ou: Sequence[_ConsensusLine],
     prior_alpha_ht: float,
-) -> tuple[float, HalfTimeSource]:
+) -> tuple[float, float, HalfTimeSource]:
     if not ht_ah and not ht_ou:
-        return _clamp(prior_alpha_ht, *ALPHA_HT_BOUNDS), "prior"
+        clamped = _clamp(prior_alpha_ht, *ALPHA_HT_BOUNDS)
+        return clamped, clamped, "prior"
 
-    def objective(alpha: float) -> float:
+    def objective_2d(ah: float, aa: float) -> float:
         mat = ScoreMatrix.from_lambdas(
-            max(_MIN_LAMBDA, lam_h * alpha),
-            max(_MIN_LAMBDA, lam_a * alpha),
+            max(_MIN_LAMBDA, lam_h * ah),
+            max(_MIN_LAMBDA, lam_a * aa),
             size=MATRIX_SIZE,
         )
         return _line_family_kl(
             ht_ah, lambda line: _ah_fair_home_prob(mat, line)
         ) + _line_family_kl(ht_ou, lambda line: _ou_fair_over_prob(mat, line))
 
-    res = minimize_scalar(
-        objective,
+    res_1d = minimize_scalar(
+        lambda alpha: objective_2d(alpha, alpha),
         bounds=ALPHA_HT_BOUNDS,
         method="bounded",
         options={"xatol": 1e-4},
     )
-    return _clamp(float(res.x), *ALPHA_HT_BOUNDS), "market"
+    alpha_1d = _clamp(float(res_1d.x), *ALPHA_HT_BOUNDS)
+    if not (ht_ah and ht_ou):
+        return alpha_1d, alpha_1d, "market"
+
+    loss_1d = objective_2d(alpha_1d, alpha_1d)
+    res_2d = minimize(
+        lambda x: objective_2d(float(x[0]), float(x[1])),
+        np.array([alpha_1d, alpha_1d], dtype=float),
+        method="L-BFGS-B",
+        bounds=(ALPHA_HT_BOUNDS, ALPHA_HT_BOUNDS),
+        options={"ftol": 1e-12, "gtol": 1e-10, "maxiter": 200},
+    )
+    ah_fit = _clamp(float(res_2d.x[0]), *ALPHA_HT_BOUNDS)
+    aa_fit = _clamp(float(res_2d.x[1]), *ALPHA_HT_BOUNDS)
+    loss_2d = objective_2d(ah_fit, aa_fit)
+    if loss_2d < loss_1d - _EPS:
+        return ah_fit, aa_fit, "market"
+    return alpha_1d, alpha_1d, "market"
 
 
 def _apply_parameter_residual(
@@ -1620,8 +1649,11 @@ def solve_pricing_kernel(
         overdispersion=kappa_final,
         size=MATRIX_SIZE,
     )
-    alpha_ht, ht_source = _invert_alpha_ht(
+    alpha_ht_home, alpha_ht_away, ht_source = _invert_alpha_ht(
         lam_h, lam_a, c_ht_ah, c_ht_ou, bundle.prior_alpha_ht
+    )
+    alpha_ht = (alpha_ht_home * lam_h + alpha_ht_away * lam_a) / max(
+        _EPS, lam_h + lam_a
     )
     dims = tuple(
         d
@@ -1683,6 +1715,8 @@ def solve_pricing_kernel(
         tau=round(lam_h + lam_a, 6),
         rho=round(rho_final, 6),
         alpha_ht=round(alpha_ht, 6),
+        alpha_ht_home=round(alpha_ht_home, 6),
+        alpha_ht_away=round(alpha_ht_away, 6),
         ht_source=ht_source,
         lam_home=round(lam_h, 6),
         lam_away=round(lam_a, 6),

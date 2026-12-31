@@ -33,6 +33,8 @@ _ACK = "sporttery-published"
 MAX_QUOTE_AGE = timedelta(minutes=30)
 OFFICIAL_AGE = timedelta(minutes=5)
 RESERVE = timedelta(seconds=45)
+FASTLANE_WINDOW_MS = 60 * 60_000
+FASTLANE_MIN_AGE = timedelta(minutes=4)
 _INTERVAL_MINUTES = 15
 _POST_MINUTES = 5
 _DIGEST_LEN = 64
@@ -172,6 +174,113 @@ def calendar(
         else p.model_copy(update={"sid": None, "confirmed_at": None})
         for p in plans.values()
     ]
+
+
+def _is_on_sale_asof(conn: sqlite3.Connection, fid: int, as_of_iso: str) -> bool:
+    match_status = fixtures.latest_match_sale_state_asof(conn, fid, as_of_iso)
+    if match_status is not None:
+        return str(match_status["sale_state"]) == "on_sale"
+    had_status = fixtures.latest_sale_status_asof(conn, fid, "had", as_of_iso)
+    return had_status is not None and str(had_status["sale_state"]) == "on_sale"
+
+
+def _fastlane_target(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    *,
+    now_iso: str,
+    now_ms: int,
+    window_ms: int,
+) -> Target | None:
+    fid = int(row["fid"])
+    ko = fixtures.kickoff_to_utc(row["kickoff"])
+    if ko is None:
+        return None
+    stop_ms = sale_clock.sale_stop_ms(int(ko.timestamp() * 1000))
+    if not (0 < stop_ms - now_ms <= window_ms):
+        return None
+    if not _is_on_sale_asof(conn, fid, now_iso):
+        return None
+    identity = mapping.srct_identity(conn, fid, as_of=now_iso)
+    if identity.state != mapping.STATE_CONFIRMED or identity.sid is None:
+        return None
+    teams = mapping.decision_teams(conn, fid)
+    if teams is None:
+        return None
+    return Target(
+        fid=fid,
+        sid=identity.sid,
+        confirmed_at=pit.utc_time(identity.confirmed_at),
+        kickoff=ko,
+        cutoff=datetime.fromtimestamp(stop_ms / 1000, UTC),
+        teams=teams,
+        stopped=False,
+    )
+
+
+def fastlane_candidates(
+    conn: sqlite3.Connection,
+    now: datetime,
+    *,
+    window_ms: int = FASTLANE_WINDOW_MS,
+    min_age: timedelta = FASTLANE_MIN_AGE,
+) -> list[Target]:
+    """
+    Select in-window confirmed on-sale fixtures needing a pre-SaleStop refresh.
+
+    Four gates (all pure DB reads, zero HTTP when empty):
+    (a) 0 < (sale_stop_ms(kickoff_ms) - now_ms) <= window_ms (default 60m);
+    (b) latest official Jingcai sale state as-of ``now`` is ``"on_sale"``;
+    (c) ``SourceMatchLink`` (source='srct') is ``confirmed`` (skip candidate/unlinked);
+    (d) last sharp decision capture (``received``) is absent or ``>= min_age`` old.
+    """
+    now = now.astimezone(UTC)
+    now_iso = now.isoformat()
+    now_ms = int(now.timestamp() * 1000)
+    rows = fixtures.jc_board_rows_in_horizon(
+        conn,
+        business_dates=tuple(
+            fixtures.beijing_business_date(now + timedelta(days=d))
+            for d in (-1, 0, 1, 2)
+        ),
+        kickoff_from_iso=now_iso,
+        kickoff_to_iso=(now + timedelta(days=3)).isoformat(),
+    )
+    preliminary = {
+        target.fid: target
+        for row in rows
+        if (
+            target := _fastlane_target(
+                conn, row, now_iso=now_iso, now_ms=now_ms, window_ms=window_ms
+            )
+        )
+        is not None
+    }
+    if not preliminary:
+        return []
+    sid_counts = Counter(target.sid for target in preliminary.values())
+    unique_targets = {
+        fid: target
+        for fid, target in preliminary.items()
+        if sid_counts[target.sid] == 1
+    }
+    if not unique_targets:
+        return []
+    receipts = latest_receipts_asof(
+        conn, set(unique_targets), now, lookback=timedelta(days=3)
+    )
+    selected: list[Target] = []
+    for fid, target in unique_targets.items():
+        fixture_receipts = receipts.get(fid, {})
+        matching_times = [
+            page.received
+            for market, page in fixture_receipts.items()
+            if market in MARKETS and page.target.sid == target.sid
+        ]
+        if matching_times and (now - max(matching_times)) < min_age:
+            continue
+        selected.append(target)
+    return sorted(selected, key=lambda t: (t.cutoff, t.kickoff, t.fid))
 
 
 def due_official(now: datetime) -> bool:

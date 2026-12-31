@@ -114,7 +114,7 @@ def auto_paper_flow() -> dict[str, int]:
 
 
 def baseline_freeze_flow() -> dict[str, int]:
-    """三锚市场基准冻结（auto-paper 票 01）：12:33/16:33/21:33 读库 as-of 冻结。"""
+    """三锚市场基准冻结（auto-paper 票 01）：12:33/16:33/21:03 读库 as-of 冻结。"""
     stats = tasks.baseline_freeze()
     logger.info("baseline freeze: {}", stats)
     return stats

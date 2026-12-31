@@ -677,6 +677,45 @@ def srct_shift_run(
     return payload
 
 
+def srct_pre_salestop_fastlane(
+    *,
+    request_cap: int = srct_shift.FASTLANE_REQUEST_CAP,
+    settings: Settings | None = None,
+    client: httpx.Client | None = None,
+    now_fn: Callable[[], datetime] | None = None,
+    sleeper: Callable[[float], None] = time.sleep,
+    jitter: tuple[float, float] | None = srct.JITTER_RANGE,
+) -> dict[str, object]:
+    """
+    Pre-SaleStop 60m fast-lane sharp decision refresh (in-process, ``*/5`` cron).
+
+    Screens candidates purely in SQLite first and only opens an HTTP client
+    when at least one eligible ``on_sale ∧ confirmed`` fixture is within 60m
+    of effective ``SaleStop`` and stale by ``>= 4m``.
+    """
+    resolved = settings if settings is not None else get_settings()
+    store = CorpusStore(resolved.corpus_root)
+    try:
+        with task_conn(resolved) as conn:
+            return srct_shift.run_pre_salestop_fastlane(
+                store,
+                resolved,
+                client,
+                conn,
+                request_cap=request_cap,
+                now_fn=now_fn,
+                sleeper=sleeper,
+                jitter=jitter,
+                client_factory=(
+                    None
+                    if client is not None
+                    else lambda: httpx.Client(verify=browser_ssl_context())
+                ),
+            )
+    finally:
+        store.close()
+
+
 def _run_srct_shift_post_beat(resolved: Settings, payload: dict[str, object]) -> None:
     if (
         mapping_sync is _DEFAULT_MAPPING_SYNC

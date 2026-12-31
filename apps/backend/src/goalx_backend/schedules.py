@@ -56,7 +56,7 @@ DEFAULT_MISFIRE_GRACE_SECONDS = 300
 
 
 def build_jobs() -> dict[str, ScheduledJob]:
-    """Assemble all 38 scheduled jobs (10 composed + 28 dataset registry)."""
+    """Assemble all 46 scheduled jobs (12 composed + 34 dataset registry)."""
     jobs: dict[str, ScheduledJob] = {
         "daily-capture": ScheduledJob(
             key="daily-capture",
@@ -72,6 +72,16 @@ def build_jobs() -> dict[str, ScheduledJob]:
             name="protocol-v1-window",
             job_name="daily-capture",
             cron="30 12,16 * * *",
+            timezone="Asia/Shanghai",
+            func=daily_capture_flow,
+            entrypoint="goalx_backend.flows:daily_capture_flow",
+            catchup=False,
+        ),
+        "daily-capture-window-evening": ScheduledJob(
+            key="daily-capture-window-evening",
+            name="protocol-v1-window-evening",
+            job_name="daily-capture",
+            cron="0 21 * * *",
             timezone="Asia/Shanghai",
             func=daily_capture_flow,
             entrypoint="goalx_backend.flows:daily_capture_flow",
@@ -122,7 +132,17 @@ def build_jobs() -> dict[str, ScheduledJob]:
             key="baseline-freeze",
             name="protocol-v1",
             job_name="baseline-freeze",
-            cron="33 12,16,21 * * *",
+            cron="33 12,16 * * *",
+            timezone="Asia/Shanghai",
+            func=baseline_freeze_flow,
+            entrypoint="goalx_backend.flows:baseline_freeze_flow",
+            catchup=False,
+        ),
+        "baseline-freeze-evening": ScheduledJob(
+            key="baseline-freeze-evening",
+            name="protocol-v1-evening",
+            job_name="baseline-freeze",
+            cron="3 21 * * *",
             timezone="Asia/Shanghai",
             func=baseline_freeze_flow,
             entrypoint="goalx_backend.flows:baseline_freeze_flow",
@@ -667,11 +687,13 @@ def main(only: str | None = None) -> None:
 RESUME_DEPLOYMENTS = (
     "daily-capture",
     "daily-capture-window",
+    "daily-capture-window-evening",
     "draw-results-sync",
     "draw-results-sweep",
     "weekly-refresh",
     "daily-wrap",
     "baseline-freeze",
+    "baseline-freeze-evening",
     "stack-watchdog",
     *datasets.resume_names(),
 )
