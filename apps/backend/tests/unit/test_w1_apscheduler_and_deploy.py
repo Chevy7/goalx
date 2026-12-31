@@ -295,6 +295,84 @@ def test_deploy_macos_cli_preserves_venv_symlink(
     assert parsed["ProgramArguments"][0] != str(base_py)
 
 
+def test_deploy_macos_waits_for_bootout_teardown_and_retries_transient_io_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from goalx_backend import ops_deploy
+
+    plist_path = tmp_path / "LaunchAgents" / "org.goalx.workstation.plist"
+    log_dir = tmp_path / "logs"
+    cfg = MacOSDeployConfig(
+        repo_root=REPO_ROOT,
+        python_executable=tmp_path / "python3",
+        plist_path=plist_path,
+        log_dir=log_dir,
+        port=8000,
+    )
+    cfg.python_executable.write_text("#!/bin/sh\n")
+
+    calls: list[list[str]] = []
+    sleeps: list[float] = []
+    print_count = 0
+    bootstrap_count = 0
+
+    def fake_launchctl(args: list[str]) -> tuple[int, str]:
+        nonlocal print_count, bootstrap_count
+        calls.append(args)
+        cmd = args[0]
+        if cmd == "bootout":
+            return 0, ""
+        if cmd == "print":
+            print_count += 1
+            if print_count == 1:
+                return 0, "state = running"
+            return 113, "Could not find service in domain"
+        if cmd == "bootstrap":
+            bootstrap_count += 1
+            if bootstrap_count == 1:
+                return 5, "Bootstrap failed: 5: Input/output error"
+            return 0, ""
+        raise AssertionError(f"unexpected launchctl call: {args}")
+
+    monkeypatch.setattr(ops_deploy, "_run_launchctl", fake_launchctl)
+    monkeypatch.setattr(ops_deploy.time, "sleep", sleeps.append)
+
+    res = deploy_macos(cfg, mode="install", load=True)
+    assert res["ok"] is True
+    assert res["loaded"] is True
+    assert "launchctl" not in res
+    assert [c[0] for c in calls] == [
+        "bootout",
+        "print",
+        "print",
+        "bootstrap",
+        "print",
+        "bootstrap",
+    ]
+    assert sleeps == [0.1, 0.5]
+
+    # When bootout reports service already absent, skip polling print.
+    calls.clear()
+    sleeps.clear()
+    bootstrap_count = 0
+
+    def fake_launchctl_absent(args: list[str]) -> tuple[int, str]:
+        calls.append(args)
+        if args[0] == "bootout":
+            return 113, "Could not find service"
+        if args[0] == "bootstrap":
+            return 0, ""
+        raise AssertionError(f"unexpected launchctl call: {args}")
+
+    monkeypatch.setattr(ops_deploy, "_run_launchctl", fake_launchctl_absent)
+    res_absent = deploy_macos(cfg, mode="install", load=True)
+    assert res_absent["ok"] is True
+    assert res_absent["loaded"] is True
+    assert [c[0] for c in calls] == ["bootout", "bootstrap"]
+    assert sleeps == []
+
+
 async def _asgi_get(app: object, raw_path: str) -> tuple[int, bytes]:
     from collections.abc import Awaitable, Callable
     from typing import cast

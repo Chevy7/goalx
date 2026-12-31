@@ -6,6 +6,8 @@ import os
 import plistlib
 import socket
 import subprocess
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -169,6 +171,47 @@ def _run_launchctl(args: list[str]) -> tuple[int, str]:
     return proc.returncode, (proc.stderr or proc.stdout).strip()
 
 
+def _is_service_absent(rc: int, msg: str) -> bool:
+    return rc in {3, 113} or "could not find service" in msg.lower()
+
+
+def _wait_for_service_unloaded(
+    service_target: str,
+    *,
+    runner: Callable[[list[str]], tuple[int, str]] | None = None,
+    sleeper: Callable[[float], None] | None = None,
+    timeout: float = 5.0,
+    poll_interval: float = 0.1,
+) -> bool:
+    """Poll ``launchctl print`` until a booted-out service disappears from launchd."""
+    run_fn = _run_launchctl if runner is None else runner
+    sleep_fn = time.sleep if sleeper is None else sleeper
+    max_polls = max(1, int(timeout / poll_interval)) if poll_interval > 0 else 1
+    deadline = time.monotonic() + timeout
+    for attempt in range(max_polls):
+        rc, msg = run_fn(["print", service_target])
+        if _is_service_absent(rc, msg):
+            return True
+        if attempt + 1 >= max_polls or time.monotonic() >= deadline:
+            return False
+        sleep_fn(poll_interval)
+    return False
+
+
+def _reload_launchagent(domain: str, label: str, plist_path: Path) -> tuple[int, str]:
+    """Boot out any existing service, wait for teardown, then bootstrap plist."""
+    service_target = f"{domain}/{label}"
+    bootout_rc, bootout_msg = _run_launchctl(["bootout", service_target])
+    if not _is_service_absent(bootout_rc, bootout_msg):
+        _wait_for_service_unloaded(service_target)
+    rc, msg = _run_launchctl(["bootstrap", domain, str(plist_path)])
+    if rc == 5 or "input/output error" in msg.lower():  # noqa: PLR2004
+        time.sleep(0.5)
+        _wait_for_service_unloaded(service_target, timeout=2.0)
+        rc, msg = _run_launchctl(["bootstrap", domain, str(plist_path)])
+    return rc, msg
+
+
 def deploy_macos(
     cfg: MacOSDeployConfig,
     *,
@@ -199,9 +242,9 @@ def deploy_macos(
             "loaded": False,
         }
         if load:
-            domain = _launchctl_domain()
-            _run_launchctl(["bootout", f"{domain}/{cfg.label}"])
-            rc, msg = _run_launchctl(["bootstrap", domain, str(cfg.plist_path)])
+            rc, msg = _reload_launchagent(
+                _launchctl_domain(), cfg.label, cfg.plist_path
+            )
             result["ok"] = rc == 0
             result["loaded"] = rc == 0
             if msg:
@@ -215,7 +258,7 @@ def deploy_macos(
     if load:
         domain = _launchctl_domain()
         rc, launchctl_msg = _run_launchctl(["bootout", f"{domain}/{cfg.label}"])
-        absent = rc in {3, 113} or "could not find service" in launchctl_msg.lower()
+        absent = _is_service_absent(rc, launchctl_msg)
         unloaded = rc == 0
         ok = rc == 0 or absent
     if cfg.plist_path.exists():

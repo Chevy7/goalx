@@ -12,7 +12,7 @@ from pathlib import Path
 
 from loguru import logger
 
-from goalx_backend.config import get_settings
+from goalx_backend.config import Settings, get_settings
 from goalx_backend.migrations import (
     CURRENT_SCHEMA_VERSION,
     MIGRATIONS,
@@ -52,6 +52,7 @@ __all__ = [
     "connect_research",
     "connect_workstation",
     "current_version",
+    "is_v2_domain_db_path",
     "migrate",
     "migrate_research",
     "open_checkpoint_sqlite",
@@ -520,15 +521,22 @@ def verify_storage_ready(db_path: str | Path) -> int:
     return version
 
 
-def resolve_checkpoint_db_path(corpus_root: Path) -> Path:
+def is_v2_domain_db_path(path: str | Path) -> bool:
+    """Return True when ``path`` resolves to a canonical v2 domain SQLite file."""
+    return infer_domain_layout(path) is not None
+
+
+def resolve_checkpoint_db_path(
+    corpus_root: Path, *, settings: Settings | None = None
+) -> Path:
     """Resolve CorpusStore checkpoint SQLite path (v2 ``catalog.sqlite`` or legacy)."""
-    settings = get_settings()
+    active = settings if settings is not None else get_settings()
+    if active.storage_mode == "legacy":
+        return Path(corpus_root) / "checkpoint.db"
     if Path(corpus_root).expanduser().resolve(
         strict=False
-    ) == settings.corpus_root.expanduser().resolve(strict=False):
-        inferred = infer_domain_layout(settings.db_path) or infer_domain_layout(
-            settings.research_db_path
-        )
+    ) == active.corpus_root.expanduser().resolve(strict=False):
+        inferred = infer_domain_layout(active.db_path)
         if inferred is not None:
             return inferred[1].catalog_db_path
     return Path(corpus_root) / "checkpoint.db"

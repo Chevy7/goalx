@@ -36,7 +36,11 @@ from goalx_backend.data import corpus_duckdb, mapping
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import sporttery, srct, srct_odds
-from goalx_backend.db import connect
+from goalx_backend.db import (
+    connect,
+    is_v2_domain_db_path,
+    resolve_checkpoint_db_path,
+)
 from goalx_backend.models import SnapshotInput
 
 BEIJING = ZoneInfo("Asia/Shanghai")
@@ -71,7 +75,30 @@ def require_isolated_paths(settings: Settings) -> None:
         )
     if settings.corpus_root == defaults.corpus_root:
         raise RuntimeError(
-            "e2e-corpus 拒绝缺省 corpus_root(真实语料树): 须显式 GOALX_CORPUS_ROOT"
+            "e2e-corpus 拒绝缺省 corpus_root(真实语料树):须显式 GOALX_CORPUS_ROOT"
+        )
+    if settings.storage_mode == "v2":
+        raise RuntimeError(
+            "e2e-corpus 拒绝 GOALX_STORAGE_MODE=v2:须显式 GOALX_STORAGE_MODE=legacy"
+        )
+    if is_v2_domain_db_path(settings.db_path):
+        raise RuntimeError(
+            f"e2e-corpus 拒绝 v2 域库 db_path={settings.db_path}:须指向隔离 legacy 库"
+        )
+    if is_v2_domain_db_path(settings.research_db_path):
+        raise RuntimeError(
+            "e2e-corpus 拒绝 v2 域库 "
+            f"research_db_path={settings.research_db_path}:须指向隔离 legacy 库"
+        )
+    resolved_corpus = settings.corpus_root.expanduser().resolve(strict=False)
+    resolved_ckpt = (
+        resolve_checkpoint_db_path(settings.corpus_root, settings=settings)
+        .expanduser()
+        .resolve(strict=False)
+    )
+    if not resolved_ckpt.is_relative_to(resolved_corpus):
+        raise RuntimeError(
+            f"e2e-corpus 拒绝逃逸语料树的 checkpoint 路径: {resolved_ckpt}"
         )
 
 
