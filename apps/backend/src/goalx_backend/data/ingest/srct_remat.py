@@ -127,6 +127,7 @@ class RematReport:
     affected_partitions: list[str] = field(default_factory=list)
     target_sids: int = 0
     fixture: dict[str, object] = field(default_factory=dict)  # 全量报告/空=跳过
+    apac_fixture: dict[str, object] = field(default_factory=dict)  # 亚太独立完场面
     xg: dict[str, object] = field(default_factory=dict)
     odds: dict[str, object] = field(default_factory=dict)
     market_quote: dict[str, object] = field(default_factory=dict)
@@ -893,6 +894,13 @@ def _run_remat_locked(
             label="fixture",
             datasets=(srct.DAY_DATASET,),
             fn=lambda: asdict(srct_silver.build_fixture_universe(store)),
+        )
+        report.apac_fixture = _run_with_bronze_heal(
+            store,
+            report,
+            label="apac_fixture",
+            datasets=(srct.DAY_DATASET,),
+            fn=lambda: asdict(srct_silver.build_apac_fixture_universe(store)),
         )
     merged = _merged_meta_or_none(store, report)
     if merged is None and _try_heal_srct_bronze(store, report, (srct.DAY_DATASET,)):
