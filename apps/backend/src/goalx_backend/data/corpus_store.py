@@ -1085,6 +1085,73 @@ class CorpusStore:
         """Bronze 工件约定路径（每数据集一文件，NDJSON(gzip) append-only）。"""
         return self.root / "bronze" / provider / f"{dataset}.ndjson.gz"
 
+    def bronze_shard_path(self, provider: str, dataset: str, month: str) -> Path:
+        """高频铜层月度分片路径（``{dataset}.{YYYY-MM}.ndjson.gz``）。"""
+        if not re.fullmatch(r"\d{4}-\d{2}", month):
+            msg = f"Invalid bronze shard month (expected YYYY-MM): {month!r}"
+            raise ValueError(msg)
+        return self.root / "bronze" / provider / f"{dataset}.{month}.ndjson.gz"
+
+    @staticmethod
+    def _bronze_utc_month(fetched_at: object) -> str:
+        """Resolve UTC ``YYYY-MM`` shard key from envelope ``fetched_at``."""
+        if isinstance(fetched_at, str) and fetched_at:
+            try:
+                dt = datetime.fromisoformat(fetched_at)
+                dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+                return dt.strftime("%Y-%m")
+            except ValueError:
+                pass
+        return datetime.now(UTC).strftime("%Y-%m")
+
+    def _bronze_shard_paths(self, provider: str, dataset: str) -> list[Path]:
+        """Return chronologically sorted monthly shard files for ``dataset``."""
+        parent = self.root / "bronze" / provider
+        if not parent.is_dir():
+            return []
+        pattern = re.compile(rf"^{re.escape(dataset)}\.(\d{{4}}-\d{{2}})\.ndjson\.gz$")
+        matched: list[tuple[str, Path]] = []
+        for entry in parent.iterdir():
+            if not entry.is_file():
+                continue
+            found = pattern.fullmatch(entry.name)
+            if found is not None:
+                matched.append((found.group(1), entry))
+        matched.sort(key=lambda item: item[0])
+        return [path for _, path in matched]
+
+    def _bronze_files(self, provider: str, dataset: str) -> list[Path]:
+        """Return ``[legacy single file if present] + [sorted YYYY-MM shards]``."""
+        legacy = self.bronze_path(provider, dataset)
+        files = [legacy] if legacy.exists() else []
+        files.extend(self._bronze_shard_paths(provider, dataset))
+        return files
+
+    @staticmethod
+    def _serialize_gzip_member(rows: list[dict[str, object]]) -> bytes:
+        payload_bytes = "".join(
+            json.dumps(row, ensure_ascii=False) + "\n" for row in rows
+        ).encode("utf-8")
+        member_buf = io.BytesIO()
+        with gzip.GzipFile(fileobj=member_buf, mode="wb", mtime=0) as fh:
+            fh.write(payload_bytes)
+        return member_buf.getvalue()
+
+    @staticmethod
+    def _append_gzip_member_file(path: Path, member: bytes) -> None:
+        with path.open("ab") as raw_fh:
+            fd = raw_fh.fileno()
+            orig_size = os.fstat(fd).st_size
+            try:
+                raw_fh.write(member)
+                raw_fh.flush()
+                os.fsync(fd)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.ftruncate(fd, orig_size)
+                    os.fsync(fd)
+                raise
+
     def append_bronze(
         self,
         provider: str,
@@ -1092,6 +1159,7 @@ class CorpusStore:
         rows: list[dict[str, object]],
         *,
         attested_repair_key: str | None = None,
+        shard_monthly: bool = False,
     ) -> int:
         """
         Bronze NDJSON(gzip) 追加一批信封行；返回写入行数。
@@ -1099,6 +1167,10 @@ class CorpusStore:
         append-only：不查重不改写（重跑由 checkpoint 上游拦截；解析器升版
         重物化时按 parser_version 取最新行，归 silver 层）。gzip 追加 =
         新起 member，读取侧透明拼接。
+
+        ``shard_monthly=True`` 时按每行 ``fetched_at`` 的 UTC ``YYYY-MM``
+        写入月度分片 ``{dataset}.{YYYY-MM}.ndjson.gz``，绝不搬迁/修改/删除
+        存量单文件 ``{dataset}.ndjson.gz``。
 
         ``attested_repair_key`` 非空时，先校验 ``raw_artifacts`` 原件存在并预记
         ``pending_repairs``（覆盖 fsync 后进程硬死窗口），再于 ``bronze_sids``
@@ -1109,32 +1181,35 @@ class CorpusStore:
         pre_seq: int | None = None
         if attested_repair_key is not None:
             pre_seq = self.record_bronze_repair(provider, dataset, attested_repair_key)
-        payload_bytes = "".join(
-            json.dumps(row, ensure_ascii=False) + "\n" for row in rows
-        ).encode("utf-8")
-        member_buf = io.BytesIO()
-        with gzip.GzipFile(fileobj=member_buf, mode="wb", mtime=0) as fh:
-            fh.write(payload_bytes)
-        member = member_buf.getvalue()
-        path = self.bronze_path(provider, dataset)
-        path.parent.mkdir(parents=True, exist_ok=True)
+        targets: list[tuple[Path, bytes]] = []
+        if shard_monthly:
+            grouped: dict[str, list[dict[str, object]]] = {}
+            for row in rows:
+                month = self._bronze_utc_month(row.get("fetched_at"))
+                grouped.setdefault(month, []).append(row)
+            for month in sorted(grouped):
+                targets.append(
+                    (
+                        self.bronze_shard_path(provider, dataset, month),
+                        self._serialize_gzip_member(grouped[month]),
+                    )
+                )
+        else:
+            targets.append(
+                (
+                    self.bronze_path(provider, dataset),
+                    self._serialize_gzip_member(rows),
+                )
+            )
+        parent = targets[0][0].parent
+        parent.mkdir(parents=True, exist_ok=True)
         # 跨进程互斥：与 heal_corrupt_bronze 共享同一把父目录 flock
         # （避免锁不同 inode 导致 RPO=0 隔离原件被并发追加污染）。
-        lock_fd = os.open(path.parent, os.O_RDONLY)
+        lock_fd = os.open(parent, os.O_RDONLY)
         try:
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
-            with path.open("ab") as raw_fh:
-                fd = raw_fh.fileno()
-                orig_size = os.fstat(fd).st_size
-                try:
-                    raw_fh.write(member)
-                    raw_fh.flush()
-                    os.fsync(fd)
-                except BaseException:
-                    with contextlib.suppress(OSError):
-                        os.ftruncate(fd, orig_size)
-                        os.fsync(fd)
-                    raise
+            for path, member in targets:
+                self._append_gzip_member_file(path, member)
         finally:
             fcntl.flock(lock_fd, fcntl.LOCK_UN)
             os.close(lock_fd)
@@ -1682,13 +1757,25 @@ class CorpusStore:
             os.close(lock_fd)
 
     def bronze_anchor(self, provider: str, dataset: str) -> str:
-        """Bronze 文件身份锚（size:mtime；缺文件=空串；票 04 信封缓存键）。"""
-        path = self.bronze_path(provider, dataset)
-        try:
-            stat = path.stat()
-        except OSError:
+        """Bronze 文件身份锚（单文件沿用 size:mtime，含分片时串联全部文件）。"""
+        files = self._bronze_files(provider, dataset)
+        if not files:
             return ""
-        return f"{stat.st_size}:{stat.st_mtime_ns}"
+        legacy = self.bronze_path(provider, dataset)
+        if len(files) == 1 and files[0] == legacy:
+            try:
+                stat = legacy.stat()
+            except OSError:
+                return ""
+            return f"{stat.st_size}:{stat.st_mtime_ns}"
+        parts: list[str] = []
+        for path in files:
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            parts.append(f"{path.name}:{stat.st_size}:{stat.st_mtime_ns}")
+        return "|".join(parts)
 
     def bronze_sids(self, provider: str, dataset: str, parser_version: str) -> set[str]:
         """
@@ -1785,22 +1872,49 @@ class CorpusStore:
         self, provider: str, dataset: str, *, limit_bytes: int | None = None
     ) -> list[dict[str, object]]:
         """
-        读回全部 bronze 行（测试/对账用；文件不存在返回空）。
+        读回全部 bronze 行（透明串联存量单文件与月度分片；测试/对账用）。
 
-        ``limit_bytes``=只读文件前这么多字节：append-only 文件按读前量定的
+        ``limit_bytes``=只读前这么多字节：append-only 文件按读前量定的
         前缀封顶，读取途中追加的行不进本次结果（实际读入清单见
         :mod:`goalx_backend.data.read_manifest`）。
         """
-        path = self.bronze_path(provider, dataset)
-        if not path.exists():
+        files = self._bronze_files(provider, dataset)
+        if not files:
             return []
-        with path.open("rb") as fh:
-            raw = fh.read() if limit_bytes is None else fh.read(limit_bytes)
+        legacy = self.bronze_path(provider, dataset)
+        if len(files) == 1 and files[0] == legacy:
+            with legacy.open("rb") as fh:
+                raw = fh.read() if limit_bytes is None else fh.read(limit_bytes)
+            return [
+                json.loads(line)
+                for line in gzip.decompress(raw).decode("utf-8").splitlines()
+                if line
+            ]
         return [
             json.loads(line)
-            for line in gzip.decompress(raw).decode("utf-8").splitlines()
-            if line
+            for line in self.iter_bronze_lines(
+                provider, dataset, limit_bytes=limit_bytes
+            )
         ]
+
+    @staticmethod
+    def _bronze_envelope_dedupe_key(line: str) -> tuple[str, str, str, str] | None:
+        """Extract ``(sid, fetched_at, parser_version, raw_sha)`` when present."""
+        try:
+            parsed = json.loads(line)
+        except ValueError:
+            return None
+        if not isinstance(parsed, dict):
+            return None
+        raw_sha = parsed.get("raw_sha")
+        if raw_sha is None:
+            return None
+        return (
+            str(parsed.get("sid") or ""),
+            str(parsed.get("fetched_at") or ""),
+            str(parsed.get("parser_version") or ""),
+            str(raw_sha),
+        )
 
     def iter_bronze_lines(
         self, provider: str, dataset: str, *, limit_bytes: int | None = None
@@ -1808,23 +1922,40 @@ class CorpusStore:
         """
         逐行流式读 bronze NDJSON 原文（内存有界遍历；文件不存在静默空）。
 
-        票 19 选轨/spill 遍用——只解 gzip 不落整表（多 member 追加对
-        顺序读取透明）。调用方自行 json.loads 需要的行。``limit_bytes`` 同
-        :meth:`read_bronze`：读到前缀末尾即止。
+        透明按序串联 ``[存量单文件（若存在）] + [按 UTC YYYY-MM 排序的月度分片]``；
+        存在月度分片时按 ``(sid, fetched_at, parser_version, raw_sha)`` 幂等去重
+        （存量单文件无分片时保持零额外内存开销的原始流式透传）。
         """
-        path = self.bronze_path(provider, dataset)
-        if not path.exists():
+        files = self._bronze_files(provider, dataset)
+        if not files:
             return
-        with path.open("rb") as raw:
-            stream: IO[bytes] = (
-                raw
-                if limit_bytes is None
-                else cast("IO[bytes]", _PrefixReader(raw, limit_bytes))
-            )
-            with gzip.open(stream, mode="rt", encoding="utf-8") as fh:
-                for line in fh:
-                    if line.strip():
-                        yield line.rstrip("\n")
+        legacy = self.bronze_path(provider, dataset)
+        dedupe = len(files) > 1 or files[0] != legacy
+        seen_keys: set[tuple[str, str, str, str]] = set()
+        remaining = limit_bytes
+        for path in files:
+            if remaining is not None and remaining <= 0:
+                break
+            with path.open("rb") as raw:
+                stream: IO[bytes] = (
+                    raw
+                    if remaining is None
+                    else cast("IO[bytes]", _PrefixReader(raw, remaining))
+                )
+                with gzip.open(stream, mode="rt", encoding="utf-8") as fh:
+                    for line in fh:
+                        if not line.strip():
+                            continue
+                        text = line.rstrip("\n")
+                        if dedupe:
+                            key = self._bronze_envelope_dedupe_key(text)
+                            if key is not None:
+                                if key in seen_keys:
+                                    continue
+                                seen_keys.add(key)
+                        yield text
+                if remaining is not None:
+                    remaining -= raw.tell()
 
     def set_day_status(self, date: str, status: str) -> None:
         """记/改一日状态（done / not_found；夜班台账，幂等覆盖）。"""

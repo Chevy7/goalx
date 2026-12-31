@@ -1090,7 +1090,9 @@ def test_recompute_audit_blocks_closure_until_production_is_healed(
     运行面含确认时刻）。对平=结案门照常；生产被改坏的已确认链=不一致→门
     不开；--isolate 把该链降回候选；下一拍全量同步修正后对平、门重开。"""
     settings = _settings(tmp_path)
-    monkeypatch.setattr(tasks.corpus_duckdb, "connect", lambda _s: _catalog_duck())
+    monkeypatch.setattr(
+        tasks.corpus_duckdb, "connect_lockfree", lambda _s, **_kw: _catalog_duck()
+    )
     fid = _publish(settings)
     published = _published(settings, fid)
     assert (published.sid, published.state, published.confirmed_at) == (
@@ -1272,7 +1274,9 @@ def test_isolate_skips_links_production_healed_after_the_snapshot(
     """隔离只动「当前行仍等于快照读到的已发布结果」的链：快照之后生产的下一拍
     已按当前证据把这条链修好——复算落后于生产，不得拿旧快照去隔离正确的事实行。"""
     settings = _settings(tmp_path)
-    monkeypatch.setattr(tasks.corpus_duckdb, "connect", lambda _s: _catalog_duck())
+    monkeypatch.setattr(
+        tasks.corpus_duckdb, "connect_lockfree", lambda _s, **_kw: _catalog_duck()
+    )
     fid = _publish(settings)
     conn = connect(settings.db_path)
     conn.execute(
@@ -1355,7 +1359,9 @@ def test_degraded_recompute_is_not_consistent_and_cannot_open_closure(
             con.execute("DELETE FROM fixture_universe")  # universe 读得出但为空
         return con
 
-    monkeypatch.setattr(tasks.corpus_duckdb, "connect", lambda _s: bridge())
+    monkeypatch.setattr(
+        tasks.corpus_duckdb, "connect_lockfree", lambda _s, **_kw: bridge()
+    )
     if which == "catalog":
         monkeypatch.setattr(
             tasks.jc_srct_identity,
@@ -1480,7 +1486,9 @@ def test_read_only_recompute_treats_absent_checkpoint_as_unknown_live_rows(
     没走只读档：把库建出来、空表读成「已知空」，复算据此撤掉快照里的在售链，
     把生产上正确的链报成差异（``--isolate`` 会把它降回候选），``degraded`` 却为空。"""
     settings = _settings(tmp_path)
-    monkeypatch.setattr(tasks.corpus_duckdb, "connect", lambda _s: _catalog_duck())
+    monkeypatch.setattr(
+        tasks.corpus_duckdb, "connect_lockfree", lambda _s, **_kw: _catalog_duck()
+    )
     _pin_business_date(monkeypatch)
     _publish(settings)
     fid = _link_on_sale_fixture(settings)
@@ -1508,7 +1516,9 @@ def test_read_only_recompute_is_not_degraded_without_on_sale_zero_hit_fixtures(
     ``run_face: live_rows unavailable``。快照里的场全集命中的，当期班读不读得到
     与它无关：不降级、照常对账（链也不动）。"""
     settings = _settings(tmp_path)
-    monkeypatch.setattr(tasks.corpus_duckdb, "connect", lambda _s: _catalog_duck())
+    monkeypatch.setattr(
+        tasks.corpus_duckdb, "connect_lockfree", lambda _s, **_kw: _catalog_duck()
+    )
     _pin_business_date(monkeypatch)
     fid = _publish(settings)  # 快照里只有一场，且全集字面命中（业务日 DAY 在窗内）
     (settings.corpus_root / "checkpoint.db").unlink()
@@ -1530,7 +1540,9 @@ def test_read_only_recompute_leaves_an_absent_corpus_root_without_a_checkpoint(
     """语料根整个缺席：复算同样不建 checkpoint——语料树里只多出它自己的报告
     （``reports/`` 是复算的产物，落盘位置不在本票范围）。"""
     settings = _settings(tmp_path)
-    monkeypatch.setattr(tasks.corpus_duckdb, "connect", lambda _s: _catalog_duck())
+    monkeypatch.setattr(
+        tasks.corpus_duckdb, "connect_lockfree", lambda _s, **_kw: _catalog_duck()
+    )
     _pin_business_date(monkeypatch)
     _publish(settings)
     _link_on_sale_fixture(settings)

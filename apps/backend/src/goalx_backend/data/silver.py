@@ -21,10 +21,10 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
-from datetime import date, datetime
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportUnknownParameterType=false
 import pyarrow as pa
@@ -44,6 +44,137 @@ UNSORTABLE_MS = 1 << 62
 
 # 赛季 8 月界（srct_silver/elo_silver 同界）
 SEASON_START_MONTH = 8
+FIRST_MATERIALIZED_AT_COL = "first_materialized_at"
+_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=UTC)
+
+BitemporalStatus = Literal[
+    "visible",
+    "legacy_unrecorded",
+    "post_cutoff_observed",
+    "post_cutoff_materialized",
+    "invalid_timestamp",
+]
+
+
+def normalize_bitemporal_key_value(value: object) -> object:
+    """Normalize pyarrow UTC datetimes to exact integer epoch ms for key matching."""
+    if isinstance(value, datetime):
+        dt = (
+            value.astimezone(UTC)
+            if value.tzinfo is not None
+            else value.replace(tzinfo=UTC)
+        )
+        delta = dt - _EPOCH_UTC
+        return (
+            delta.days * 86_400_000
+            + delta.seconds * 1_000
+            + delta.microseconds // 1_000
+        )
+    return value
+
+
+def _parse_utc_instant(value: object) -> datetime | None:
+    """Parse tz-aware datetime or ISO-8601 string to UTC; reject naive/invalid."""
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    if not isinstance(value, datetime) or value.utcoffset() is None:
+        return None
+    return value.astimezone(UTC)
+
+
+def read_first_materialized_map(
+    parquet_path: Path, key_columns: Sequence[str]
+) -> dict[tuple[object, ...], str]:
+    """
+    Read existing ``first_materialized_at`` stamps keyed by ``key_columns``.
+
+    Returns ``{}`` when the shard or column does not exist (legacy shard) —
+    never fabricates a timestamp from ``observed_at`` or rebuild time.
+    """
+    if not key_columns or not parquet_path.is_file():
+        return {}
+    try:
+        schema = pq.read_schema(parquet_path)
+        if FIRST_MATERIALIZED_AT_COL not in schema.names:
+            return {}
+        if any(col not in schema.names for col in key_columns):
+            return {}
+        table = pq.read_table(
+            parquet_path, columns=[*key_columns, FIRST_MATERIALIZED_AT_COL]
+        )
+    except (OSError, pa.ArrowInvalid):
+        return {}
+    out: dict[tuple[object, ...], str] = {}
+    for row in table.to_pylist():
+        stamp = row.get(FIRST_MATERIALIZED_AT_COL)
+        if stamp is None:
+            continue
+        key = tuple(normalize_bitemporal_key_value(row.get(col)) for col in key_columns)
+        stamp_str = str(stamp)
+        # Preserve earliest recorded materialization stamp if duplicate keys exist.
+        prev = out.get(key)
+        if prev is None or stamp_str < prev:
+            out[key] = stamp_str
+    return out
+
+
+def classify_bitemporal_visibility(
+    observed_at: object,
+    first_materialized_at: object,
+    cutoff: object,
+) -> BitemporalStatus:
+    """
+    Classify bi-temporal point-in-time visibility at ``cutoff``.
+
+    Explicitly separates ``first_materialized_at is None`` (``legacy_unrecorded``)
+    from post-cutoff materializations (``post_cutoff_materialized``).
+    """
+    cutoff_dt = _parse_utc_instant(cutoff)
+    if cutoff_dt is None:
+        return "invalid_timestamp"
+    if first_materialized_at is None:
+        return "legacy_unrecorded"
+    obs_dt = _parse_utc_instant(observed_at)
+    mat_dt = _parse_utc_instant(first_materialized_at)
+    if obs_dt is None or mat_dt is None:
+        return "invalid_timestamp"
+    if obs_dt > cutoff_dt:
+        return "post_cutoff_observed"
+    if mat_dt > cutoff_dt:
+        return "post_cutoff_materialized"
+    return "visible"
+
+
+def is_bitemporal_visible(
+    observed_at: object,
+    first_materialized_at: object,
+    cutoff: object,
+) -> bool:
+    """Return True iff ``observed_at <= cutoff AND first_materialized_at <= cutoff``."""
+    return (
+        classify_bitemporal_visibility(observed_at, first_materialized_at, cutoff)
+        == "visible"
+    )
+
+
+def filter_bitemporal_rows(
+    rows: Iterable[Mapping[str, object]],
+    cutoff: object,
+    *,
+    observed_col: str = "observed_at",
+    materialized_col: str = FIRST_MATERIALIZED_AT_COL,
+) -> list[dict[str, object]]:
+    """Return rows strictly visible under bi-temporal cutoff semantics."""
+    return [
+        dict(row)
+        for row in rows
+        if is_bitemporal_visible(
+            row.get(observed_col), row.get(materialized_col), cutoff
+        )
+    ]
 
 
 class KeepCounters(Protocol):
@@ -149,7 +280,15 @@ def write_dataset_file(
 class StreamingDatasetFile:
     """单文件 Parquet 流式写入器（分批落行组，关闭时原子替换）。"""
 
-    def __init__(self, root: Path, schema: pa.Schema, chunk_rows: int = 20_000) -> None:
+    def __init__(
+        self,
+        root: Path,
+        schema: pa.Schema,
+        chunk_rows: int = 20_000,
+        *,
+        first_materialized_at: str | None = None,
+        stamp_key_columns: Sequence[str] = (),
+    ) -> None:
         self._root = root
         self._schema = schema
         self._chunk_rows = max(1, chunk_rows)
@@ -157,10 +296,35 @@ class StreamingDatasetFile:
         self._buffer: list[dict[str, object]] = []
         self._writer: pq.ParquetWriter | None = None
         self._rows_written = 0
+        self._first_materialized_at = first_materialized_at
+        self._stamp_key_columns = tuple(stamp_key_columns)
+        self._existing_stamps: dict[tuple[object, ...], str] | None = None
+
+    def _stamp_row(self, row: dict[str, object]) -> None:
+        if self._first_materialized_at is None:
+            return
+        if row.get(FIRST_MATERIALIZED_AT_COL) is not None:
+            return
+        if self._existing_stamps is None:
+            self._existing_stamps = read_first_materialized_map(
+                self._root / "data.parquet", self._stamp_key_columns
+            )
+        if self._stamp_key_columns:
+            key = tuple(
+                normalize_bitemporal_key_value(row.get(col))
+                for col in self._stamp_key_columns
+            )
+            row[FIRST_MATERIALIZED_AT_COL] = self._existing_stamps.get(
+                key, self._first_materialized_at
+            )
+        else:
+            row[FIRST_MATERIALIZED_AT_COL] = self._first_materialized_at
 
     def append(self, row: Mapping[str, object]) -> None:
         """追加一行；缓冲区满 ``chunk_rows`` 自动落一个 row group。"""
-        self._buffer.append(dict(row))
+        entry = dict(row)
+        self._stamp_row(entry)
+        self._buffer.append(entry)
         if len(self._buffer) >= self._chunk_rows:
             self._flush()
 
