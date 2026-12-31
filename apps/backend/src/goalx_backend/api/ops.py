@@ -137,6 +137,26 @@ class AlertChannelsView(BaseModel):
     smtp_configured: bool
 
 
+class CalibrationHealthView(BaseModel):
+    """Signed OOF CalibrationArtifact health and expiry sentinel."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal[
+        "healthy",
+        "expiring_soon",
+        "expired_fail_closed",
+        "missing",
+        "version_mismatch",
+    ]
+    diagnostic_only: bool
+    artifact_version: str | None
+    sha256: str | None
+    expires_at: str | None
+    remaining_hours: float | None
+    reason: str | None
+
+
 class OpsSentinelView(BaseModel):
     """Full /ops sentinel snapshot (`degraded` explicitly marks missing surfaces)."""
 
@@ -152,6 +172,7 @@ class OpsSentinelView(BaseModel):
     watermarks: list[WatermarkItemView]
     quarantine: QuarantineSummaryView
     disk: DiskStatusView
+    calibration: CalibrationHealthView
     channels: AlertChannelsView
     recent_alerts: list[OpsAlertEventView]
 

@@ -28,6 +28,10 @@ _HIGH_SLOPE = 1.5
 _BINS = 10
 _DRAWS = 2000
 
+#: Default conservative G3 sealed holdout start (UTC). Callers with a
+#: pre-registered Design override this via ``--sealed-start`` or ``design_edges``.
+DEFAULT_G3_SEALED_START = datetime(2026, 7, 1, tzinfo=UTC)
+
 
 class Phase(IntEnum):
     """Later phases never enter an earlier fit."""

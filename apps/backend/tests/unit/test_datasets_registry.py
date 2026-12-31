@@ -322,13 +322,13 @@ def test_resume_derivation() -> None:
         "daily-wrap",
         "baseline-freeze",
         "baseline-freeze-evening",
-        "stack-watchdog",
         *_RECORD_NAMES,
     } - set(datasets.dead_names())
     assert set(datasets.resume_names()).isdisjoint(datasets.dead_names())
     assert set(schedules.DEAD_DEPLOYMENTS) == {
         "auto-paper-day",
         "auto-paper-evening",
+        "stack-watchdog",
         *datasets.dead_names(),
     }
     assert set(schedules.DEAD_DEPLOYMENTS).isdisjoint(schedules.RESUME_DEPLOYMENTS)
