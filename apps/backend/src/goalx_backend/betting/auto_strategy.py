@@ -55,6 +55,7 @@ from goalx_backend.betting.bets import (
 )
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import pool as pool_store
+from goalx_backend.data import quote_evidence
 from goalx_backend.data.quote_evidence import QuoteReads
 from goalx_backend.data.selection import CanonicalSelectionValuation as Priced
 from goalx_backend.db import atomic
@@ -399,21 +400,37 @@ def _parse_utc(raw: str) -> datetime | None:
 def _verified_leg(
     conn: sqlite3.Connection, pick: Pick, run_at_iso: str
 ) -> LegInput | None:
-    """官方性通道：锚价 vs 运行时刻有效观测价同比对，漂价弃注。"""
+    """官方性通道：锚价 vs 运行时刻有效观测价同比对，漂价弃注并固化内容寻址凭证。"""
     evidence = fx_store.latest_odds_evidence_asof(
         conn, pick.fixture_id, pick.market_code, run_at_iso, source=_SPORTTERY
     )
     row = evidence.get(pick.selection_code)
     if row is None:
         return None
+    if pick.market_code == "hhad" and _hhad_integer_line(evidence) != pick.goal_line:
+        return None
     if not math.isclose(pick.odds, float(row["odds"]), rel_tol=_ODDS_EPSILON):
         return None
+    binding = quote_evidence.selection_quote_binding(
+        conn,
+        pick.fixture_id,
+        pick.market_code,
+        pick.selection_code,
+        run_at_iso,
+        goal_line=pick.goal_line,
+        source=_SPORTTERY,
+    )
     return LegInput(
         fixture_id=pick.fixture_id,
         market_code=pick.market_code,
         selection_code=pick.selection_code,
         locked_odds=pick.odds,
-        snapshot_id=int(row["id"]),
+        snapshot_id=binding.snapshot_id if binding is not None else int(row["id"]),
+        observation_sha256=(
+            binding.observation_sha256 if binding is not None else None
+        ),
+        quote_source=binding.quote_source if binding is not None else None,
+        quote_observed_at=(binding.quote_observed_at if binding is not None else None),
         goal_line=pick.goal_line,
         valuation_id=pick.valuation_id,
     )

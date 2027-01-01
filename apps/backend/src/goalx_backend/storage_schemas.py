@@ -1075,9 +1075,10 @@ def record_domain_version(conn: sqlite3.Connection, domain: StorageDomain) -> in
     return target
 
 
-def _workstation_missing_additive_columns(
+def workstation_missing_additive_columns(
     conn: sqlite3.Connection,
 ) -> list[tuple[str, str, str]]:
+    """Return missing additive columns ``(table, col, ddl)`` on ``workstation``."""
     specs = (
         ("bet_slips", "pool_market_code", "TEXT"),
         ("pool_picks", "is_banker", "INTEGER NOT NULL DEFAULT 0"),
@@ -1098,6 +1099,9 @@ def _workstation_missing_additive_columns(
         if cols and col not in cols:
             missing.append((table, col, ddl))
     return missing
+
+
+_workstation_missing_additive_columns = workstation_missing_additive_columns
 
 
 def _ensure_workstation_v1_additive_columns(conn: sqlite3.Connection) -> None:

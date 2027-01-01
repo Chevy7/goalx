@@ -30,7 +30,10 @@ from goalx_backend.api import validation as validation_api
 from goalx_backend.config import Environment, Settings, get_settings
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.db import connect as db_connect
-from goalx_backend.db import verify_storage_ready
+from goalx_backend.db import (
+    ensure_v2_workstation_additive_schema,
+    verify_storage_ready,
+)
 from goalx_backend.run_fingerprint import process_face
 from goalx_backend.schedules import (
     EmbeddedScheduler,
@@ -246,6 +249,7 @@ async def _run_lifespan(app: FastAPI, resolved: Settings) -> AsyncGenerator[None
                     "stop existing scheduler before starting single-process server"
                 )
             lock_acquired = True
+            ensure_v2_workstation_additive_schema(resolved.db_path)
             store = CorpusStore(resolved.corpus_root)
             selected = select_jobs(resolved.scheduler_only)
             scheduler = EmbeddedScheduler(selected, store)

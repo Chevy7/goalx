@@ -39,6 +39,7 @@ from goalx_backend.storage_schemas import (
     migrate_reference,
     migrate_workstation,
     read_user_version,
+    workstation_missing_additive_columns,
 )
 
 __all__ = [
@@ -52,6 +53,7 @@ __all__ = [
     "connect_research",
     "connect_workstation",
     "current_version",
+    "ensure_v2_workstation_additive_schema",
     "is_v2_domain_db_path",
     "migrate",
     "migrate_research",
@@ -520,6 +522,37 @@ def read_revision(conn: sqlite3.Connection) -> int:
     return int(conn.execute("PRAGMA data_version").fetchone()[0])
 
 
+def ensure_v2_workstation_additive_schema(db_path: str | Path) -> bool:
+    """
+    Idempotently heal missing additive columns on an existing v2 workstation DB.
+
+    Returns ``True`` when additive columns were applied, ``False`` when no action
+    was needed or when ``db_path`` is not an existing initialized v2 layout.
+    """
+    inferred = infer_domain_layout(db_path)
+    if inferred is None:
+        return False
+    _dom, layout = inferred
+    if any(not layout.db_path(dom).is_file() for dom in ALL_STORAGE_DOMAINS):
+        return False
+    expected = DOMAIN_SCHEMA_VERSIONS["workstation"]
+    ro = connect_domain("workstation", layout.workstation_db_path, readonly=True)
+    try:
+        uv = read_user_version(ro)
+        sv = current_version(ro)
+        missing = workstation_missing_additive_columns(ro)
+    finally:
+        ro.close()
+    if uv != expected or sv != expected or not missing:
+        return False
+    rw = connect_domain("workstation", layout.workstation_db_path, readonly=False)
+    try:
+        migrate_workstation(rw)
+    finally:
+        rw.close()
+    return True
+
+
 def verify_storage_ready(db_path: str | Path) -> int:
     """Verify legacy DB or all three v2 domain DBs are readable and at version."""
     inferred = infer_domain_layout(db_path)
@@ -536,6 +569,11 @@ def verify_storage_ready(db_path: str | Path) -> int:
             try:
                 uv = read_user_version(c)
                 sv = current_version(c)
+                missing = (
+                    workstation_missing_additive_columns(c)
+                    if dom == "workstation"
+                    else []
+                )
             finally:
                 c.close()
             if uv != expected or sv != expected:
@@ -543,14 +581,21 @@ def verify_storage_ready(db_path: str | Path) -> int:
                     f"{dom}.sqlite schema mismatch: "
                     f"user_version={uv} migrations={sv} expected={expected}"
                 )
+            if missing:
+                cols_desc = ", ".join(f"{tbl}.{col}" for tbl, col, _ddl in missing)
+                raise RuntimeError(
+                    "workstation.sqlite missing additive columns "
+                    f"({cols_desc})——先跑迁移"
+                )
         return DOMAIN_SCHEMA_VERSIONS["workstation"]
     expected = MIGRATIONS[-1][0]
     conn = connect(db_path, readonly=True)
     try:
         version = current_version(conn)
+        needs_post = version == expected and v80_post_iteration_needs_upgrade(conn)
     finally:
         conn.close()
-    if version != expected:
+    if version != expected or needs_post:
         raise RuntimeError(
             f"schema 版本不一致: db={version} deployed={expected}——先跑迁移"
         )

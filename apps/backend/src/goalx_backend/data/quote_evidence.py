@@ -421,6 +421,7 @@ _PINNED_OCE_COLUMNS: tuple[str, ...] = (
     "kickoff",
     "published_at",
     "observed_at",
+    "first_materialized_at",
     "published_read_at",
     "available_upper_at",
     "identity_confirmed_at",
@@ -1533,6 +1534,25 @@ def latest_jc_had_rows(
     return latest, None
 
 
+FIXED_ODDS_MARKETS: frozenset[str] = frozenset({"had", "hhad", "crs", "ttg", "hafu"})
+_GOAL_LINE_TOL = 1e-6
+
+
+def _row_to_quote_binding(row: SnapshotRow) -> QuoteBinding:
+    obs_at = str(effective_observed_at(row))
+    raw_sha = _row_field(row, "observation_sha256")
+    raw_src = _row_field(row, "source")
+    raw_qo_obs = _row_field(row, "quote_obs_observed_at")
+    return QuoteBinding(
+        snapshot_id=int(row["id"]),
+        odds=float(row["odds"]),
+        observed_at=obs_at,
+        observation_sha256=str(raw_sha) if raw_sha else None,
+        quote_source=str(raw_src) if raw_src else None,
+        quote_observed_at=str(raw_qo_obs) if raw_qo_obs else obs_at,
+    )
+
+
 def had_quote_binding(
     conn: sqlite3.Connection, fixture_id: int, as_of: str
 ) -> dict[str, QuoteBinding] | None:
@@ -1545,21 +1565,79 @@ def had_quote_binding(
     latest, _reason = latest_jc_had_rows(conn, fixture_id, as_of)
     if not latest:
         return None
-    result: dict[str, QuoteBinding] = {}
-    for sel, row in latest.items():
-        obs_at = str(effective_observed_at(row))
-        raw_sha = _row_field(row, "observation_sha256")
-        raw_src = _row_field(row, "source")
-        raw_qo_obs = _row_field(row, "quote_obs_observed_at")
-        result[sel] = QuoteBinding(
-            snapshot_id=int(row["id"]),
-            odds=float(row["odds"]),
-            observed_at=obs_at,
-            observation_sha256=str(raw_sha) if raw_sha else None,
-            quote_source=str(raw_src) if raw_src else None,
-            quote_observed_at=str(raw_qo_obs) if raw_qo_obs else obs_at,
+    return {sel: _row_to_quote_binding(row) for sel, row in latest.items()}
+
+
+def selection_quote_binding(
+    conn: sqlite3.Connection,
+    fixture_id: int,
+    market_code: str,
+    selection_code: str,
+    as_of: str,
+    *,
+    goal_line: float | None = None,
+    source: str = "sporttery",
+) -> QuoteBinding | None:
+    """
+    跨全五种固定赔率玩法的单选项有效报价内容寻址绑定。
+
+    关联 ``odds_snapshots`` 与 ``quote_observations``，按有效观测时点 ``<= as_of``
+    （``hhad`` 指定 ``goal_line`` 时严格对齐盘线）取最新可证快照及原文 SHA-256。
+    """
+    if market_code not in FIXED_ODDS_MARKETS or not table_exists(
+        conn, "odds_snapshots"
+    ):
+        return None
+    if table_exists(conn, "quote_observations"):
+        rows = conn.execute(
+            """
+            SELECT o.*,
+                   qo.raw_sha256 AS observation_sha256,
+                   qo.observed_at AS quote_obs_observed_at
+            FROM odds_snapshots o
+            LEFT JOIN quote_observations qo ON qo.id = o.observation_id
+            WHERE o.fixture_id = ?
+              AND o.market_code = ?
+              AND o.selection_code = ?
+              AND o.source = ?
+            ORDER BY o.captured_at, o.id
+            """,
+            (fixture_id, market_code, selection_code, source),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT * FROM odds_snapshots
+            WHERE fixture_id = ?
+              AND market_code = ?
+              AND selection_code = ?
+              AND source = ?
+            ORDER BY captured_at, id
+            """,
+            (fixture_id, market_code, selection_code, source),
+        ).fetchall()
+    if not rows:
+        return None
+    eligible: list[tuple[tuple[str, str, float, int], SnapshotRow]] = []
+    for row in rows:
+        seen_at = effective_observed_at(row)
+        if not seen_at or seen_at > as_of:
+            continue
+        if goal_line is not None:
+            row_line = _parse_goal_line_meta(row["meta"])
+            if row_line is None or abs(row_line - float(goal_line)) >= _GOAL_LINE_TOL:
+                continue
+        sort_key = (
+            str(seen_at),
+            str(row["captured_at"]),
+            float(row["odds"]),
+            int(row["id"]),
         )
-    return result
+        eligible.append((sort_key, row))
+    if not eligible:
+        return None
+    best_row = max(eligible, key=lambda item: item[0])[1]
+    return _row_to_quote_binding(best_row)
 
 
 def _resolve_by_content_address(
@@ -2443,7 +2521,8 @@ def srct_pinnacle_line_closing(
             f"""
             SELECT line, home_water, away_water FROM odds_change_event
             WHERE {base} AND NOT {far_rows.FAR_EVENT_SQL}
-            ORDER BY published_at DESC LIMIT 1
+            ORDER BY published_at DESC, observed_at DESC, source_order DESC
+            LIMIT 1
             """,  # noqa: S608 base=模块内常量拼装的筛选子句，值全参数绑定
             params,
         ).fetchone()
