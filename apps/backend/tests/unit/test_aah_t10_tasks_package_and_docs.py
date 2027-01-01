@@ -137,3 +137,42 @@ def test_authoritative_docs_validate_and_have_no_stale_schedule_refs() -> None:
         assert "21:33" not in text, f"stale 21:33 reference found in {rel}"
         assert "33 12,16,21" not in text, f"stale evening freeze cron found in {rel}"
         assert "4201" not in text, f"stale Prefect 4201 port reference found in {rel}"
+        assert "5,10,20,25,35,40,50,55 * * * *" in text, (
+            f"missing staggered fastlane cron in {rel}"
+        )
+        assert "endogenous_match_features" in text, (
+            f"missing standalone endogenous_match_features view doc in {rel}"
+        )
+
+    runbook = (REPO_ROOT / "docs/RUNBOOK.md").read_text(encoding="utf-8")
+    assert "| `srct-pre-salestop-fastlane` | `*/5 * * * *`" not in runbook
+    assert "原 `10/55/5/40/50 8 * * *`" not in runbook
+    assert "runtime/scheduler_heartbeat.json" in runbook
+    assert "org.goalx.watchdog" in runbook
+    assert "--apac-lookback-days 120" in runbook
+
+
+def test_ex_r6_required_runs_and_schedule_topology_self_consistent() -> None:
+    from goalx_backend.data import identity_ledger
+
+    all_jobs = schedules.build_jobs()
+    enabled_jobs = {job.key: job for job in schedules.select_jobs()}
+    assert "morning-materialize" in enabled_jobs
+    morning_cron = enabled_jobs["morning-materialize"].cron
+    assert morning_cron == "5 8 * * *"
+
+    morning_merged_keys = {"srct-remat", "gold-rebuild"}
+    for run_name, expected_cron in identity_ledger.REQUIRED_RUNS:
+        assert run_name in all_jobs, f"REQUIRED_RUNS entry {run_name} missing from jobs"
+        assert all_jobs[run_name].cron == expected_cron
+        if run_name in morning_merged_keys:
+            assert expected_cron == morning_cron
+            assert run_name not in enabled_jobs
+        else:
+            assert run_name in enabled_jobs
+            assert enabled_jobs[run_name].cron == expected_cron
+
+    assert "morning-materialize" in all_jobs["identity-reconcile"].catchup_after
+    assert (
+        all_jobs["srct-pre-salestop-fastlane"].cron == "5,10,20,25,35,40,50,55 * * * *"
+    )

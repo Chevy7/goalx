@@ -9,24 +9,52 @@ goalx 是本机单机运行的足彩量化研究系统：单进程 `Granian --wo
 | 进程 | 端口 | 启动 | 日志 |
 |---|---|---|---|
 | Workstation（`Granian --workers 1` + 内嵌 `APScheduler 3.11`） | 127.0.0.1:8000 | `LaunchAgent` `org.goalx.workstation`（开发可用 `task server`） | `~/goalx-data/logs/` / `.scratch/server.log` |
+| 外置三联看门狗（`goalx watchdog` 周期巡检） | — | `LaunchAgent` `org.goalx.watchdog`（`StartInterval=300` 每 5 分钟触发） | `.scratch/watchdog.log` |
 | Web dev server（vite，仅开发期） | 5173 | `task dev`（生产由 API 同源托管 `apps/web/dist`） | `.scratch/web.log` |
 
-**外置三联看门狗（替代已退役的进程内 `stack-watchdog`）**：由系统 `LaunchAgent` 定时调用 `uv run --no-sync python -m goalx_backend.cli watchdog`（或手工演练）。看门狗同时核验 **① venv 进程签名唯一在役 ② 本地 HTTP `/readyz` 返回 200 ③ `runtime/` 调度器心跳 `heartbeat_at` 新鲜度**（默认陈旧阈值 `600s`），输出四态 `WatchdogVerdict`：
+**外置三联看门狗（替代已退役的进程内 `stack-watchdog`）**：由系统 `LaunchAgent` `org.goalx.watchdog` 定时调用 `uv run --no-sync python -m goalx_backend.cli watchdog`（或手工演练）。看门狗同时核验 **① venv 进程签名唯一在役 ② 本地 HTTP `/readyz` 返回 `200`（含 `v2` 五域内容寻址三列迁移门禁，缺列即返 `503`）③ `/readyz` 响应 `heartbeat_at` 与 `<corpus_root>/runtime/scheduler_heartbeat.json` 双面调度心跳新鲜度**（默认陈旧阈值 `600s`），输出四态 `WatchdogVerdict`：
 
 | 判定 | 含义与动作 |
 |---|---|
-| `healthy` | 进程唯一在役 ∧ `/readyz` 200 ∧ 调度心跳新鲜（静默无动作） |
+| `healthy` | 进程唯一在役 ∧ `/readyz` 200 ∧ `/readyz` 与 `runtime/scheduler_heartbeat.json` 心跳均新鲜（静默无动作） |
 | `dead` | 无本栈进程 ∧ 无维护标记 ∧ 无异己栈（持 `.scratch/watchdog.lock` 锁内复核后拉起 `task server`） |
-| `unresponsive_hang` | 进程在役但 `/readyz` 超时/503 或调度心跳停滞（**仅告警落账，绝不盲拉双栈**） |
+| `unresponsive_hang` | 进程在役但 `/readyz` 超时/503，或 `/readyz` / `runtime/scheduler_heartbeat.json` 心跳缺失、`stopped`、陈旧 `> 600s`（写 `.scratch/watchdog.log` `event=unresponsive-hang` 并触发告警；`morning-check` 巡检近 `24h` 假死记录，**绝不盲拉第二个服务实例**） |
 | `foreign_or_held` | `.scratch/watchdog.hold` 维护标记存在或存在异己工作树进程（fail-closed 零动作） |
+
+推荐 `~/Library/LaunchAgents/org.goalx.watchdog.plist` 守护模板（按实际仓库与语料路径替换 `/path/to/goalx` 与 `/Users/<user>/goalx-data` 后执行 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/org.goalx.watchdog.plist`）：
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>org.goalx.watchdog</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/path/to/goalx/.venv/bin/python</string>
+    <string>-m</string><string>goalx_backend.cli</string><string>watchdog</string>
+  </array>
+  <key>WorkingDirectory</key><string>/path/to/goalx</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>GOALX_CORPUS_ROOT</key><string>/Users/chevy/goalx-data</string>
+    <key>TZ</key><string>Asia/Shanghai</string>
+  </dict>
+  <key>StartInterval</key><integer>300</integer>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>/path/to/goalx/.scratch/watchdog-agent.log</string>
+  <key>StandardErrorPath</key><string>/path/to/goalx/.scratch/watchdog-agent.err.log</string>
+</dict>
+</plist>
+```
 
 **五域三库 `v2` 存储与 RPO=0 热备**：
 
-- `workstation.sqlite`（**RPO=0**，44 STRICT 表，`synchronous=FULL`）：注单、内容寻址 `BetLeg`/`bet_price_timeline` 报价凭证、资金流水、研判笔记；写连接默认以 `file:...?mode=ro` 挂载 `reference` 与 `catalog` 从库。
+- `workstation.sqlite`（**RPO=0**，44 STRICT 表，`synchronous=FULL`）：注单、全五种固定赔率玩法（`had/hhad/crs/ttg/hafu`）及 `auto-v2`/`live` 锁单的内容寻址 `BetLeg`/`bet_price_timeline` 报价凭证、资金流水、研判笔记；写连接默认以 `file:...?mode=ro` 挂载 `reference` 与 `catalog` 从库，`/readyz` 对未完成内容寻址列迁移的旧 `v2` 库硬拦 `503`。
 - `reference.sqlite`（**RPO=0**，29 STRICT 表，`synchronous=FULL`）：参考字典、别名、球队与赛事主数据。
 - `catalog.sqlite`（**可重建**，82 STRICT 表）：`odds_snapshots`、`srct_player_impact`、比赛与目录缓存。
-- `lake/`：不可变铜层原件（高频数据集按 `YYYY-MM` 月度分片）+ 银层 Parquet（双时态 `first_materialized_at`）+ 金层 Parquet；统一经 `corpus_duckdb` 无锁内存视图桥查询（构建内存帽 `4GB` / `threads = 2`，运行读面 `768MB`）。
-- `runtime/`：瞬态进程锁与内嵌调度器 `heartbeat_at` 状态文件。
+- `lake/`：不可变 `raw/` 原件 + 铜层（当前高频辅助源 `polymarket`、`fotmob`、`weather` 默认启用按 `YYYY-MM` 月度分片，`jc`/`srct` 保持存量单文件且读取器与零网络流式自愈 `heal_corrupt_bronze` 原生支持多月分片按分片隔离修复）+ 银层 Parquet（双时态 `first_materialized_at` 及独立 `endogenous_match_features` 内生特征视图，零改动 `gold_features_v5` Schema）+ 金层 Parquet；统一经 `corpus_duckdb` 无锁内存视图桥查询（同进程构建全程强制 `attach_sqlite=False` 单 `libsqlite3` 隔离，构建内存帽 `4GB` / `threads = 2`，运行读面 `768MB`）。
+- `runtime/`：瞬态进程锁与内嵌调度器 `<corpus_root>/runtime/scheduler_heartbeat.json` 心跳文件。
 - 每日 `23:45` `core-backup`（或手工 `backup-core`）通过 SQLite Online Backup API 生成 SHA-256 校验归档与 GFS（7d + 4w）保留；在未切至五域布局的旧环境上自动回退保护现役 `data/goalx.db` + `data/goalx-research.db`。
 
 健康检查：
@@ -87,15 +115,15 @@ uv run --no-sync python -m goalx_backend.cli calibration-refresh \
 | key | cron | 状态 | 内容 | 成本 |
 |---|---|---|---|---|
 | `pool-snapshot` | `20 10,16,22 * * *` | **启用** | 彩池期次/对阵/官方上期彩果 | 0 |
-| `srct-night` | `0 1 * * *` | **启用** | 源T 夜间批量回填推进（预算/熔断/断点续传） | 语料预算 |
+| `srct-night` | `0 1 * * *` | **启用** | 源T 夜间批量回填 + **亚太早场五赛事滚动 `120` 天近窗及日常新完场 `match_stats + match_analysis` 两页原件补采**（`--apac-lookback-days 120`，共享 `NightBudget` 与 `30/min` `PriorityTokenBucket`，零赔率页请求，欧洲 15 项 `CorpusScope` 分母零改动） | 语料预算 |
 | `official-reconcile` | `30 8 * * *` | **启用** | 赛果日终审计（双参照源，不落事实） | 0 |
 | `tm-coach-sync` | `20 3 * * 1` | **启用** | Transfermarkt 教练任期同步 | 0 |
 | `odds-anchor-dense` | `*/5 * * * *` | **启用** | 检查停售/开售与决策前后拍取官方整页 | 官方预算 |
 | `track2-snapshots` | `*/10 * * * *` | **启用** | track2 时点采样（开球前 24h/12h，零候选零请求） | 0 |
 | `intel-collect` | `40 10,22 * * *` | **启用** | 情报采集（内部推导 + 伤停源） | 0 |
 | `srct-shift` | `*/15 * * * *` | **启用** | 当期班常规巡检，先在售主线，再按余量取其他档位 | 语料预算 |
-| `srct-pre-salestop-fastlane` | `*/5 * * * *` | **启用** | 临 `SaleStop` `≤ 60m` 已确认在售场快车道刷新（`PRIORITY_LIVE`，全局 `30/min` 天花板，零候选零请求） | 语料预算 |
-| `identity-reconcile` | `15 13 * * *` | **启用**（`catchup_after=('srct-remat', 'srct-deep-silver')`） | 午间跨源身份与开售对账（早拍已并入 `08:05` `morning-materialize`） | 0 |
+| `srct-pre-salestop-fastlane` | `5,10,20,25,35,40,50,55 * * * *` | **启用** | 临 `SaleStop` `≤ 60m` 非整刻 5 分钟错峰快车道（避开 `srct-shift` 整刻双抓；核心三市场 `1x2/ah/ou` 未全齐或最老收件 `≥ 4m` 即以 `PRIORITY_LIVE` 刷新，零候选零请求） | 语料预算 |
+| `identity-reconcile` | `15 13 * * *` | **启用**（`catchup_after=('morning-materialize', 'srct-remat', 'srct-deep-silver')`） | 午间跨源身份与开售对账（早拍已并入 `08:05` `morning-materialize`，唤醒补跑严格排在早间 DAG 之后） | 0 |
 | `srct-tenure-sync` | `5 8 * * 1` | **启用** | 源T 教练/任期周同步 | 语料预算 |
 | `jc-silver-rebuild` | `40 3 * * 2` | **启用** | 五玩法 Silver 周重建（`spawn` 子进程 + `silver_build_lock`） | 0 |
 | `anchor-sentinel-capture` | `2-59/30 * * * *` | **启用** | PropLine Pinnacle `1X2 + AH + OU` 抓拍（错开整半点大拍，写锁等待 `90s`，`900/日` 预算护栏） | PropLine 额度 |
@@ -109,7 +137,7 @@ uv run --no-sync python -m goalx_backend.cli calibration-refresh \
 | `polymarket-shadow` | `*/15 * * * *` | **启用** | Polymarket 公开只读盘口/订单簿/成交分片追加（无锁不建持久化分析库） | 0 |
 | `fotmob-sync` | `25 11,17,21 * * *` | **启用** | FotMob 赛前首发/伤停/xG 分片追加（无锁） | 0 |
 | `weather-sync` | `20 11,17,21 * * *` | **启用** | Open-Meteo 赛前球场气象分片追加（无锁） | 0 |
-| `srct-remat` / `srct-deep-silver` / `player-impact-remat` / `gold-rebuild` / `identity-observe` | 原 `10/55/5/40/50 8 * * *` | **并入 DAG** | 独立 Cron 已停排（`resume=False`），统一由 `08:05` `morning-materialize` 串行驱动，消除抢锁与倒挂 | 0 |
+| `srct-remat` / `srct-deep-silver` / `player-impact-remat` / `gold-rebuild` / `identity-observe` | `5 8 * * *`（`identity-observe` `50 8 * * *`） | **并入 DAG** | 独立 Cron 已停排（`resume=False`），统一由 `08:05` `morning-materialize` 串行驱动；`身份日账` `REQUIRED_RUNS` 中 `srct-remat` 与 `gold-rebuild` 计划拍均对齐为 `5 8 * * *`（`player-impact-remat` 同步刷写独立 `endogenous_match_features` 视图） | 0 |
 | `guardian-sync` / `understat-sync` / `clubelo-sync` | `40/20/10 9 * * *` | **停排** | 默认 `resume=False`（按需手工触发或待上游恢复） | 0 |
 | `srcb-collect` / `eu-odds-closing` / `scout-line` / `weekly-agent` | — | **退役/停排** | 默认 `resume=False`，不发外部请求 | 0 |
 
@@ -177,8 +205,8 @@ uv run --no-sync python -m goalx_backend.cli identity-adjudicate --queue
 | 源 | 用途 | 状态 |
 |---|---|---|
 | sporttery calculator/uniform 族 | 竞彩报价/销售状态/单固 + 赛果主链 | **现役自动**（含 `21:00` 晚锚拍） |
-| **源T 六端点** | 国际书商赔率轨迹/赛果/xG/阵容/深度/球员冲击 | **现役自动**（夜班 + 当期班 + `*/5` 快车道 + `08:05` 六段 DAG） |
-| **PropLine Pinnacle** | `1X2 + AH + OU` 独立三轴哨兵（源T 断流时 `G1 = 选项 A` 灰阶只读参考） | **现役自动**（`900/日` 免费预算护栏） |
+| **源T 六端点** | 国际书商赔率轨迹/赛果/xG/阵容/深度/球员冲击 | **现役自动**（`01:00` 夜班含亚太 `120d` 赛后两页补采 + `*/15` 当期班 + 非整刻错峰快车道 + `08:05` 六段 DAG） |
+| **PropLine Pinnacle** | `1X2 + AH + OU` 独立三轴哨兵（源T 缺失或盘中陈旧断流时经原文重验切换灰阶只读参考，主估值保持 `Unpriced`） | **现役自动**（`900/日` 免费预算护栏） |
 | Polymarket / FotMob / Open-Meteo | 只读公共盘口影子、预测首发/伤停、赛前气象 | **现役自动**（无锁 Parquet 分片） |
 | 体彩官方（传统足彩） | 彩池期次/对阵/上期彩果（销量/滚存走 §8 AI 代采） | **现役自动** |
 | football-data.co.uk / TM 教练 | 历史底座与教练任期 | **现役周频** |
@@ -212,7 +240,7 @@ Workstation v4 提供 `4+1` 路由：作战台 `/desk`、单场深研 `/fixtures
 
 | 症状 | 原因与处置 |
 |---|---|
-| 定时任务 0 触发 | 运行 `goalx watchdog` 核查三态；排查进程、`/readyz` 与 `runtime/` `heartbeat_at`、`.scratch/watchdog.hold` 维护标记。 |
+| 定时任务 0 触发 | 运行 `goalx watchdog` 核查 `org.goalx.watchdog` 与三联探针；排查进程、`/readyz` 与 `<corpus_root>/runtime/scheduler_heartbeat.json` 双面心跳、`.scratch/watchdog.hold` 维护标记。 |
 | 早间物化某段 `deferred_upstream` | 检查磁盘余量与 `silver_build_lock`；上游让位时下游保留上一版健康产物，待空间恢复后补跑。 |
 | 校准工件亮黄/红灯 | 查 `/api/v1/ops/sentinel` 剩余小时数；用 `goalx calibration-refresh` 在开发集生成候选工件并人工核验报告后显式切换配置。 |
 | CLI 空跑 | 从子目录跑了；统一从仓库根目录跑。 |
@@ -235,7 +263,7 @@ Workstation v4 提供 `4+1` 路由：作战台 `/desk`、单场深研 `/fixtures
 | `workstation.sqlite`（旧布局 `data/goalx.db`） | **RPO=0**（44 表） | 每日 `23:45` `core-backup` 在线热备 + SHA-256 + GFS（7d+4w） |
 | `reference.sqlite` | **RPO=0**（29 表） | 同上 `core-backup` 在线热备 |
 | `catalog.sqlite` | 可重建（82 表） | 可由铜层原件与运行库重建；重建后 `BetLeg` 内容寻址凭证保持锁单审计链零断链 |
-| `lake/`（`~/goalx-data/raw/`、`silver/`、`gold/`） | 不可变原件 + 派生 Parquet | 全量冷拷贝（外置盘/异地优先）；高频铜层按 `YYYY-MM` 月度分片 |
+| `lake/`（`~/goalx-data/raw/`、`bronze/`、`silver/`、`gold/`） | 不可变原件 + 铜层 + 派生 Parquet | 全量冷拷贝（外置盘/异地优先）；`polymarket`/`fotmob`/`weather` 按 `YYYY-MM` 月度分片，`jc`/`srct` 存量单文件兼容多文件零网络流式自愈 |
 | `data/observations/` / `data/models/` | 原始响应与冻结模型工件 | 随核心备份归档，丢失不可再生成 |
 | `runtime/` | 瞬态锁与心跳 | 无需备份 |
 

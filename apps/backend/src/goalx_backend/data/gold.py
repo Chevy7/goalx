@@ -899,18 +899,24 @@ def _fetch_fdhists(
             *_HIST_COLUMNS,
         )
     )
-    table_ref = (
-        "hist_matches" if isinstance(con, sqlite3.Connection) else "goalx.hist_matches"
-    )
-    rows = con.execute(
+    query = (
         f"""
         SELECT {columns}
-        FROM {table_ref}
+        FROM hist_matches
         WHERE competition IN ({codes}) AND match_date >= '2016-01-01'
           AND fthg IS NOT NULL AND ftag IS NOT NULL
         ORDER BY match_date, competition, home_team, away_team
         """  # noqa: S608 联赛码=模块常量；窗=语料窗起点
-    ).fetchall()
+        if isinstance(con, sqlite3.Connection)
+        else f"""
+        SELECT {columns}
+        FROM goalx.hist_matches
+        WHERE competition IN ({codes}) AND match_date >= '2016-01-01'
+          AND fthg IS NOT NULL AND ftag IS NOT NULL
+        ORDER BY match_date, competition, home_team, away_team
+        """  # noqa: S608 联赛码=模块常量；窗=语料窗起点
+    )
+    rows = con.execute(query).fetchall()
     out: list[tuple[HistRow, dict[str, Any]]] = []
     for r in rows:
         hist = HistRow(
@@ -940,27 +946,35 @@ def fetch_understat(
     code_to_cn = {code: FD_TO_LEAGUE[fd] for fd, code in UNDERSTAT_LEAGUES.items()}
     codes = ",".join(f"'{code}'" for code in UNDERSTAT_LEAGUES.values())
     if isinstance(con, sqlite3.Connection):
-        day_expr = (
-            "COALESCE(strftime('%Y-%m-%d', datetime_utc),"
-            " substr(trim(datetime_utc), 1, 10))"
-        )
-        table_ref = "understat_matches"
-    else:
-        day_expr = "strftime(CAST(datetime_utc AS TIMESTAMP), '%Y-%m-%d')"
-        table_ref = "goalx_catalog.understat_matches"
-    rows = con.execute(
-        f"""
-        SELECT league, {day_expr} AS d,
+        query = f"""
+        SELECT league,
+               COALESCE(
+                   strftime('%Y-%m-%d', datetime_utc),
+                   substr(trim(datetime_utc), 1, 10)
+               ) AS d,
                home_team, away_team, goals_home, goals_away, xg_home, xg_away,
                match_id, home_team_id, away_team_id
-        FROM {table_ref}
+        FROM understat_matches
         WHERE league IN ({codes}) AND CAST(season AS INTEGER) >= {UNDERSTAT_SEASON_MIN}
           AND xg_home IS NOT NULL AND xg_away IS NOT NULL
           AND goals_home IS NOT NULL AND goals_away IS NOT NULL
         ORDER BY league, d, goals_home, goals_away, home_team, away_team,
                  match_id
         """  # noqa: S608 联盟码/赛季下界=模块常量；match_id UNIQUE=全序
-    ).fetchall()
+    else:
+        query = f"""
+        SELECT league,
+               strftime(CAST(datetime_utc AS TIMESTAMP), '%Y-%m-%d') AS d,
+               home_team, away_team, goals_home, goals_away, xg_home, xg_away,
+               match_id, home_team_id, away_team_id
+        FROM goalx_catalog.understat_matches
+        WHERE league IN ({codes}) AND CAST(season AS INTEGER) >= {UNDERSTAT_SEASON_MIN}
+          AND xg_home IS NOT NULL AND xg_away IS NOT NULL
+          AND goals_home IS NOT NULL AND goals_away IS NOT NULL
+        ORDER BY league, d, goals_home, goals_away, home_team, away_team,
+                 match_id
+        """  # noqa: S608 联盟码/赛季下界=模块常量；match_id UNIQUE=全序
+    rows = con.execute(query).fetchall()
     out: list[tuple[HistRow, tuple[float, float], dict[str, Any]]] = []
     for league, day, home, away, gh, ga, xh, xa, mid, hid, aid in rows:
         out.append(

@@ -943,7 +943,7 @@ def _lookup_materialized_endogenous_row(
     if not _table_exists(duck_con, DATASET):
         return None
     row = duck_con.execute(
-        f"""
+        """
         SELECT referee_name,
                referee_prior_matches,
                referee_penalties_per_match,
@@ -954,10 +954,10 @@ def _lookup_materialized_endogenous_row(
                rest_diff_hours,
                home_rest_hours,
                away_rest_hours
-        FROM {DATASET}
+        FROM endogenous_match_features
         WHERE sid = ?
         LIMIT 1
-        """,  # noqa: S608 DATASET is module Final constant
+        """,
         [sid],
     ).fetchone()
     if row is None:

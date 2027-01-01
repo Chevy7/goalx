@@ -8,8 +8,8 @@
 
 - 个人、本地 Mac 运行；不做自动下单、多用户或 SaaS。纯分析 + 人工下单 + 真实票据回录。
 - 先纸面验证再谈真金：整赛季、CLV ≥200 注且 beat ≥60%、skill ≥0、复核无系统性错误之前，不放行真钱推荐。
-- 外部数据预算 ≤\$50/月；**五域三库 `v2` 存储架构**（`workstation.sqlite` RPO=0 含内容寻址 `BetLeg`/`bet_price_timeline` 报价凭证与默认 `?mode=ro` 从库 `ATTACH`、`reference.sqlite` RPO=0、`catalog.sqlite` 可重建、`lake/` 无锁 DuckDB 视图桥 + 银层双时态 `first_materialized_at` + 按月分片铜层、`runtime/` 调度器心跳与锁）。
-- 单进程 `Granian --workers 1` + 内嵌 `APScheduler 3.11`（macOS `LaunchAgent` `org.goalx.workstation`）；多进程旧编排栈已彻底退役，由**外置三联心跳看门狗**（进程签名 + `/readyz` + `heartbeat_at`，输出 `WatchdogVerdict`: `healthy` / `dead` / `unresponsive_hang` / `foreign_or_held`）守护。
+- 外部数据预算 ≤\$50/月；**五域三库 `v2` 存储架构**（`workstation.sqlite` RPO=0 含全五种固定赔率玩法内容寻址 `BetLeg`/`bet_price_timeline` 报价凭证、默认 `?mode=ro` 从库 `ATTACH` 与 `v2` `/readyz` 缺列门禁，`reference.sqlite` RPO=0，`catalog.sqlite` 可重建，`lake/` 单进程单 `libsqlite3` 构建隔离 + 无锁 DuckDB 视图桥 + 银层双时态 `first_materialized_at` + 独立 `endogenous_match_features` 内生特征视图 + 支持多月分片按分片隔离流式自愈的铜层，`runtime/scheduler_heartbeat.json` 调度器心跳与锁）。
+- 单进程 `Granian --workers 1` + 内嵌 `APScheduler 3.11`（macOS `LaunchAgent` `org.goalx.workstation`）；多进程旧编排栈已彻底退役，由**外置三联心跳看门狗**（`LaunchAgent` `org.goalx.watchdog`，同时校验进程签名 + `/readyz` + `<corpus_root>/runtime/scheduler_heartbeat.json` 双面 `heartbeat_at`，输出 `WatchdogVerdict`: `healthy` / `dead` / `unresponsive_hang` / `foreign_or_held`，假死仅告警绝不盲拉双栈）守护。
 
 ## 数据流
 
@@ -67,10 +67,10 @@ flowchart LR
 
 | 包 | 职责 | 要点 |
 | --- | --- | --- |
-| `data/` | 采集与证据 | `ingest/`（sporttery 竞彩、srct 语料链、propline 三市场哨兵、polymarket 只读 HTTP/WS 采集与分片落盘、fotmob/weather/results/zucai）；`corpus_duckdb` 无锁内存 Parquet 视图桥；`quote_evidence`；`today`；`mapping`（跨源身份映射，ADR-0012） |
-| `modelling/` | 概率基座 | `pricing_kernel` 多市场联合定价核、`dc_model`、`team_align`、`score_matrix` 10×10（ADR-0006，含 `hafu()` IPF 边际闭合与双分量过离散核）、`forecast` |
+| `data/` | 采集与证据 | `ingest/`（sporttery 竞彩、srct 语料链含亚太五赛事 `120d` 赛后 `match_stats + match_analysis` 原件补采、propline 三市场哨兵与陈旧断流原文重验灰阶参考、polymarket 只读 HTTP/WS 分片落盘、fotmob/weather/results/zucai）；`corpus_duckdb` 无锁内存 Parquet 视图桥；`endogenous_features`（独立 `endogenous_match_features` 银层视图）；`quote_evidence`；`today`；`mapping`（ADR-0012） |
+| `modelling/` | 概率基座 | `pricing_kernel` 多市场联合定价核（含双维非对称半场拆分 `alpha_ht_home/away`）、`dc_model`、`team_align`、`score_matrix` 10×10（ADR-0006，含 `hafu()` IPF 边际闭合与双分量过离散核）、`forecast` |
 | `evaluation/` | 验证与回放 | `live_pricing`、`corpus_pricing_confirmation`、`polymarket_replay`（L2 VWAP 滑点模拟、领先-滞后影子回放与三向合成纯计算）、`polymarket_markout`（Maker/Taker Markout 回放）、`anchor_sentinel`（`1X2/AH/OU` 三轴哨兵）、`backtest`（ADR-0007）、`clv`、`forward_validation` |
-| `betting/` | 生命周期 | `store`/`bets`（内容寻址凭证 + 只读从库 `ATTACH`）、`account`、`probes`、`parlay_optimizer`（共模相关性分层 `rho_stress`）、`tax_cliff` |
+| `betting/` | 生命周期 | `store`/`bets`（全五玩法 + `auto-v2`/`live` 内容寻址凭证 + 只读从库 `ATTACH`）、`account`、`probes`、`parlay_optimizer`（在线三大串关接口自动注入共模相关性分层 `rho_stress`）、`tax_cliff` |
 | `tasks/` | 共享任务子包 | 按域拆分：`__init__.py`（全量重导出兼容门面）、`_shared.py`（连接/锚/子进程隔离/发布账/monkeypatch 解析）、`ingest.py`（外部采集同步）、`materialize.py`（银金层/球员冲击与 `08:05` 六段早间物化 DAG）、`identity.py`（身份对账/日账/隔离复算）、`evaluation.py`（定量评估/基准冻结/周月治理）、`ops.py`（`core_backup`） |
 | 根级共享 | — | `models.py`、`migrations.py`（v80 基线）、`storage_layout.py`（五域路由）、`storage_schemas.py`（五域 STRICT 155 表：`workstation` 44 / `reference` 29 / `catalog` 82）、`storage_backup.py`（RPO=0 热备 + GFS 保留）、`datasets.py`（35 项 `DatasetSpec`）、`watchdog.py`（外置三联探活）、`markets.py`、`odds_math.py`、`settlement.py`、`morning_check.py` |
 | 交付层 | — | `api/`（契约优先）、`cli.py`（含 `pricing-confirm` / `calibration-refresh` / `backup-core` / `watchdog`）、`flows.py`、`schedules.py`（内嵌 `APScheduler 3.11`，48 项任务 / 33 启用 / 15 停排或退役 + `catchup_after` Kahn 拓扑补跑）、`main.py`/`server.py` |
@@ -80,7 +80,7 @@ Web（`apps/web/`）：Workstation v4 **4+1 路由**——作战台 `/desk`、�
 ## 运行形态
 
 - **开发**：`task server`（`Granian --workers 1`）+ `task dev`（Vite `/api` 同源代理）。
-- **连续运行（Mac mini）**：macOS `LaunchAgent`（`org.goalx.workstation`）托管单进程 `Granian --workers 1` + 内嵌 `APScheduler 3.11`；核心调度含 `21:00/21:03` 晚间黄金锚配对、`*/5` 临 `SaleStop` `60m` 快车道（`srct-pre-salestop-fastlane`）、`08:05` `morning-materialize` 六段顺序 DAG（`srct-remat → srct-deep-silver → player-impact-remat → identity-reconcile → gold-rebuild → identity-observe`）、`13:15` 午间 `identity-reconcile`、`srct-shift`、`polymarket-shadow`、`fotmob-sync`、`weather-sync`、`23:45` `core-backup` 与外置三联看门狗。
+- **连续运行（Mac mini）**：macOS `LaunchAgent` `org.goalx.workstation` 托管单进程 `Granian --workers 1` + 内嵌 `APScheduler 3.11`，配对 `org.goalx.watchdog` 外置三联看门狗周期校验 `/readyz` 与 `runtime/scheduler_heartbeat.json`；核心调度含 `01:00` `srct-night`（含亚太 `120d` 赛后两页原件补采）、`21:00/21:03` 晚间黄金锚配对、非整刻错峰（`5,10,20,25,35,40,50,55 * * * *`）临 `SaleStop` `60m` 三市场快车道（`srct-pre-salestop-fastlane`）、`08:05` `morning-materialize` 六段顺序 DAG（与 `身份日账` `5 8 * * *` `REQUIRED_RUNS` 对齐：`srct-remat → srct-deep-silver → player-impact-remat → identity-reconcile → gold-rebuild → identity-observe`）、`13:15` 午间 `identity-reconcile`（`catchup_after` 依赖 `morning-materialize`）、`srct-shift`、`polymarket-shadow`、`fotmob-sync`、`weather-sync` 与 `23:45` `core-backup`。
 
 ## 决策索引
 
