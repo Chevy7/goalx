@@ -209,6 +209,15 @@ _SRCT_NIGHT = DatasetSpec(
         ),
         CliArg("--list", help="只读查最近夜班摘要(不发请求)", action="store_true"),
         CliArg("--limit", help="--list 行数(默认 20)", type=int, default=20),
+        CliArg(
+            "--apac-lookback-days",
+            help=(
+                "亚太五赛事赛后两页滚动回看天数"
+                f"(默认 {srct.APAC_POSTMATCH_LOOKBACK_DAYS}，0=关闭)"
+            ),
+            type=int,
+            default=srct.APAC_POSTMATCH_LOOKBACK_DAYS,
+        ),
     ),
     cli_renames=(("list", "list_mode"),),
     checkpoint_tables=("srct_night_summaries",),

@@ -6,6 +6,7 @@ import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import cast
 
 from goalx_backend import storage_schemas as schemas
 from goalx_backend.config import Settings
@@ -1098,4 +1099,558 @@ def test_ex_r5_apac_incremental_single_read_endogenous_pit_referee_and_o1_view(
         _assert_o1_isolated_endogenous_view(store)
     finally:
         store_full.close()
+        store.close()
+
+
+def _apac_stats_with_ratings_bytes(
+    home_players: list[tuple[str, str, str]],
+    away_players: list[tuple[str, str, str]],
+    *,
+    home_xg: float = 1.9,
+    away_xg: float = 0.8,
+) -> bytes:
+    """Realistic match_stats HTML with confirmed starters, player ratings, and xG."""
+
+    def _side(
+        players: list[tuple[str, str, str]], team_id: int, *, star_pid: str
+    ) -> dict[str, object]:
+        return {
+            "teamId": team_id,
+            "starters": [
+                {
+                    "playerId": pid,
+                    "playerName": name,
+                    "position": pos,
+                    "rating": "8.6" if pid == star_pid else "6.8",
+                }
+                for pid, name, pos in players
+            ],
+            "substitutes": [],
+        }
+
+    payload = {
+        "techStat": {
+            "itemList": [
+                {
+                    "kind": "EXPECTED_GOALS",
+                    "name": "预期进球",
+                    "home": {"value": home_xg},
+                    "away": {"value": away_xg},
+                }
+            ]
+        },
+        "lineup": {
+            "confirmed": True,
+            "isPredicted": False,
+            "home": _side(home_players, 1001, star_pid=home_players[-1][0]),
+            "away": _side(away_players, 1002, star_pid=away_players[-1][0]),
+        },
+        "events": {"eventList": []},
+    }
+    encoded = json.dumps(payload, ensure_ascii=False)
+    return (
+        f"<html><body><script>var jsonData = {encoded};</script></body></html>"
+    ).encode()
+
+
+def _srct_night_test_settings(tmp_path: Path) -> Settings:
+    return Settings(
+        _env_file=None,
+        corpus_root=tmp_path / "corpus",
+        db_path=tmp_path / "goalx.db",
+        research_db_path=tmp_path / "research.db",
+        srct_day_url="https://srct.test/over/{date}.htm",
+        srct_odds_url="https://srct.test/odds/{sid}.js",
+        srct_odds_referer="https://srct.test/oddslist/{sid}.htm",
+        srct_asianodds_url="https://srct.test/asian/{sid}",
+        srct_overdown_url="https://srct.test/overdown/{sid}",
+        srct_detail_url="https://srct.test/detail/{sid}cn.htm",
+        srct_fetch_legacy_detail=True,
+        srct_analysis_url="https://srct.test/analysis/{sid}cn.htm",
+        srct_stats_url="https://srct.test/shijian/{sid}.htm",
+    )
+
+
+def _euro_mock_payloads() -> dict[str, bytes]:
+    return {
+        "odds": (
+            'var matchname_cn="英超";var ScheduleID=5001;'
+            'game=Array("1129|1|Book|3.2|3.4|2.1|27|26|47|88|'
+            '2.9|3.1|2.2|30|27|43|88|0.85|0.85|0.93|2026,09-1,18,10,28,00|");\n'
+            "gameDetail=Array();\n"
+        ).encode(),
+        "asian": (
+            "<html><head><title>甲VS乙-亚指指数-新球体育</title></head>"
+            "<body><table></table></body></html>"
+        ).encode(),
+        "overdown": (
+            "<html><head><title>甲VS乙-大小指数-新球体育</title></head>"
+            "<body><table></table></body></html>"
+        ).encode(),
+        "detail": (
+            "<html><head><title>甲VS乙-现场分析-新球体育</title></head>"
+            "<body></body></html>"
+        ).encode(),
+    }
+
+
+def _build_ex_r7_transport(
+    seen: list[str],
+    day_pages: dict[str, bytes],
+    kawasaki: list[tuple[str, str, str]],
+    urawa: list[tuple[str, str, str]],
+) -> object:
+    import httpx
+
+    euro = _euro_mock_payloads()
+    route_payloads: tuple[tuple[str, bytes], ...] = (
+        ("/odds/", euro["odds"]),
+        ("/asian/", euro["asian"]),
+        ("/overdown/", euro["overdown"]),
+        ("/detail/", euro["detail"]),
+        ("/shijian/", _apac_stats_with_ratings_bytes(kawasaki, urawa)),
+        ("/analysis/", _analysis_html_bytes("J_Ref_Sato")),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        seen.append(path)
+        if path.startswith("/over/"):
+            ymd = path.removeprefix("/over/").removesuffix(".htm")
+            iso = f"{ymd[:4]}-{ymd[4:6]}-{ymd[6:8]}"
+            body = day_pages.get(iso)
+            return (
+                httpx.Response(200, content=body)
+                if body is not None
+                else httpx.Response(404, text="missing day")
+            )
+        for prefix, payload in route_payloads:
+            if path.startswith(prefix):
+                return httpx.Response(200, content=payload)
+        return httpx.Response(500, text=f"unexpected route {path}")
+
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def _assert_ex_r7_morning_player_impact_and_endogenous(
+    settings: Settings,
+    store: CorpusStore,
+    kawasaki: list[tuple[str, str, str]],
+    urawa: list[tuple[str, str, str]],
+    apac_sids: set[str],
+) -> None:
+    from goalx_backend import db
+    from goalx_backend.tasks import materialize as mat_mod
+
+    remat_rep = srct_remat.run_remat(store, full=True)
+    assert not remat_rep.degraded
+    deep_rep = srct_deep.build_srct_deep_silver(store)
+    assert deep_rep.lineups_rows >= 3 * 22
+    corpus_duckdb.build_corpus_duckdb(store)
+    pi_payload = mat_mod.player_impact_remat_run(settings=settings)
+    assert pi_payload["mode"] == "built"
+
+    target_ko = datetime(2026, 9, 24, 10, 0, tzinfo=UTC)
+    salestop = target_ko - timedelta(minutes=30)
+    cutoff = salestop - timedelta(minutes=10)
+    cat_conn = db.connect(settings.db_path)
+    try:
+        full_sheet = _to_news_sheet(
+            "川崎前锋",
+            "浦和红钻",
+            kawasaki,
+            urawa,
+            target_ko,
+            received_utc=cutoff - timedelta(minutes=5),
+        )
+        full_delta = player_impact.query_lineup_replacement_delta(
+            cat_conn,
+            full_sheet,
+            cutoff,
+            effective_salestop_utc=salestop,
+        )
+        assert full_delta is not None
+        assert full_delta.home_baseline_count == 11
+        assert full_delta.away_baseline_count == 11
+        assert full_delta.rookie_or_unknown_prior is False
+
+        missing_star_xi = [*kawasaki[:-1], ("K_ROOKIE", "K_Rookie", "FW")]
+        depleted_sheet = _to_news_sheet(
+            "川崎前锋",
+            "浦和红钻",
+            missing_star_xi,
+            urawa,
+            target_ko,
+            received_utc=cutoff - timedelta(minutes=5),
+        )
+        depleted_delta = player_impact.query_lineup_replacement_delta(
+            cat_conn,
+            depleted_sheet,
+            cutoff,
+            effective_salestop_utc=salestop,
+        )
+        assert depleted_delta is not None
+        assert depleted_delta.home_baseline_count == 11
+        assert depleted_delta.away_baseline_count == 11
+        assert depleted_delta.home_delta != 0.0
+
+        with corpus_duckdb.reader(settings) as duck_con:
+            assert duck_con is not None
+            endo_rows = {
+                str(r[0])
+                for r in duck_con.execute(
+                    "SELECT sid FROM endogenous_match_features"
+                ).fetchall()
+            }
+            assert apac_sids <= endo_rows
+    finally:
+        cat_conn.close()
+
+
+def _seed_archived_euro_done_days(
+    store: CorpusStore,
+    day_pages: dict[str, bytes],
+    archived_days: tuple[str, ...],
+) -> None:
+    for archived_day in archived_days:
+        raw_ref = store.ingest_raw(
+            srct.SRCT_PROVIDER,
+            srct.DAY_DATASET,
+            archived_day,
+            day_pages[archived_day],
+            ext=".htm",
+        )
+        store.append_bronze(
+            srct.SRCT_PROVIDER,
+            srct.DAY_DATASET,
+            [
+                srct._bronze_row(
+                    archived_day,
+                    srct.DAY_DATASET,
+                    raw_ref.sha256,
+                    f"{archived_day}T15:00:00+00:00",
+                    srct._day_payload(day_pages[archived_day]),
+                )
+            ],
+        )
+        store.set_day_status(archived_day, "done")
+
+
+def _assert_ex_r7_wire_and_bronze_isolation(
+    store: CorpusStore,
+    seen: list[str],
+    *,
+    e1_sid: str,
+    apac_sids: tuple[str, ...],
+    excluded_tokens: tuple[str, ...],
+) -> None:
+    for prefix in ("/odds/", "/asian/", "/overdown/", "/detail/"):
+        assert any(p.startswith(f"{prefix}{e1_sid}") for p in seen), prefix
+    day_bronze_rows = store.read_bronze(srct.SRCT_PROVIDER, srct.DAY_DATASET)
+    euro_bronze_sids = {
+        str(m["sid"])
+        for r in day_bronze_rows
+        for m in r["payload"]["matches"]  # type: ignore[index]
+    }
+    assert euro_bronze_sids == {e1_sid}
+    assert len(leagues.CORPUS_SCOPE_LEAGUES) == 15
+    assert len(leagues.LEAGUE_TO_FD) == 11
+
+    for apac_sid in apac_sids:
+        assert sorted(p for p in seen if apac_sid in p) == [
+            f"/analysis/{apac_sid}cn.htm",
+            f"/shijian/{apac_sid}.htm",
+        ]
+        assert store.has(srct.SRCT_PROVIDER, srct.STATS_DATASET, apac_sid)
+        assert store.has(srct.SRCT_PROVIDER, srct.ANALYSIS_DATASET, apac_sid)
+    for ds in (srct.STATS_DATASET, srct.ANALYSIS_DATASET):
+        bronze_sids = {str(r["sid"]) for r in store.read_bronze(srct.SRCT_PROVIDER, ds)}
+        assert bronze_sids.isdisjoint(set(apac_sids))
+
+    for tok in excluded_tokens:
+        assert not [p for p in seen if tok in p], tok
+
+
+def test_ex_r7_mixed_day_120d_apac_two_page_backfill_and_90d_player_impact(
+    tmp_path: Path,
+    monkeypatch: object,
+) -> None:
+    """Ex-R7 #1 + adjacent boundary + invariants: 120d two-page backfill -> 90d base."""
+    from datetime import date as dt_date
+
+    import httpx
+    from limits import RateLimitItemPerMinute
+
+    from goalx_backend import db
+    from goalx_backend.data.ingest import srct_night
+    from goalx_backend.rate_limit import PRIORITY_BACKFILL, PriorityTokenBucket
+
+    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateLimitItemPerMinute(10**6))  # type: ignore[attr-defined]
+    settings = _srct_night_test_settings(tmp_path)
+    with db.connect(settings.db_path) as conn0:
+        db.migrate(conn0)
+
+    run_today = dt_date(2026, 9, 24)
+    # In-window days: 10d ago, 11d ago, and exact 120d boundary (2026-05-27).
+    day_10d = (run_today - timedelta(days=10)).isoformat()  # 2026-09-14
+    day_11d = (run_today - timedelta(days=11)).isoformat()  # 2026-09-13
+    day_120d = (run_today - timedelta(days=120)).isoformat()  # 2026-05-27
+    # Out-of-window adjacent boundaries: 121d ago (2026-05-26) and 3 years ago.
+    day_121d = (run_today - timedelta(days=121)).isoformat()  # 2026-05-26
+    day_3yr = "2023-09-24"
+
+    e1_sid = "5101"
+    a1_sid, a2_sid, a3_sid = "8201", "8202", "8203"
+    x1_sid = "9201"
+    a_121d_sid, a_3yr_sid = "8121", "8099"
+
+    kawasaki = _squad("K")
+    urawa = _squad("U")
+    day_pages: dict[str, bytes] = {
+        day_10d: _day_page_bytes(
+            [
+                _day_row(e1_sid, "英超", "14日20:00", "阿森纳", "切尔西", "2-1"),
+                _day_row(a1_sid, "日职", "14日18:00", "川崎前锋", "浦和红钻", "3-0"),
+                _day_row(x1_sid, "泰超", "14日19:00", "武里南联", "曼谷联", "1-1"),
+            ]
+        ),
+        day_11d: _day_page_bytes(
+            [
+                _day_row(a2_sid, "日职", "13日18:00", "浦和红钻", "川崎前锋", "0-2"),
+            ]
+        ),
+        day_120d: _day_page_bytes(
+            [
+                _day_row(a3_sid, "日职", "27日18:00", "川崎前锋", "浦和红钻", "2-1"),
+            ]
+        ),
+        day_121d: _day_page_bytes(
+            [
+                _day_row(
+                    a_121d_sid, "日职", "26日18:00", "川崎前锋", "浦和红钻", "1-0"
+                ),
+            ]
+        ),
+        day_3yr: _day_page_bytes(
+            [
+                _day_row(a_3yr_sid, "日职", "24日18:00", "川崎前锋", "浦和红钻", "2-2"),
+            ]
+        ),
+    }
+
+    store = CorpusStore(settings.corpus_root)
+    seen: list[str] = []
+    fake_now = [0.0]
+
+    def _advancing_sleep(sec: float) -> None:
+        fake_now[0] += max(sec, 0.0)
+
+    bucket = PriorityTokenBucket(
+        rate_per_minute=30.0,
+        capacity=1.0,
+        clock=lambda: fake_now[0],
+        sleeper=_advancing_sleep,
+    )
+    try:
+        # Seed archived historical days (120d, 121d, 3yr) as already done for Euro,
+        # while day_11d and day_10d are pending inside the current season window.
+        _seed_archived_euro_done_days(store, day_pages, (day_120d, day_121d, day_3yr))
+
+        test_seasons = (
+            srct_night.SeasonWindow("2026/27", day_11d, day_10d),
+            srct_night.SeasonWindow("2025/26", day_121d, day_120d),
+            srct_night.SeasonWindow("2023/24", day_3yr, day_3yr),
+        )
+        client = cast(
+            "httpx.Client",
+            _build_ex_r7_transport(seen, day_pages, kawasaki, urawa),
+        )
+        with client:
+            summary = srct_night.run_night(
+                store,
+                settings,
+                client,
+                today=run_today,
+                now_fn=lambda: datetime(2026, 9, 24, 2, 0, 0),
+                sleeper=_advancing_sleep,
+                jitter=(0.1, 0.2),
+                seasons=test_seasons,
+                jc_phase=False,
+                apac_lookback_days=120,
+                priority_bucket=bucket,
+            )
+
+        assert summary.stop_reason == "completed"
+        assert summary.apac_sids_seen == 3
+        assert summary.apac_raw_new == 6
+
+        _assert_ex_r7_wire_and_bronze_isolation(
+            store,
+            seen,
+            e1_sid=e1_sid,
+            apac_sids=(a1_sid, a2_sid, a3_sid),
+            excluded_tokens=(
+                x1_sid,
+                a_121d_sid,
+                a_3yr_sid,
+                day_121d.replace("-", ""),
+                day_3yr.replace("-", ""),
+            ),
+        )
+
+        # 4. Invariant: 100% of external HTTP requests passed through 30/min bucket!
+        granted = bucket.stats()["granted"]
+        assert isinstance(granted, dict)
+        assert granted.get(PRIORITY_BACKFILL) == len(seen)
+
+        # 5. Next-morning 08:05 pipeline materializes real 90d player-impact baseline!
+        _assert_ex_r7_morning_player_impact_and_endogenous(
+            settings, store, kawasaki, urawa, {a1_sid, a2_sid, a3_sid}
+        )
+    finally:
+        store.close()
+
+
+def test_ex_r7_night_budget_ceiling_graceful_stop_and_idempotent_resume(
+    tmp_path: Path,
+    monkeypatch: object,
+) -> None:
+    """Ex-R7 #2: budget allowing exact 2 wire requests stops at A1; night 2 resumes."""
+    from datetime import date as dt_date
+
+    import httpx
+    from limits import RateLimitItemPerMinute
+
+    from goalx_backend.data.ingest import srct_night
+
+    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateLimitItemPerMinute(10**6))  # type: ignore[attr-defined]
+    settings = _srct_night_test_settings(tmp_path)
+    run_today = dt_date(2026, 9, 24)
+    day_str = "2026-09-14"
+    kawasaki = _squad("K")
+    urawa = _squad("U")
+    day_body = _day_page_bytes(
+        [
+            _day_row("8301", "日职", "14日18:00", "川崎前锋", "浦和红钻", "2-0"),
+            _day_row("8302", "日职", "14日18:30", "大阪钢巴", "鹿岛鹿角", "1-1"),
+            _day_row("8303", "日职", "14日19:00", "横滨水手", "神户胜利船", "3-2"),
+        ]
+    )
+
+    store = CorpusStore(settings.corpus_root)
+    seen: list[str] = []
+    try:
+        raw_ref = store.ingest_raw(
+            srct.SRCT_PROVIDER, srct.DAY_DATASET, day_str, day_body, ext=".htm"
+        )
+        store.append_bronze(
+            srct.SRCT_PROVIDER,
+            srct.DAY_DATASET,
+            [
+                srct._bronze_row(
+                    day_str,
+                    srct.DAY_DATASET,
+                    raw_ref.sha256,
+                    f"{day_str}T15:00:00+00:00",
+                    srct._day_payload(day_body),
+                )
+            ],
+        )
+        store.set_day_status(day_str, "done")
+        seasons = (srct_night.SeasonWindow("2026/27", day_str, day_str),)
+
+        # Night 1: request_cap=3 permits exact 2 wire requests (8301 stats + analysis),
+        # stopping cleanly on the 3rd charge without sending any 3rd HTTP request!
+        client1 = cast(
+            "httpx.Client",
+            _build_ex_r7_transport(seen, {day_str: day_body}, kawasaki, urawa),
+        )
+        with client1:
+            night1 = srct_night.run_night(
+                store,
+                settings,
+                client1,
+                today=run_today,
+                now_fn=lambda: datetime(2026, 9, 24, 2, 0, 0),
+                sleeper=lambda _s: None,
+                jitter=None,
+                request_cap=3,
+                seasons=seasons,
+                jc_phase=False,
+                apac_lookback_days=120,
+            )
+        assert night1.stop_reason == "budget"
+        assert night1.apac_raw_new == 2
+        assert seen == ["/shijian/8301.htm", "/analysis/8301cn.htm"]
+        assert not store.has(srct.SRCT_PROVIDER, srct.STATS_DATASET, "8302")
+
+        a1_stats_path = store.raw_path(
+            srct.SRCT_PROVIDER, srct.STATS_DATASET, "8301", ext=".html"
+        )
+        a1_analysis_path = store.raw_path(
+            srct.SRCT_PROVIDER, srct.ANALYSIS_DATASET, "8301", ext=".html"
+        )
+        a1_mtimes_before = (
+            a1_stats_path.stat().st_mtime_ns,
+            a1_analysis_path.stat().st_mtime_ns,
+        )
+
+        # Night 2: restored budget -> 0 duplicate requests or overwrites for 8301,
+        # fetches only 8302..8303 remaining 4 pages.
+        seen.clear()
+        client2 = cast(
+            "httpx.Client",
+            _build_ex_r7_transport(seen, {day_str: day_body}, kawasaki, urawa),
+        )
+        with client2:
+            night2 = srct_night.run_night(
+                store,
+                settings,
+                client2,
+                today=run_today,
+                now_fn=lambda: datetime(2026, 9, 24, 2, 0, 0),
+                sleeper=lambda _s: None,
+                jitter=None,
+                request_cap=100,
+                seasons=seasons,
+                jc_phase=False,
+                apac_lookback_days=120,
+            )
+        assert night2.stop_reason == "completed"
+        assert night2.apac_raw_new == 4
+        assert seen == [
+            "/shijian/8302.htm",
+            "/analysis/8302cn.htm",
+            "/shijian/8303.htm",
+            "/analysis/8303cn.htm",
+        ]
+        assert (
+            a1_stats_path.stat().st_mtime_ns,
+            a1_analysis_path.stat().st_mtime_ns,
+        ) == a1_mtimes_before
+
+        # Night 3: all A1..A3 cached -> 0 wire requests!
+        seen.clear()
+        client3 = cast(
+            "httpx.Client",
+            _build_ex_r7_transport(seen, {day_str: day_body}, kawasaki, urawa),
+        )
+        with client3:
+            night3 = srct_night.run_night(
+                store,
+                settings,
+                client3,
+                today=run_today,
+                now_fn=lambda: datetime(2026, 9, 24, 2, 0, 0),
+                sleeper=lambda _s: None,
+                jitter=None,
+                request_cap=100,
+                seasons=seasons,
+                jc_phase=False,
+                apac_lookback_days=120,
+            )
+        assert night3.stop_reason == "completed"
+        assert night3.requests == 0
+        assert seen == []
+    finally:
         store.close()

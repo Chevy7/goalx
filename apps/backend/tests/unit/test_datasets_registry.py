@@ -411,6 +411,7 @@ def test_cli_surface_parses_with_handwritten_defaults() -> None:
     assert args.no_window is False
     assert args.list is False
     assert args.limit == 20
+    assert args.apac_lookback_days == srct.APAC_POSTMATCH_LOOKBACK_DAYS
     args = parser.parse_args(["srct-shift"])
     assert args.request_cap == srct_shift.SHIFT_REQUEST_CAP
     assert args.no_window is False
@@ -457,6 +458,7 @@ def test_run_cli_maps_args_to_task_kwargs(
         "no_window": False,
         "list_mode": True,
         "limit": 5,
+        "apac_lookback_days": srct.APAC_POSTMATCH_LOOKBACK_DAYS,
     }
 
     understat = next(

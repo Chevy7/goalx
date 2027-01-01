@@ -283,6 +283,8 @@ def srct_night_run(  # noqa: PLR0913 运行旋钮+测试注入口，cli/flow 共
     no_window: bool = False,
     list_mode: bool = False,
     limit: int = 20,
+    apac_lookback_days: int = srct.APAC_POSTMATCH_LOOKBACK_DAYS,
+    today: date | None = None,
     settings: Settings | None = None,
     client: httpx.Client | None = None,
     now_fn: Callable[[], datetime] | None = None,
@@ -317,6 +319,7 @@ def srct_night_run(  # noqa: PLR0913 运行旋钮+测试注入口，cli/flow 共
                 store,
                 resolved,
                 run_client,
+                today=today,
                 now_fn=now_fn,
                 window=window,
                 request_cap=(
@@ -325,6 +328,7 @@ def srct_night_run(  # noqa: PLR0913 运行旋钮+测试注入口，cli/flow 共
                 sleeper=sleeper,
                 seasons=seasons,
                 jc_phase=jc_phase,
+                apac_lookback_days=apac_lookback_days,
             )
         payload = asdict(summary)
         payload["failed"] = dict(
