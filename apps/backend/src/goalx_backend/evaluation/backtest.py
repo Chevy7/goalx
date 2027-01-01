@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import importlib
 import json
 import logging
 import math
@@ -60,7 +61,6 @@ from typing import Any
 
 import duckdb
 import numpy as np
-from penaltyblog.models import goal_expectancy
 from scipy.optimize import minimize
 
 from goalx_backend import odds_math as om
@@ -464,6 +464,42 @@ def simulated_jc_odds(fair_probs: dict[str, float], haircut: float) -> dict[str,
     return {sel: (1.0 / p) * (1.0 - haircut) for sel, p in fair_probs.items()}
 
 
+def _goal_expectancy(
+    prob_home: float, prob_draw: float, prob_away: float, *, max_goals: int = 10
+) -> dict[str, Any]:
+    """Invert 1X2 probs to Poisson (λ_h, λ_a); scipy fallback if no penaltyblog."""
+    try:
+        pb_models = importlib.import_module("penaltyblog.models")
+    except ModuleNotFoundError:
+
+        def _obj(x: np.ndarray[Any, np.dtype[np.float64]]) -> float:
+            lam_h, lam_a = float(x[0]), float(x[1])
+            if lam_h <= LAM_FLOOR or lam_a <= LAM_FLOOR:
+                return 1e6
+            had = ScoreMatrix.from_lambdas(lam_h, lam_a, size=max_goals).had()
+            return (
+                (had["h"] - prob_home) ** 2
+                + (had["d"] - prob_draw) ** 2
+                + (had["a"] - prob_away) ** 2
+            )
+
+        res = minimize(
+            _obj,
+            x0=np.array([1.3, 1.1], dtype=np.float64),
+            method="L-BFGS-B",
+            bounds=[(0.05, 6.0), (0.05, 6.0)],
+        )
+        return {
+            "home_exp": float(res.x[0]),
+            "away_exp": float(res.x[1]),
+            "error": float(res.fun),
+            "success": bool(res.success),
+        }
+    return dict(
+        pb_models.goal_expectancy(prob_home, prob_draw, prob_away, max_goals=max_goals)
+    )
+
+
 def market_implied_matrix(
     fair_probs: dict[str, float],
 ) -> ScoreMatrix | None:
@@ -473,7 +509,7 @@ def market_implied_matrix(
     仅作诊断/预留工具：实测其总进球维度系统性欠分散（见模块 docstring），
     不用于定价；真实 AH/OU 收盘线解锁判定 = 票 15（报告+用户点头）。
     """
-    raw = goal_expectancy(
+    raw = _goal_expectancy(
         fair_probs["h"], fair_probs["d"], fair_probs["a"], max_goals=10
     )
     result: dict[str, Any] = dict(raw)

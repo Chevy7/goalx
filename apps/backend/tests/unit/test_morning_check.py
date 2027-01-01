@@ -851,12 +851,11 @@ def test_check_rag_index_lag_states(
     item = check_rag_index_lag(db, store, lessons_dir=library)
     assert item.status == DEGRADED
     assert "教训 1" in item.detail
-    # 教训已嵌（当前 model 口径）：绿，语料空=零落后
-    rag.embed_pending(
+    # 教训已索引（FTS5）：绿，语料空=零落后
+    rag.index_pending(
         db,
         namespace=rag.NAMESPACE_LESSON,
         items=rag.lesson_texts(library),
-        embedder=_FixedEmbedder(rag.current_model_id()),
     )
     item = check_rag_index_lag(db, store, lessons_dir=library)
     assert item.status == OK
@@ -934,7 +933,7 @@ def test_morning_check_survives_poison_guardian_bronze(
         serve_log=tmp_path / "serve.log",
         watchdog_log=tmp_path / "watchdog.log",
     )
-    assert len(items) == 34  # 毒丸不废整检：34 项全产出（+aah-t04 校准工件项 34）
+    assert len(items) == 35  # 毒丸不废整检：35 项全产出（+v4 Ticket 01 备份隔离项 35）
     rag_item = next(item for item in items if item.name == "rag_index_lag")
     assert rag_item.status == DEGRADED
     assert "残行 1" in rag_item.detail

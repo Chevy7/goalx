@@ -6,6 +6,8 @@ from typing import Any
 
 import pytest
 
+pytest.importorskip("lightgbm")
+
 from goalx_backend.modelling.gbm_model import (
     GBM_FEATURES,
     feature_row,

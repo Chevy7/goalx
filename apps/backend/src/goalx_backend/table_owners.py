@@ -250,9 +250,9 @@ OWNERS: dict[str, set[str]] = {
         # vision-build 票 04 缝回填：四信号触发史账（evaluation/
         # contraction.py 属主——读口 B.3/晨检；写口=月读 record_rescan_signals）
         "rescan_signal_events",
-        # vision-build 票 06：RAG 向量表两索引共载（evaluation/rag.py 属主：
-        # 写口=embed_pending 增量管线 CLI；读口=DuckDB 余弦 search+晨检落后数）
+        # vision-build 票 06 / v4 Ticket 04：RAG 检索表（evaluation/rag.py 属主）
         "rag_embeddings",
+        "rag_fts",
         # vision-build 票 07：影子重训触发台账（evaluation/shadow.py 属主：
         # 写口=run_shadow_retrain_beat；读口=月读⑤ retrain_event_counts）
         "shadow_retrain_events",

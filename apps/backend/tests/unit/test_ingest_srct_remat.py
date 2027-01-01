@@ -33,9 +33,9 @@ from goalx_backend.data.ingest import srct, srct_odds, srct_remat, srct_silver
 def _wide_rate_window(monkeypatch: pytest.MonkeyPatch) -> None:
     """放宽滑窗硬顶（noop sleeper 下会忙转到真实时间翻窗）+ 余量探测
     钉高（票 13：护栏全量测试不受宿主机真实内存影响）。"""
-    from limits import RateLimitItemPerMinute
+    from goalx_backend.rate_limit import RateSpec
 
-    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateLimitItemPerMinute(10**6))
+    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateSpec.per_minute(10**6))
     monkeypatch.setattr(srct_remat, "headroom_bytes", lambda: 1 << 40)
     monkeypatch.setattr(srct_remat, "disk_free_bytes", lambda _p: 1 << 40)
 

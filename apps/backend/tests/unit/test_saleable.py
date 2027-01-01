@@ -416,6 +416,8 @@ def test_policies_are_pure_data() -> None:
     # （政策数据未变，版本随规则递增）
     assert saleable.DEFAULT_POLICY.version == "jc-saleable-v2"
     assert saleable.DEFAULT_POLICY.max_source_age_seconds == 300.0
+    assert saleable.STRICT.max_source_age_seconds == 360.0
+    assert saleable.CHALLENGER.max_source_age_seconds == 360.0
     assert saleable.FIFTEEN_MIN_POLICY.version == "jc-saleable-15m-v2"
     assert saleable.FIFTEEN_MIN_POLICY.max_source_age_seconds == 900.0
 
@@ -640,8 +642,8 @@ def test_five_clocks_two_policies_and_exact_formula_membership():
         markets={
             "had": replace(
                 menus[1].markets["had"],
-                last_seen_at=ANCHOR - 300001,
-                published_at=ANCHOR - 300001,
+                last_seen_at=ANCHOR - 360001,
+                published_at=ANCHOR - 360001,
             )
         },
     )
@@ -651,7 +653,7 @@ def test_five_clocks_two_policies_and_exact_formula_membership():
             saleable.CHALLENGER,
             n=1,
             first=replace(
-                proof, received_ms=ANCHOR - 300001, confirmed_ms=ANCHOR - 300001
+                proof, received_ms=ANCHOR - 360001, confirmed_ms=ANCHOR - 360001
             ),
         ).problems
     )

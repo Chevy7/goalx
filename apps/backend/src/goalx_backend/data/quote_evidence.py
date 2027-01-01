@@ -212,6 +212,11 @@ def _count_far(duck_con: DuckCon, base: str, params: Sequence[object]) -> int:
     return int(row[0]) if row is not None else 0
 
 
+def _utc_from_duck(value: datetime) -> datetime:
+    """Attach UTC tzinfo to naive UTC timestamps returned by ``AT TIME ZONE 'UTC'``."""
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
 def srct_snapshot_rows_asof(
     duck_con: DuckCon,
     sid: str,
@@ -264,7 +269,8 @@ def srct_snapshot_rows_asof(
         rows = duck_con.execute(
             f"""
             SELECT bookmaker_id, odds_home, odds_draw, odds_away,
-                   published_at, observed_at
+                   published_at AT TIME ZONE 'UTC',
+                   observed_at AT TIME ZONE 'UTC'
             FROM (
                 SELECT bookmaker_id, odds_home, odds_draw, odds_away,
                        published_at, observed_at, source_order,
@@ -291,11 +297,11 @@ def srct_snapshot_rows_asof(
         if home is None or draw is None or away is None or observed is None:
             continue
         pub_iso = (
-            published.astimezone(UTC).isoformat(timespec="seconds")
+            _utc_from_duck(published).isoformat(timespec="seconds")
             if published is not None
             else None
         )
-        obs_iso = observed.astimezone(UTC).isoformat(timespec="seconds")
+        obs_iso = _utc_from_duck(observed).isoformat(timespec="seconds")
         by_book[str(book)] = (
             float(home),
             float(draw),
@@ -319,7 +325,7 @@ def srct_anchor_season_face(duck_con: DuckCon, *, season: str) -> dict[str, Any]
     try:
         row = duck_con.execute(
             """
-            SELECT COUNT(DISTINCT sid), MAX(observed_at)
+            SELECT COUNT(DISTINCT sid), MAX(observed_at) AT TIME ZONE 'UTC'
             FROM odds_change_event
             WHERE season = ? AND bookmaker_id = ?
             """,
@@ -336,7 +342,7 @@ def srct_anchor_season_face(duck_con: DuckCon, *, season: str) -> dict[str, Any]
         "book": SRCT_PINNACLE_BOOK,
         "n_sids": int(row[0]),
         "latest_observed": (
-            latest.astimezone(UTC).isoformat(timespec="seconds")
+            _utc_from_duck(latest).isoformat(timespec="seconds")
             if latest is not None
             else None
         ),
@@ -735,7 +741,8 @@ def srct_snapshot_rows_at_cutoffs(
         rows = duck_con.execute(
             f"""
             SELECT rid, sid, bookmaker_id, odds_home, odds_draw, odds_away,
-                   published_at, observed_at
+                   published_at AT TIME ZONE 'UTC',
+                   observed_at AT TIME ZONE 'UTC'
             FROM (
                 SELECT cut.rid, e.sid, e.bookmaker_id,
                        e.odds_home, e.odds_draw, e.odds_away,
@@ -790,11 +797,11 @@ def srct_snapshot_rows_at_cutoffs(
         if home is None or draw is None or away is None or observed is None:
             continue
         pub_iso = (
-            published.astimezone(UTC).isoformat(timespec="seconds")
+            _utc_from_duck(published).isoformat(timespec="seconds")
             if published is not None
             else None
         )
-        obs_iso = observed.astimezone(UTC).isoformat(timespec="seconds")
+        obs_iso = _utc_from_duck(observed).isoformat(timespec="seconds")
         by_rid.setdefault(int(rid), {})[str(book)] = (
             float(home),
             float(draw),
@@ -844,7 +851,8 @@ def srct_snapshot_rows_bulk(
         rows = duck_con.execute(
             f"""
             SELECT sid, bookmaker_id, odds_home, odds_draw, odds_away,
-                   published_at, observed_at
+                   published_at AT TIME ZONE 'UTC',
+                   observed_at AT TIME ZONE 'UTC'
             FROM (
                 SELECT sid, bookmaker_id, odds_home, odds_draw, odds_away,
                        published_at, observed_at,
@@ -883,11 +891,11 @@ def srct_snapshot_rows_bulk(
         if home is None or draw is None or away is None or observed is None:
             continue
         pub_iso = (
-            published.astimezone(UTC).isoformat(timespec="seconds")
+            _utc_from_duck(published).isoformat(timespec="seconds")
             if published is not None
             else None
         )
-        obs_iso = observed.astimezone(UTC).isoformat(timespec="seconds")
+        obs_iso = _utc_from_duck(observed).isoformat(timespec="seconds")
         by_sid.setdefault(str(sid), {})[str(book)] = (
             float(home),
             float(draw),

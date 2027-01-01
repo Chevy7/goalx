@@ -119,7 +119,7 @@ def test_registry_pinned_to_full_batch() -> None:  # noqa: PLR0915 全量钉测�
     assert by_name["understat-sync"].cron == "20 9 * * *"
     assert by_name["clubelo-sync"].cron == "10 9 * * *"
     assert by_name["tm-coach-sync"].cron == "20 3 * * 1"
-    assert by_name["odds-anchor-dense"].cron == "*/5 * * * *"
+    assert by_name["odds-anchor-dense"].cron == "*/2 * * * *"
     assert by_name["srcb-collect"].cron == "40 10,22 * * *"
     assert by_name["eu-odds-closing"].cron == "*/30 * * * *"
     assert by_name["intel-collect"].cron == "40 10,22 * * *"
@@ -131,7 +131,7 @@ def test_registry_pinned_to_full_batch() -> None:  # noqa: PLR0915 全量钉测�
     assert by_name["identity-reconcile"].cron == "15 13 * * *"
     assert by_name["identity-observe"].cron == "50 8 * * *"
     # 票 08：周一 08:05（srct-shift 08:00 拍尾后，与早间组合流同点定拍）
-    assert by_name["srct-tenure-sync"].cron == "5 8 * * 1"
+    assert by_name["srct-tenure-sync"].cron == "30 4 * * 1"
     assert by_name["gold-rebuild"].cron == "5 8 * * *"
     # 续修批 2d：周二 03:40（夜班采集窗内、无锚拍冲突）
     assert by_name["jc-silver-rebuild"].cron == "40 3 * * 2"
@@ -200,6 +200,7 @@ def test_registry_pinned_to_full_batch() -> None:  # noqa: PLR0915 全量钉测�
         "identity-observe",
         "gold-rebuild",
         "weekly-agent",
+        "shadow-retrain",
         "srct-deep-silver",
         "player-impact-remat",
     )
@@ -256,7 +257,7 @@ def test_schedules_serve_list_pinned_golden() -> None:
         "clubelo-sync": "10 9 * * *",
         "tm-coach-sync": "20 3 * * 1",
         "guardian-sync": "40 9 * * *",
-        "odds-anchor-dense": "*/5 * * * *",
+        "odds-anchor-dense": "*/2 * * * *",
         "track2-snapshots": "*/10 * * * *",
         "srcb-collect": "40 10,22 * * *",
         "srct-night": "0 1 * * *",
@@ -265,7 +266,7 @@ def test_schedules_serve_list_pinned_golden() -> None:
         "srct-remat": "5 8 * * *",
         "identity-reconcile": "15 13 * * *",
         "identity-observe": "50 8 * * *",
-        "srct-tenure-sync": "5 8 * * 1",
+        "srct-tenure-sync": "30 4 * * 1",
         "gold-rebuild": "5 8 * * *",
         "jc-silver-rebuild": "40 3 * * 2",
         "weekly-refresh": "10 6 * * 1",

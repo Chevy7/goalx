@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
 from datetime import datetime
-from typing import cast
+from typing import Any, cast
 
 import duckdb
 from loguru import logger
@@ -1057,11 +1058,86 @@ def _morning_materialize_mode(
     return "completed"
 
 
-def morning_materialize_run(
+def _morning_stage_spawn_worker(
+    stage_name: str,
+    settings_json: str,
+    spawn_segments: bool,
+    force_deep: bool,
+    full_remat: bool,
+    result_queue: Any,  # noqa: ANN401 - multiprocessing Queue
+) -> None:
+    """Execute a single morning DAG stage in an isolated spawn worker process."""
+    try:
+        resolved = Settings.model_validate_json(settings_json)
+        runners = _morning_stage_runners(
+            resolved,
+            spawn_segments=spawn_segments,
+            force_deep=force_deep,
+            full_remat=full_remat,
+        )
+        res = dict(runners[stage_name]())
+        res["worker_pid"] = os.getpid()
+        result_queue.put(("ok", res))
+    except Exception as exc:
+        result_queue.put(
+            (
+                "error",
+                {
+                    "type": type(exc).__name__,
+                    "message": str(exc)[:200],
+                    "worker_pid": os.getpid(),
+                },
+            )
+        )
+
+
+def _run_stage_in_spawn_process(
+    stage_name: str,
+    resolved: Settings,
+    *,
+    spawn_segments: bool,
+    force_deep: bool,
+    full_remat: bool,
+    timeout_seconds: float = 1800.0,
+) -> dict[str, object]:
+    """Run one morning stage in a fresh single-task ``spawn`` child process."""
+    import multiprocessing  # noqa: PLC0415
+
+    ctx = multiprocessing.get_context("spawn")
+    queue = ctx.Queue(maxsize=1)
+    proc = ctx.Process(
+        target=_morning_stage_spawn_worker,
+        args=(
+            stage_name,
+            resolved.model_dump_json(),
+            spawn_segments,
+            force_deep,
+            full_remat,
+            queue,
+        ),
+    )
+    proc.start()
+    proc.join(timeout=timeout_seconds)
+    if proc.is_alive():
+        proc.terminate()
+        proc.join(timeout=5.0)
+        raise TimeoutError(f"morning stage {stage_name} timed out")
+    if queue.empty():
+        raise RuntimeError(
+            f"morning stage {stage_name} exited with code {proc.exitcode}"
+        )
+    status, payload = queue.get_nowait()
+    if status != "ok":
+        raise RuntimeError(f"{payload['type']}: {payload['message']}")
+    return dict(payload)
+
+
+def morning_materialize_run(  # noqa: PLR0915 - sequential 6-stage DAG orchestrator
     *,
     settings: Settings | None = None,
     now: datetime | None = None,
     spawn_segments: bool = False,
+    spawn_stages: bool = False,
     force_deep: bool = False,
     full_remat: bool = False,
 ) -> dict[str, object]:
@@ -1121,7 +1197,17 @@ def morning_materialize_run(
                         blocked.add(stage_name)
                         continue
                     try:
-                        res = stage_runners[stage_name]()
+                        if spawn_stages:
+                            res = _run_stage_in_spawn_process(
+                                stage_name,
+                                resolved,
+                                spawn_segments=spawn_segments,
+                                force_deep=force_deep,
+                                full_remat=full_remat,
+                            )
+                        else:
+                            res = dict(stage_runners[stage_name]())
+                            res.setdefault("worker_pid", os.getpid())
                     except Exception as exc:
                         err = f"{type(exc).__name__}: {exc}"[:200]
                         logger.warning(

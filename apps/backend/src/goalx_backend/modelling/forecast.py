@@ -38,6 +38,70 @@ from goalx_backend.modelling.score_matrix import ScoreMatrix
 from goalx_backend.modelling.team_align import NameIndex, match_model_team
 from goalx_backend.modelling.xg_dc import XGRow, fit_xg_dc
 
+CANONICAL_TRACK = "canonical"
+
+
+@dataclass(frozen=True)
+class CanonicalSnapshot:
+    """Immutable pre-SaleStop ``PricingKernel`` valuation snapshot for scoring."""
+
+    fixture_id: int
+    matrix: ScoreMatrix
+    model_version: str
+    ht_source: str
+    effective_salestop_utc: datetime
+
+
+def freeze_canonical_valuations(
+    conn: sqlite3.Connection,
+    *,
+    cutoff_at: datetime,
+    snapshots: list[CanonicalSnapshot],
+) -> dict[str, int]:
+    """
+    Persist idempotent ``track='canonical'`` forecasts <= ``effective_salestop``.
+
+    Skips any snapshot issued after its fixture's effective ``SaleStop``.
+    """
+    cut_utc = cutoff_at.astimezone(UTC)
+    issued_iso = cut_utc.isoformat(timespec="seconds")
+    stats = {"frozen": 0, "duplicates": 0, "skipped_past_salestop": 0}
+    for snap in snapshots:
+        stop_utc = snap.effective_salestop_utc.astimezone(UTC)
+        if cut_utc > stop_utc:
+            stats["skipped_past_salestop"] += 1
+            continue
+        payload: dict[str, Any] = {
+            "matrix": [list(row) for row in snap.matrix.grid],
+            "lambda_home": float(snap.matrix.lam_home),
+            "lambda_away": float(snap.matrix.lam_away),
+            "source": "pricing_kernel",
+            "ht_source": snap.ht_source,
+            "effective_salestop_utc": stop_utc.isoformat(timespec="seconds"),
+        }
+        digest = content_hash(payload)
+        cur = conn.execute(
+            """
+            INSERT OR IGNORE INTO forecasts
+                (fixture_id, track, model_version, issued_at, content_hash, payload)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                snap.fixture_id,
+                CANONICAL_TRACK,
+                snap.model_version,
+                issued_iso,
+                digest,
+                json.dumps(payload, ensure_ascii=False, sort_keys=True),
+            ),
+        )
+        if cur.rowcount:
+            stats["frozen"] += 1
+        else:
+            stats["duplicates"] += 1
+    return stats
+
+
 # 竞彩联赛名（competitions.name）→ fd 历史底座代码（票 26 五大主动）
 FD_LEAGUE_MAP: dict[str, str] = {
     "英超": "E0",

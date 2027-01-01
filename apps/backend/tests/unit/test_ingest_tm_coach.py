@@ -14,10 +14,10 @@ from pathlib import Path
 
 import httpx
 import pytest
-from limits import RateLimitItemPerMinute
 
 from goalx_backend.config import Settings
 from goalx_backend.data.ingest import tm_coach
+from goalx_backend.rate_limit import RateSpec
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
@@ -142,7 +142,7 @@ def test_sync_tm_coach_end_to_end(db, monkeypatch) -> None:
 
     # 41 请求 > 30/min 顶帽：no-op sleeper 下真滑窗会空转等真实时钟——
     # 测试放宽顶帽（间距语义在别处断言），只测采集/落库行为
-    monkeypatch.setattr(tm_coach, "REQUEST_WINDOW", RateLimitItemPerMinute(10_000))
+    monkeypatch.setattr(tm_coach, "REQUEST_WINDOW", RateSpec.per_minute(10_000))
     client = httpx.Client(transport=httpx.MockTransport(handler))
     stats = tm_coach.sync_tm_coach(
         db,

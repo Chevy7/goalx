@@ -1402,14 +1402,12 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * 追问 analyst(AG-UI 1.0 事件流,票 15)
-         * @description 追问端点：请求体 = AG-UI ``RunAgentInput``。
+         * 追问 analyst（原生 SSE JSON 帧流，v4 Ticket 04）
+         * @description 追问端点：接受 ``question`` 或兼容 ``messages`` + ``thread_id``。
          *
-         *     schema 由 ag-ui-protocol 1.0 规范定义，不在本契约内复制；响应 =
-         *     AG-UI 1.0 事件 SSE。prompt 只注入该场已存证情报（回答只引存证
-         *     条目）；无情报场次走诚实降级话术（不调模型，零成本）；每次调用
-         *     按 usage 记 cost_ledger（用途标签 ask；断开/失败路径 usage 未定不
-         *     记账，票 08②）。追问是增量交互面——不落任何预测/证据工件。
+         *     响应为原生 SSE JSON 帧（``delta`` / ``done`` / ``error``）。prompt 只注入
+         *     该场已存证情报；无情报场次走诚实降级话术（不调模型，零成本）；预算熔断
+         *     在开流前返回 HTTP ``429`` + ``error_code="BUDGET_EXCEEDED"``。
          */
         post: operations["ask_analyst_api_v1_fixtures__fixture_id__ask_post"];
         delete?: never;
@@ -1998,6 +1996,27 @@ export interface components {
             overall_metrics?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /**
+         * BackupVolumeIsolationView
+         * @description Physical volume isolation status between state_root and backup_dir.
+         */
+        BackupVolumeIsolationView: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "warn";
+            /** Reason */
+            reason?: string | null;
+            /** State Root */
+            state_root: string;
+            /** Backup Dir */
+            backup_dir: string;
+            /** State Root Dev */
+            state_root_dev: number;
+            /** Backup Dir Dev */
+            backup_dir_dev: number;
         };
         /**
          * BankrollEventView
@@ -4714,6 +4733,7 @@ export interface components {
             watermarks: components["schemas"]["WatermarkItemView"][];
             quarantine: components["schemas"]["QuarantineSummaryView"];
             disk: components["schemas"]["DiskStatusView"];
+            backup_volume_isolation?: components["schemas"]["BackupVolumeIsolationView"] | null;
             calibration: components["schemas"]["CalibrationHealthView"];
             channels: components["schemas"]["AlertChannelsView"];
             /** Recent Alerts */
@@ -9606,8 +9626,15 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description 请求体非 AG-UI RunAgentInput 或无用户问题 */
+            /** @description 请求体无效或无用户问题 */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 月度预算熔断拒绝调用（BUDGET_EXCEEDED） */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

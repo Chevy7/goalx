@@ -314,6 +314,12 @@ class _Collected:
             bucket[key] = RawLineQuote(book, line, side_a, side_b, at, source_at)
 
 
+def _utc_from_duck(value: object) -> datetime | None:
+    if isinstance(value, datetime) and value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return pit.utc_time(value)
+
+
 def _load_oce_1x2_and_ah(
     duck_con: DuckCon,
     cuts: Mapping[str, datetime],
@@ -340,7 +346,9 @@ def _load_oce_1x2_and_ah(
         SELECT sid, bookmaker_id, market,
                COALESCE(epoch_ms(published_at), epoch_ms(observed_at)) AS eff_ms,
                odds_home, odds_draw, odds_away,
-               line, home_water, away_water, observed_at, published_at
+               line, home_water, away_water,
+               observed_at AT TIME ZONE 'UTC',
+               published_at AT TIME ZONE 'UTC'
         FROM odds_change_event p
         JOIN (SELECT unnest(?) AS event_id, unnest(?) AS t) cut ON p.sid = cut.event_id
         WHERE market IN ('1x2', 'ah', 'ou', 'ht_ah', 'ht_ou')
@@ -399,8 +407,8 @@ def _load_oce_1x2_and_ah(
     ).fetchall()
     for row in rows:
         sid, book, market = str(row[0]), str(row[1]), str(row[2])
-        source = pit.utc_time(row[11])
-        at = source if grade == EvidenceGrade.SOURCE else pit.utc_time(row[10])
+        source = _utc_from_duck(row[11])
+        at = source if grade == EvidenceGrade.SOURCE else _utc_from_duck(row[10])
         if at is None:
             continue
         target = result.setdefault(sid, _Collected())
@@ -428,7 +436,10 @@ def _load_market_quotes_ah_ou(
     eligible = pit.cutoff_sql(duck_con, "market_quote", grade)
     rows = duck_con.execute(
         f"""
-        SELECT sid, market, bookmaker_id, observed_at, open_at, latest_phase,
+        SELECT sid, market, bookmaker_id,
+               observed_at AT TIME ZONE 'UTC',
+               open_at AT TIME ZONE 'UTC',
+               latest_phase,
                latest_line, latest_home_water, latest_away_water,
                open_line, open_home_water, open_away_water
         FROM market_quote p
@@ -444,7 +455,7 @@ def _load_market_quotes_ah_ou(
         research = grade == EvidenceGrade.SOURCE
         if not research and row[5] != "pre":
             continue
-        at = pit.utc_time(row[4] if research else row[3])
+        at = _utc_from_duck(row[4] if research else row[3])
         if at is not None:
             result.setdefault(sid, _Collected()).add_line(
                 book,

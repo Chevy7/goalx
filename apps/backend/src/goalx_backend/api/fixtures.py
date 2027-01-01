@@ -269,35 +269,47 @@ def _live_today_cache_key(
     normalized_leagues: tuple[str, ...],
     include_all_markets: bool,
 ) -> today.LiveTodayCacheKey:
+    namespace = (
+        f"{settings.db_path.resolve(strict=False)}|"
+        f"{settings.corpus_root.resolve(strict=False)}"
+    )
+
+    def _probe_watermarks() -> tuple[str, ...]:
+        return (
+            f"{fx_store.sporttery_snapshot_watermark(db)}|{pool_store.pool_watermark(db)}",
+            corpus_store.srct_shift_watermark(settings.corpus_root),
+            (
+                f"{today.publications_watermark(db)}|"
+                f"{corpus_duckdb.corpus_fs_generation(settings.corpus_root)}"
+            ),
+            (
+                f"{mapping.identity_link_watermark(db)}|"
+                f"{team_align.team_aliases_watermark(db)}|"
+                f"{jc_srct_identity.adjudication_watermark(settings.research_db_path)}"
+            ),
+            (
+                f"{calibrated.MODEL}|{saleable.STRICT.version}|"
+                + calibrated.active_calibration_version_tag(
+                    settings.calibration_artifact_path, expected_model=calibrated.MODEL
+                )
+            ),
+        )
+
+    sporttery_wm, srct_wm, pub_gen, id_wm, val_ver = today.cached_today_watermarks(
+        namespace, _probe_watermarks
+    )
     return today.LiveTodayCacheKey(
-        namespace=(
-            f"{settings.db_path.resolve(strict=False)}|"
-            f"{settings.corpus_root.resolve(strict=False)}"
-        ),
+        namespace=namespace,
         target_date=start,
         days=days,
         window=window,
         normalized_leagues=normalized_leagues,
         include_all_markets=include_all_markets,
-        sporttery_snapshot_wm=(
-            f"{fx_store.sporttery_snapshot_watermark(db)}|{pool_store.pool_watermark(db)}"
-        ),
-        srct_shift_wm=corpus_store.srct_shift_watermark(settings.corpus_root),
-        corpus_pub_gen=(
-            f"{today.publications_watermark(db)}|"
-            f"{corpus_duckdb.corpus_fs_generation(settings.corpus_root)}"
-        ),
-        identity_confirm_wm=(
-            f"{mapping.identity_link_watermark(db)}|"
-            f"{team_align.team_aliases_watermark(db)}|"
-            f"{jc_srct_identity.adjudication_watermark(settings.research_db_path)}"
-        ),
-        valuation_artifact_ver=(
-            f"{calibrated.MODEL}|{saleable.STRICT.version}|"
-            + calibrated.active_calibration_version_tag(
-                settings.calibration_artifact_path, expected_model=calibrated.MODEL
-            )
-        ),
+        sporttery_snapshot_wm=sporttery_wm,
+        srct_shift_wm=srct_wm,
+        corpus_pub_gen=pub_gen,
+        identity_confirm_wm=id_wm,
+        valuation_artifact_ver=val_ver,
     )
 
 

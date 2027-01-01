@@ -18,6 +18,7 @@ Dixon-Coles 分池训练器（票 26）：penaltyblog 拟合 + JSON 工件可复
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import logging
 import math
@@ -29,8 +30,9 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any, cast
 
+import numpy as np
 from numpy import random as np_random
-from penaltyblog.models import DixonColesGoalModel
+from scipy.optimize import minimize
 
 from goalx_backend.data import results as rs_store
 from goalx_backend.data.fixtures import beijing_naive_to_utc
@@ -46,6 +48,7 @@ DEFAULT_HALF_LIFE_DAYS = 365.0
 # v1 旧工件按落盘 artifact_id 寻址,不做重扫迁移。
 ARTIFACT_SCHEMA_VERSION = 2
 _MIN_TEAMS = 2
+_DC_MIN_TAU = 1e-8
 
 
 def implementation_versions() -> dict[str, str]:
@@ -97,6 +100,119 @@ def decay_weights(
     return weights
 
 
+def _fit_dc_scipy(  # noqa: PLR0915 - compact self-contained MLE fallback
+    rows: list[TrainingRow],
+    weights: list[float],
+) -> tuple[dict[str, float], float | None]:
+    """Pure SciPy Dixon-Coles MLE fallback when optional penaltyblog is absent."""
+    teams = sorted({r.home_team for r in rows} | {r.away_team for r in rows})
+    n_teams = len(teams)
+    if n_teams < _MIN_TEAMS:
+        raise ValueError(f"训练球队不足: {n_teams}")
+    team_idx = {name: i for i, name in enumerate(teams)}
+    h_idx = np.array([team_idx[r.home_team] for r in rows], dtype=np.intp)
+    a_idx = np.array([team_idx[r.away_team] for r in rows], dtype=np.intp)
+    y_h = np.array([r.fthg for r in rows], dtype=np.float64)
+    y_a = np.array([r.ftag for r in rows], dtype=np.float64)
+    w = np.array(weights, dtype=np.float64)
+    const_term = float(
+        np.sum(
+            w
+            * (
+                np.vectorize(math.lgamma)(y_h + 1.0)
+                + np.vectorize(math.lgamma)(y_a + 1.0)
+            )
+        )
+    )
+    m00 = (y_h == 0) & (y_a == 0)
+    m01 = (y_h == 0) & (y_a == 1)
+    m10 = (y_h == 1) & (y_a == 0)
+    m11 = (y_h == 1) & (y_a == 1)
+
+    def nll(theta: np.ndarray[Any, np.dtype[np.float64]]) -> float:
+        atk_free = theta[: n_teams - 1]
+        atk = np.empty(n_teams, dtype=np.float64)
+        atk[: n_teams - 1] = atk_free
+        atk[n_teams - 1] = float(n_teams) - float(np.sum(atk_free))
+        dfn = theta[n_teams - 1 : 2 * n_teams - 1]
+        hfa = float(theta[2 * n_teams - 1])
+        rho = float(theta[2 * n_teams])
+        lam_h = np.exp(np.clip(hfa + atk[h_idx] + dfn[a_idx], -10.0, 10.0))
+        lam_a = np.exp(np.clip(atk[a_idx] + dfn[h_idx], -10.0, 10.0))
+        tau = np.ones_like(lam_h)
+        tau[m00] = 1.0 - lam_h[m00] * lam_a[m00] * rho
+        tau[m01] = 1.0 + lam_h[m01] * rho
+        tau[m10] = 1.0 + lam_a[m10] * rho
+        tau[m11] = 1.0 - rho
+        if np.any(tau <= _DC_MIN_TAU):
+            return 1e12
+        ll = float(
+            np.sum(
+                w
+                * (
+                    np.log(tau)
+                    + y_h * np.log(lam_h)
+                    - lam_h
+                    + y_a * np.log(lam_a)
+                    - lam_a
+                )
+            )
+            - const_term
+        )
+        # Tiny ridge guard centered at penaltyblog identifiability mean.
+        reg = 1e-6 * float(np.sum((atk - 1.0) ** 2) + np.sum((dfn + 1.0) ** 2))
+        return -ll + reg
+
+    x0 = np.zeros(2 * n_teams + 1, dtype=np.float64)
+    x0[: n_teams - 1] = 1.0
+    x0[n_teams - 1 : 2 * n_teams - 1] = -1.0
+    x0[2 * n_teams - 1] = 0.25
+    bounds = (
+        [(-3.0, 5.0)] * (n_teams - 1)
+        + [(-5.0, 3.0)] * n_teams
+        + [(-2.0, 2.0), (-0.3, 0.3)]
+    )
+    res = minimize(nll, x0, method="L-BFGS-B", bounds=bounds)
+    if not res.success and not np.isfinite(res.fun):
+        raise ValueError(f"SciPy Dixon-Coles 拟合失败: {res.message}")
+    theta = res.x
+    atk_free = theta[: n_teams - 1]
+    atk = np.empty(n_teams, dtype=np.float64)
+    atk[: n_teams - 1] = atk_free
+    atk[n_teams - 1] = float(n_teams) - float(np.sum(atk_free))
+    dfn = theta[n_teams - 1 : 2 * n_teams - 1]
+    params: dict[str, float] = {
+        "home_advantage": float(theta[2 * n_teams - 1]),
+        "rho": float(theta[2 * n_teams]),
+    }
+    for i, name in enumerate(teams):
+        params[f"attack_{name}"] = float(atk[i])
+        params[f"defence_{name}"] = float(dfn[i])
+    return params, -float(res.fun)
+
+
+def _fit_dc_params(
+    rows: list[TrainingRow],
+    weights: list[float],
+) -> tuple[dict[str, float], float | None]:
+    try:
+        pb_models = importlib.import_module("penaltyblog.models")
+    except ModuleNotFoundError:
+        return _fit_dc_scipy(rows, weights)
+    model_cls = pb_models.DixonColesGoalModel
+    model = model_cls(
+        [r.fthg for r in rows],
+        [r.ftag for r in rows],
+        [r.home_team for r in rows],
+        [r.away_team for r in rows],
+        weights=weights,
+    )
+    model.fit()
+    params = {str(k): float(v) for k, v in dict(model.params).items()}
+    ll = float(model.loglikelihood) if model.loglikelihood else None
+    return params, ll
+
+
 def fit_dc_model(
     rows: list[TrainingRow],
     *,
@@ -109,15 +225,7 @@ def fit_dc_model(
         raise ValueError(f"{competition} 训练样本不足: {len(rows)}")
     resolved_as_of = as_of or date.fromisoformat(max(r.match_date for r in rows))
     weights = decay_weights(rows, as_of=resolved_as_of, half_life_days=half_life_days)
-    model = DixonColesGoalModel(
-        [r.fthg for r in rows],
-        [r.ftag for r in rows],
-        [r.home_team for r in rows],
-        [r.away_team for r in rows],
-        weights=weights,
-    )
-    model.fit()
-    params: dict[str, float] = dict(model.params)
+    params, loglikelihood = _fit_dc_params(rows, weights)
     teams = sorted(
         name.removeprefix("attack_") for name in params if name.startswith("attack_")
     )
@@ -138,7 +246,7 @@ def fit_dc_model(
         home_advantage=float(params["home_advantage"]),
         rho=float(params["rho"]),
         data_fingerprint=_rows_fingerprint(rows),
-        loglikelihood=float(model.loglikelihood) if model.loglikelihood else None,
+        loglikelihood=loglikelihood,
         # UTC 盖章（审计批C 附录⑧）：此前 naive 本地时区，跨时区排序/对账歧义
         fitted_at=datetime.now(UTC).isoformat(timespec="seconds"),
     )

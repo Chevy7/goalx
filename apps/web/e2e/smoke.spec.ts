@@ -514,13 +514,10 @@ test("ask analyst streams AG-UI events end to end", async ({ page }) => {
 			contentType: "text/event-stream",
 			// SSE 事件以空行（\n\n）分界
 			body: [
-				'data: {"type":"RUN_STARTED","threadId":"fixture-1","runId":"e2e"}\n\n',
-				'data: {"type":"TEXT_MESSAGE_START","messageId":"a1","role":"assistant"}\n\n',
-				'data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"a1","delta":"依据伤停情报，"}\n\n',
-				'data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"a1","delta":"主力中卫缺阵削弱防线。"}\n\n',
-				'data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"a1","delta":"证据弱点：情报仅一条。"}\n\n',
-				'data: {"type":"TEXT_MESSAGE_END","messageId":"a1"}\n\n',
-				'data: {"type":"RUN_FINISHED","threadId":"fixture-1","runId":"e2e"}\n\n',
+				'data: {"type":"delta","delta":"依据伤停情报，"}\n\n',
+				'data: {"type":"delta","delta":"主力中卫缺阵削弱防线。"}\n\n',
+				'data: {"type":"delta","delta":"证据弱点：情报仅一条。"}\n\n',
+				'data: {"type":"done","recorded_at":"2026-09-19T10:00:00+00:00"}\n\n',
 			].join(""),
 		}),
 	);

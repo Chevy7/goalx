@@ -50,7 +50,6 @@ from datetime import UTC, datetime, timedelta
 from typing import cast
 
 import httpx
-from limits.strategies import MovingWindowRateLimiter
 from loguru import logger
 
 from goalx_backend.config import Settings
@@ -61,6 +60,7 @@ from goalx_backend.data.ingest import srct, srct_deep
 from goalx_backend.rate_limit import (
     PRIORITY_LIVE,
     PriorityTokenBucket,
+    SlidingWindowLimiter,
     throttle,
 )
 
@@ -277,7 +277,7 @@ def run_prematch_beats(  # noqa: PLR0913 接缝集与当期班拍同构（防封
     candidates: Sequence[tuple[str, datetime]],
     *,
     now: datetime,
-    limiter: MovingWindowRateLimiter,
+    limiter: SlidingWindowLimiter,
     sleeper: Callable[[float], None],
     budget: srct.NightBudget | None = None,
     priority_bucket: PriorityTokenBucket | None = None,

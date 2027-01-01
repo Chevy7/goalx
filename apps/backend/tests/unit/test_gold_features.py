@@ -421,9 +421,9 @@ def _seed_elo_silver(store: CorpusStore) -> None:
 
 @pytest.fixture(autouse=True)
 def _wide_rate_window(monkeypatch: pytest.MonkeyPatch) -> None:
-    from limits import RateLimitItemPerMinute
+    from goalx_backend.rate_limit import RateSpec
 
-    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateLimitItemPerMinute(10**6))
+    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateSpec.per_minute(10**6))
 
 
 Built = tuple[CorpusStore, Settings, gold.GoldBuildReport]

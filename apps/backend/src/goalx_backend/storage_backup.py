@@ -145,8 +145,9 @@ def _integrity_and_row_counts(conn: sqlite3.Connection) -> tuple[str, dict[str, 
     tables = [
         str(r[0])
         for r in conn.execute(
-            "SELECT name FROM sqlite_schema "
-            "WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            "SELECT name FROM pragma_table_list "
+            "WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite_%' "
+            "ORDER BY name"
         ).fetchall()
     ]
     counts: dict[str, int] = {}
@@ -167,8 +168,15 @@ def _logical_sha256(conn: sqlite3.Connection) -> str:
         "WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"
     ).fetchall()
     digest.update(repr([tuple(r) for r in schema]).encode())
+    user_tables = {
+        str(r[0])
+        for r in conn.execute(
+            "SELECT name FROM pragma_table_list "
+            "WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite_%'"
+        ).fetchall()
+    }
     for kind, name, _tbl, _sql in schema:
-        if kind != "table":
+        if kind != "table" or str(name) not in user_tables:
             continue
         quoted = quote_ident(str(name))
         cursor = conn.execute(f"SELECT * FROM {quoted} LIMIT 0")  # noqa: S608
@@ -451,6 +459,120 @@ def prune_backups(
     return tuple(pruned), len(retained), all_bytes
 
 
+def _existing_anchor_dir(path: Path) -> Path:
+    probe = path.expanduser().resolve(strict=False)
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    return probe
+
+
+def check_backup_volume_isolation(
+    state_root: Path, backup_dir: Path
+) -> dict[str, object]:
+    """Check whether backup destination resides on a distinct filesystem volume."""
+    src_anchor = _existing_anchor_dir(state_root)
+    dst_anchor = _existing_anchor_dir(backup_dir)
+    src_dev = src_anchor.stat().st_dev
+    dst_dev = dst_anchor.stat().st_dev
+    isolated = src_dev != dst_dev
+    return {
+        "status": "ok" if isolated else "warn",
+        "reason": None if isolated else "same_volume_backup_risk",
+        "state_root": str(state_root),
+        "backup_dir": str(backup_dir),
+        "state_root_dev": src_dev,
+        "backup_dir_dev": dst_dev,
+    }
+
+
+def _sync_one_artifact(
+    src: Path, dst: Path, *, kind: str, rel_path: str
+) -> tuple[dict[str, object], bool]:
+    """Copy immutable artifact into backup dir only when absent or changed."""
+    src_stat = src.stat()
+    src_sha = _sha256_file(src)
+    copied = False
+    if (
+        dst.is_file()
+        and dst.stat().st_size == src_stat.st_size
+        and (kind == "observations" or _sha256_file(dst) == src_sha)
+    ):
+        return (
+            {
+                "kind": kind,
+                "relative_path": rel_path,
+                "backup_path": str(Path("artifacts") / kind / rel_path),
+                "size_bytes": src_stat.st_size,
+                "file_sha256": src_sha,
+            },
+            False,
+        )
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f".{dst.name}.{os.getpid()}.tmp")
+    try:
+        shutil.copy2(src, tmp)
+        tmp.replace(dst)
+        copied = True
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return (
+        {
+            "kind": kind,
+            "relative_path": rel_path,
+            "backup_path": str(Path("artifacts") / kind / rel_path),
+            "size_bytes": src_stat.st_size,
+            "file_sha256": src_sha,
+        },
+        copied,
+    )
+
+
+def _sync_immutable_artifacts(
+    layout: StorageLayout, resolved_dir: Path
+) -> tuple[list[dict[str, object]], int, int, str]:
+    """Incrementally mirror observation originals and signed calibration artifact."""
+    entries: list[dict[str, object]] = []
+    copied_n = 0
+    skipped_n = 0
+    obs_dir = layout.observations_dir
+    if obs_dir is not None and obs_dir.is_dir():
+        obs_root = obs_dir.resolve()
+        for src in sorted(p for p in obs_root.rglob("*") if p.is_file()):
+            rel = src.relative_to(obs_root).as_posix()
+            dst = resolved_dir / "artifacts" / "observations" / rel
+            entry, was_copied = _sync_one_artifact(
+                src, dst, kind="observations", rel_path=rel
+            )
+            entries.append(entry)
+            if was_copied:
+                copied_n += 1
+            else:
+                skipped_n += 1
+    cal_path = layout.calibration_artifact_path
+    if cal_path is not None and cal_path.is_file():
+        cal_src = cal_path.resolve()
+        rel = cal_src.name
+        dst = resolved_dir / "artifacts" / "calibration" / rel
+        entry, was_copied = _sync_one_artifact(
+            cal_src, dst, kind="calibration", rel_path=rel
+        )
+        entries.append(entry)
+        if was_copied:
+            copied_n += 1
+        else:
+            skipped_n += 1
+    digest = hashlib.sha256()
+    for item in sorted(
+        entries, key=lambda e: (str(e["kind"]), str(e["relative_path"]))
+    ):
+        digest.update(
+            f"{item['kind']}:{item['relative_path']}:{item['file_sha256']}\n".encode()
+        )
+    artifacts_sha = f"sha256:{digest.hexdigest()}" if entries else ""
+    return entries, copied_n, skipped_n, artifacts_sha
+
+
 def _combined_logical_hash(entries: Sequence[tuple[str, str]]) -> str:
     digest = hashlib.sha256()
     for name, logical_sha256 in sorted(entries):
@@ -607,6 +729,11 @@ def _run_staged_backup(ctx: _BackupContext) -> dict[str, object]:
                     "table_row_counts": report.table_row_counts,
                 }
             )
+        artifact_entries, artifacts_copied, artifacts_skipped, artifacts_sha = (
+            _sync_immutable_artifacts(ctx.layout, ctx.resolved_dir)
+        )
+        if artifacts_sha:
+            logical_pairs.append(("artifacts", artifacts_sha))
         combined_hash = _combined_logical_hash(logical_pairs)
         if not ctx.force:
             skipped = _try_skip_unchanged(
@@ -619,6 +746,9 @@ def _run_staged_backup(ctx: _BackupContext) -> dict[str, object]:
                 started=ctx.started,
             )
             if skipped is not None:
+                skipped["artifacts_copied"] = artifacts_copied
+                skipped["artifacts_skipped"] = artifacts_skipped
+                skipped["artifacts_count"] = len(artifact_entries)
                 return skipped
 
         free_bytes = _check_free_space(
@@ -630,16 +760,20 @@ def _run_staged_backup(ctx: _BackupContext) -> dict[str, object]:
         )
         tmp_archive = archive_path.with_name(f".{archive_path.name}.{os.getpid()}.tmp")
         manifest_path = stage_dir / "manifest.json"
+        manifest_payload: dict[str, object] = {
+            "schema_version": _MANIFEST_SCHEMA_VERSION,
+            "profile": ctx.profile,
+            "created_at": ctx.now_iso,
+            "included_dbs": list(ctx.enabled_dbs),
+            "combined_logical_sha256": combined_hash,
+            "databases": db_entries,
+        }
+        if artifact_entries:
+            manifest_payload["artifacts"] = artifact_entries
+            manifest_payload["artifacts_sha256"] = artifacts_sha
         manifest_path.write_text(
             json.dumps(
-                {
-                    "schema_version": _MANIFEST_SCHEMA_VERSION,
-                    "profile": ctx.profile,
-                    "created_at": ctx.now_iso,
-                    "included_dbs": list(ctx.enabled_dbs),
-                    "combined_logical_sha256": combined_hash,
-                    "databases": db_entries,
-                },
+                manifest_payload,
                 ensure_ascii=False,
                 indent=2,
                 sort_keys=True,
@@ -677,6 +811,10 @@ def _run_staged_backup(ctx: _BackupContext) -> dict[str, object]:
             "retained_archives": retained_count,
             "dir_total_bytes": dir_total_bytes,
             "free_bytes_before": free_bytes,
+            "artifacts_count": len(artifact_entries),
+            "artifacts_copied": artifacts_copied,
+            "artifacts_skipped": artifacts_skipped,
+            "artifacts_sha256": artifacts_sha or None,
             "duration_ms": round((time.perf_counter() - ctx.started) * 1000.0, 2),
             "created_at": ctx.now_iso,
             "checked_at": ctx.now_iso,
@@ -1001,7 +1139,79 @@ def _verify_manifest_entry(
     return dom, extracted, report.logical_sha256
 
 
-def _extract_and_verify_into(
+def _verify_manifest_artifacts(
+    archive_path: Path, manifest_obj: dict[str, Any]
+) -> str | None:
+    artifact_entries = manifest_obj.get("artifacts")
+    if not isinstance(artifact_entries, list) or not artifact_entries:
+        return None
+    art_digest = hashlib.sha256()
+    root = archive_path.parent.resolve()
+    for item in sorted(
+        artifact_entries,
+        key=lambda e: (str(e.get("kind", "")), str(e.get("relative_path", ""))),
+    ):
+        if not isinstance(item, dict):
+            raise RestoreIntegrityError("Malformed artifact entry in manifest")
+        rel_backup = str(item.get("backup_path", ""))
+        expected_sha = str(item.get("file_sha256", ""))
+        src_art = (archive_path.parent / rel_backup).resolve()
+        if not src_art.is_relative_to(root):
+            raise RestoreIntegrityError(
+                f"Artifact path escapes backup directory: {rel_backup}"
+            )
+        if not src_art.is_file():
+            raise RestoreIntegrityError(f"Missing backed-up artifact: {rel_backup}")
+        if _sha256_file(src_art) != expected_sha:
+            raise RestoreIntegrityError(f"Artifact SHA-256 mismatch: {rel_backup}")
+        art_digest.update(
+            f"{item.get('kind')}:{item.get('relative_path')}:{expected_sha}\n".encode()
+        )
+    art_sha = f"sha256:{art_digest.hexdigest()}"
+    if art_sha != str(manifest_obj.get("artifacts_sha256", "")):
+        raise RestoreIntegrityError("Artifacts combined SHA-256 mismatch")
+    return art_sha
+
+
+def _restore_artifacts(
+    archive_path: Path, manifest: dict[str, Any], layout: StorageLayout
+) -> list[str]:
+    restored: list[str] = []
+    raw_artifacts = manifest.get("artifacts")
+    if not isinstance(raw_artifacts, list):
+        return restored
+    for item in raw_artifacts:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("kind", ""))
+        rel_path = str(item.get("relative_path", ""))
+        expected_sha = str(item.get("file_sha256", ""))
+        src_art = (archive_path.parent / str(item.get("backup_path", ""))).resolve()
+        if kind == "observations" and layout.observations_dir is not None:
+            dst_art = layout.observations_dir / rel_path
+        elif kind == "calibration" and layout.calibration_artifact_path is not None:
+            dst_art = layout.calibration_artifact_path
+        else:
+            continue
+        if dst_art.is_file() and _sha256_file(dst_art) == expected_sha:
+            continue
+        dst_art.parent.mkdir(parents=True, exist_ok=True)
+        tmp_art = dst_art.with_name(f".{dst_art.name}.{os.getpid()}.restore")
+        try:
+            shutil.copy2(src_art, tmp_art)
+            if _sha256_file(tmp_art) != expected_sha:
+                raise RestoreIntegrityError(
+                    f"Restored artifact SHA-256 mismatch: {rel_path}"
+                )
+            tmp_art.replace(dst_art)
+            restored.append(f"{kind}:{rel_path}")
+        except BaseException:
+            tmp_art.unlink(missing_ok=True)
+            raise
+    return restored
+
+
+def _extract_and_verify_into(  # noqa: C901 - linear fail-closed verification steps
     archive_path: Path, dest_dir: Path
 ) -> tuple[str, dict[str, Any], dict[ArchiveDbName, tuple[Path, str]]]:
     """Verify checksum, safely extract once, and validate every DB in ``dest_dir``."""
@@ -1044,6 +1254,9 @@ def _extract_and_verify_into(
         raise RestoreIntegrityError(
             "Mixed v2 and legacy DB entries in archive manifest"
         )
+
+    if (art_sha := _verify_manifest_artifacts(archive_path, manifest_obj)) is not None:
+        logical_pairs.append(("artifacts", art_sha))
 
     combined = _combined_logical_hash(logical_pairs)
     if combined != str(manifest_obj.get("combined_logical_sha256", "")):
@@ -1190,6 +1403,8 @@ def restore_workstation(
                 staged.unlink(missing_ok=True)
                 raise
 
+        restored_artifacts = _restore_artifacts(resolved, manifest, layout)
+
         return {
             "status": "completed",
             "profile": str(manifest.get("profile", "")),
@@ -1197,6 +1412,7 @@ def restore_workstation(
             "state_root": str(layout.state_root),
             "restored_dbs": list(selected),
             "untouched_dbs": list(untouched),
+            "restored_artifacts": restored_artifacts,
             "logical_hashes": logical_hashes,
             "duration_ms": round((time.perf_counter() - started) * 1000.0, 2),
             "restored_at": _utc_now().isoformat(timespec="seconds"),

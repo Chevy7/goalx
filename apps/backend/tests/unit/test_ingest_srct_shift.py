@@ -26,9 +26,9 @@ BEIJING = timezone(timedelta(hours=8))
 @pytest.fixture(autouse=True)
 def _wide_rate_window(monkeypatch: pytest.MonkeyPatch) -> None:
     """放宽滑窗硬顶（同 test_ingest_srct 先例；防封语义不在此测）。"""
-    from limits import RateLimitItemPerMinute
+    from goalx_backend.rate_limit import RateSpec
 
-    monkeypatch.setattr(srct, "REQUEST_WINDOW", RateLimitItemPerMinute(10**6))
+    monkeypatch.setattr(srct, "REQUEST_WINDOW", RateSpec.per_minute(10**6))
 
 
 # BaSID 实测形态：多 var，足球表=逗号串（含空段/重复；合成 sid）

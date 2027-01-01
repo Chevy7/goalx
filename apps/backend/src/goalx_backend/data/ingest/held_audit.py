@@ -205,7 +205,8 @@ def load_analysis(
         for sid, observed_at, *rest in _fetch(
             con,
             """
-            SELECT sid, observed_at, recent_home, recent_away, h2h, odds_compare_asian,
+            SELECT sid, observed_at AT TIME ZONE 'UTC', recent_home, recent_away,
+                   h2h, odds_compare_asian,
                    odds_compare_eu, standings_home, standings_away, future_home,
                    future_away
             FROM read_parquet(?, hive_partitioning = true)
@@ -242,7 +243,7 @@ def load_detail(con: duckdb.DuckDBPyConnection, glob: str) -> dict[str, DetailRo
         ) in _fetch(
             con,
             """
-            SELECT sid, observed_at, tech_rows, events,
+            SELECT sid, observed_at AT TIME ZONE 'UTC', tech_rows, events,
                    home_starters > 0 AND away_starters > 0, has_xg, xg_home, xg_away,
                    coalesce(venue, '') <> '' OR coalesce(referee, '') <> ''
                    OR coalesce(home_coach, '') <> '' OR coalesce(away_coach, '') <> ''

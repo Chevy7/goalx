@@ -16,11 +16,11 @@ from typing import Any
 
 import httpx
 import pytest
-from limits import RateLimitItemPerMinute
 
 from goalx_backend.config import Settings
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import srct, srct_night
+from goalx_backend.rate_limit import RateSpec
 
 NOW_IN_WINDOW = datetime(2026, 9, 24, 2, 0, 0)  # 深夜窗口内（01:00-08:00）
 TODAY = date(2026, 9, 24)
@@ -37,7 +37,7 @@ def _wide_rate_window(monkeypatch: pytest.MonkeyPatch) -> None:
     防封语义本身在 test_ingest_srct（真实 sleep 接缝）与本文件
     NightBudget 单测里钉死，这里只测夜班编排。
     """
-    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateLimitItemPerMinute(10**6))
+    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateSpec.per_minute(10**6))
 
 
 DAY_404_BYTES = ("<html><body><img src='/image/error_404.gif'></body></html>").encode(

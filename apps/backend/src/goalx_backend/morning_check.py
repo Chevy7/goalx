@@ -75,6 +75,10 @@ from goalx_backend.evaluation import (
     rag,
 )
 from goalx_backend.modelling import calibrated, forecast
+from goalx_backend.storage_backup import (
+    check_backup_volume_isolation as _check_backup_iso,
+)
+from goalx_backend.storage_layout import StorageLayout
 
 OK = "ok"
 DEGRADED = "degraded"
@@ -1376,6 +1380,7 @@ def run_morning_check(
                 check_quality_gate(conn),
                 check_identity_observe(store, now=resolved_now),
                 check_calibration_artifact(settings, now=resolved_now),
+                check_backup_volume_isolation(settings),
             )
         )
         with httpx.Client(verify=browser_ssl_context()) as client:
@@ -1512,6 +1517,25 @@ def check_identity_observe(store: CorpusStore, *, now: datetime) -> CheckItem:
         FAIL if problems else OK,
         (f"封账日={closed_day} 不绿: {'; '.join(problems)} | " if problems else "")
         + detail,
+    )
+
+
+def check_backup_volume_isolation(settings: Settings) -> CheckItem:
+    """Warn when backup directory shares a filesystem volume with state_root."""
+    layout = StorageLayout.from_settings(settings)
+    res = _check_backup_iso(layout.state_root, layout.resolved_backup_dir)
+    if res["status"] == "warn":
+        return CheckItem(
+            "backup_volume_isolation",
+            DEGRADED,
+            f"same_volume_backup_risk: state_root={res['state_root']} "
+            f"backup_dir={res['backup_dir']} (st_dev={res['state_root_dev']})",
+        )
+    return CheckItem(
+        "backup_volume_isolation",
+        OK,
+        f"isolated: state_root_dev={res['state_root_dev']} "
+        f"backup_dir_dev={res['backup_dir_dev']}",
     )
 
 

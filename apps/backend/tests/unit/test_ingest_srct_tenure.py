@@ -24,9 +24,9 @@ from goalx_backend.data.ingest import srct, srct_tenure
 @pytest.fixture(autouse=True)
 def _wide_rate_window(monkeypatch: pytest.MonkeyPatch) -> None:
     """放宽滑窗硬顶：闭环测试请求密集，防封语义另由请求计数断言钉住。"""
-    from limits import RateLimitItemPerMinute
+    from goalx_backend.rate_limit import RateSpec
 
-    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateLimitItemPerMinute(10**6))
+    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateSpec.per_minute(10**6))
 
 
 # —— 真实捕获样本（裁剪贴源；结构完整、长文本段省略） ——

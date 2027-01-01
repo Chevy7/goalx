@@ -347,19 +347,26 @@ def test_v2_corpus_store_duckdb_and_core_backup(
 
     _assert_rag_only_in_catalog(layout)
 
-    rag_con = rag.connect_rag(layout.workstation_db_path)
+    cat_conn = db.connect_domain("catalog", layout.catalog_db_path)
     try:
-        hits = rag.search(
-            rag_con,
-            namespace="lesson",
-            model_id="m1",
-            query_vec=[1.0, 0.0],
-            top_k=1,
+        assert (
+            cat_conn.execute(
+                "SELECT item_id FROM rag_embeddings WHERE namespace = 'lesson'"
+            ).fetchone()[0]
+            == "L-01"
+        )
+        rag.index_pending(
+            cat_conn,
+            namespace=rag.NAMESPACE_LESSON,
+            items=[("L-01", "injury alert U-23")],
+        )
+        hits = rag.search_fts(
+            cat_conn, namespace=rag.NAMESPACE_LESSON, query="U-23", top_k=1
         )
         assert len(hits) == 1
         assert hits[0].item_id == "L-01"
     finally:
-        rag_con.close()
+        cat_conn.close()
 
     # Explicit GOALX_STORAGE_MODE=v2 fails closed on legacy db_path.
     v2_env_bad = Settings(storage_mode="v2", db_path=tmp_path / "goalx.db")
@@ -627,14 +634,14 @@ def test_relocate_rag_embeddings_low_peak_spool_and_idempotency(
     finally:
         attached.close()
 
-    rag_con = rag.connect_rag(layout.workstation_db_path)
+    cat_check = db.connect_domain("catalog", layout.catalog_db_path)
     try:
-        hits = rag.search(
-            rag_con, namespace="lesson", model_id="m1", query_vec=[1.0, 0.0], top_k=1
-        )
-        assert [h.item_id for h in hits] == ["L-01"]
+        rows = cat_check.execute(
+            "SELECT item_id FROM rag_embeddings ORDER BY item_id"
+        ).fetchall()
+        assert [r[0] for r in rows] == ["L-01", "g-99"]
     finally:
-        rag_con.close()
+        cat_check.close()
 
     noop = storage_migration_v2.relocate_rag_embeddings(
         layout, dry_run=False, disk_usage_fn=big_disk

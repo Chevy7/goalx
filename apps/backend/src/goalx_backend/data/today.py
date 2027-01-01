@@ -527,6 +527,35 @@ def _run_sync_leader(
             flight.event.set()
 
 
+_WM_CACHE_LOCK = threading.Lock()
+_WM_CACHE: dict[str, tuple[float, tuple[str, ...]]] = {}
+
+
+def cached_today_watermarks(
+    namespace: str,
+    builder: Callable[[], tuple[str, ...]],
+    *,
+    ttl_seconds: float = 5.0,
+    clock: Callable[[], float] = time.monotonic,
+) -> tuple[str, ...]:
+    """5s monotonic micro-cache for live ``/api/v1/fixtures/today`` watermark probes."""
+    now = clock()
+    with _WM_CACHE_LOCK:
+        entry = _WM_CACHE.get(namespace)
+        if entry is not None and (now - entry[0]) < ttl_seconds:
+            return entry[1]
+    values = builder()
+    with _WM_CACHE_LOCK:
+        _WM_CACHE[namespace] = (clock(), values)
+    return values
+
+
+def invalidate_today_watermarks() -> None:
+    """Immediately drop cached ``/api/v1/fixtures/today`` watermark probes."""
+    with _WM_CACHE_LOCK:
+        _WM_CACHE.clear()
+
+
 def cached_live_today_rows(
     key: LiveTodayCacheKey,
     builder: Callable[[], list[TodayFixtureView]],

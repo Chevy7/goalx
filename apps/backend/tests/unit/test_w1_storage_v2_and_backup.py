@@ -201,7 +201,7 @@ def test_three_pure_strict_baselines_and_version_guards(tmp_path: Path) -> None:
     assert w.isdisjoint(r)
     assert w.isdisjoint(c)
     assert r.isdisjoint(c)
-    assert len(w | r | c) == 155
+    assert len(w | r | c) == 156  # +rag_fts (v4 Ticket 04)
     assert "bet_execution_receipts" in w
     assert "fixture_notes" in w
     assert "jc_identity_adjudications" in r
@@ -925,3 +925,79 @@ def test_gfs_prunes_intraday_duplicates_and_upgrades_v1_catalog_remat_state(
         assert {"pending_repairs", "repair_seq"} <= cols
     finally:
         old_cat.close()
+
+
+def test_backup_artifacts_incremental_and_volume_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """v4 Ticket 01 (Ex-C1): incremental artifact sync, restore, and st_dev check."""
+    import gzip
+    import shutil
+    from types import SimpleNamespace
+
+    obs_dir = tmp_path / "obs"
+    obs_dir.mkdir(parents=True)
+    for i in range(3):
+        with gzip.open(obs_dir / f"obs-{i}.json.gz", "wt", encoding="utf-8") as fh:
+            fh.write(f'{{"seq": {i}}}\n')
+    cal_path = tmp_path / "calibration.json"
+    cal_path.write_text('{"version": "v1"}\n', encoding="utf-8")
+
+    layout = StorageLayout(
+        state_root=tmp_path / "state",
+        backup_dir=tmp_path / "backups",
+        observations_dir=obs_dir,
+        calibration_artifact_path=cal_path,
+    )
+    schemas.init_storage_v2(layout)
+    big_disk = lambda _p: SimpleNamespace(total=10**12, used=0, free=10**12)  # noqa: E731
+
+    first = storage_backup.backup_workstation(
+        layout, profile="core", disk_usage_fn=big_disk
+    )
+    assert first["artifacts_copied"] == 4
+    assert first["artifacts_skipped"] == 0
+
+    # Add 1 new observation -> second backup copies ONLY the new file.
+    with gzip.open(obs_dir / "obs-3.json.gz", "wt", encoding="utf-8") as fh:
+        fh.write('{"seq": 3}\n')
+    second = storage_backup.backup_workstation(
+        layout, profile="core", disk_usage_fn=big_disk
+    )
+    assert second["artifacts_copied"] == 1
+    assert second["artifacts_skipped"] == 4
+
+    archive_path = Path(str(second["archive_path"]))
+    verified = storage_backup.verify_backup_archive(archive_path)
+    assert verified["ok"] is True
+
+    # Simulate loss of observations dir and restore from backup.
+    shutil.rmtree(obs_dir)
+    cal_path.unlink()
+    restored = storage_backup.restore_workstation(archive_path, layout)
+    assert len(restored["restored_artifacts"]) == 5
+    assert (obs_dir / "obs-3.json.gz").is_file()
+    assert cal_path.is_file()
+
+    # Same volume -> warn / same_volume_backup_risk.
+    same_vol = storage_backup.check_backup_volume_isolation(
+        layout.state_root, layout.resolved_backup_dir
+    )
+    assert same_vol["status"] == "warn"
+    assert same_vol["reason"] == "same_volume_backup_risk"
+
+    # Different volume st_dev -> ok.
+    real_stat = Path.stat
+
+    def _fake_stat(self: Path, *, follow_symlinks: bool = True):
+        st = real_stat(self, follow_symlinks=follow_symlinks)
+        if str(self).endswith("backups"):
+            return SimpleNamespace(st_dev=st.st_dev + 999)
+        return st
+
+    monkeypatch.setattr(Path, "stat", _fake_stat)
+    diff_vol = storage_backup.check_backup_volume_isolation(
+        layout.state_root, layout.resolved_backup_dir
+    )
+    assert diff_vol["status"] == "ok"
+    assert diff_vol["reason"] is None

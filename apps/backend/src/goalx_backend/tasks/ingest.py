@@ -187,34 +187,97 @@ def fd_history_import() -> fdhist.HistImportStats:
         return fdhist.import_history(conn, settings, client)
 
 
-def odds_anchor_dense() -> dict[str, object]:
-    """
-    停售加密探测 + 开售锚轮询（票 47/04；feed-cutover 票 01 收窄）。
+def _has_closing_fixture(
+    conn: sqlite3.Connection, now_utc: datetime, *, horizon_minutes: int
+) -> bool:
+    """True if any on-sale fixture is within ``horizon_minutes`` of SaleStop."""
+    from goalx_backend.data import sale_clock  # noqa: PLC0415
 
-    原双锚的 odds_api 拉取双腿已拔（2026-11-07）：三源停采后零候选
-    零产出空转，锚真值已由源T as-of 永久承担（CLV=srct_closing_prob、
-    陈盘=sharp as-of，2026-09-25 裁决）。本任务唯一活腿=探针——候选面
-    已切广义已链（odds_api ∪ 源T 链），停售加密采样与显式 stopped
-    迁移检测自此复活。零候选零请求（开售轮询带内除外，票 04）；探测
-    异常降级留痕不炸拍（票 04 F1：让位一拍，不丢跨拍状态）。
-    """
-    settings = pkg_attr("get_settings", get_settings)()
-    with (
-        pkg_attr("task_conn", task_conn)() as conn,
-        pkg_attr("polite_client", polite_client)() as client,
-    ):
+    rows = conn.execute(
+        """
+        SELECT DISTINCT f.kickoff_utc
+        FROM fixtures f
+        JOIN sale_statuses s ON s.fixture_id = f.id
+        WHERE s.sale_state = 'on_sale'
+          AND s.observed_at = (
+              SELECT MAX(s2.observed_at) FROM sale_statuses s2
+              WHERE s2.fixture_id = f.id
+          )
+        """
+    ).fetchall()
+    now_ms = int(now_utc.timestamp() * 1000)
+    horizon_ms = horizon_minutes * 60 * 1000
+    for row in rows:
         try:
-            probe = sporttery.probe_sale_stops(
-                conn, settings, client, raw_root=settings.observations_dir
+            ko = datetime.fromisoformat(str(row[0]).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if ko.tzinfo is None:
+            ko = ko.replace(tzinfo=UTC)
+        stop_ms = sale_clock.sale_stop_ms(int(ko.timestamp() * 1000))
+        if 0 <= stop_ms - now_ms <= horizon_ms:
+            return True
+    return False
+
+
+def _in_golden_sale_window(conn: sqlite3.Connection, now_utc: datetime) -> bool:
+    """True during 19:30–22:05 CST or when any on-sale fixture is ≤90m from SaleStop."""
+    from zoneinfo import ZoneInfo  # noqa: PLC0415
+
+    cst = now_utc.astimezone(ZoneInfo("Asia/Shanghai"))
+    hm = cst.hour * 60 + cst.minute
+    if 19 * 60 + 30 <= hm <= 22 * 60 + 5:
+        return True
+    return _has_closing_fixture(conn, now_utc, horizon_minutes=90)
+
+
+def odds_anchor_dense(*, now: datetime | None = None) -> dict[str, object]:
+    """
+    停售加密探测 + 开售锚轮询（v4 Ticket 02 黄金窗 */2 节能节流）。
+
+    黄金窗（北京时间 19:30–22:05）或任一在售场次距有效 SaleStop ≤ 90m 时
+    每 2 分钟执行一拍；空窗仅在 minute % 10 == 0 执行，其余拍跳过零请求。
+    """
+    from zoneinfo import ZoneInfo  # noqa: PLC0415
+
+    resolved_now = (now or datetime.now(UTC)).astimezone(UTC)
+    cst = resolved_now.astimezone(ZoneInfo("Asia/Shanghai"))
+    settings = pkg_attr("get_settings", get_settings)()
+    with pkg_attr("task_conn", task_conn)() as conn:
+        if cst.minute % 10 != 0 and not _in_golden_sale_window(conn, resolved_now):
+            return {
+                "skipped": "off_peak_beat",
+                "sale_stop_probe": {"candidates": 0, "stopped": 0},
+            }
+        with pkg_attr("polite_client", polite_client)() as client:
+            try:
+                probe = sporttery.probe_sale_stops(
+                    conn, settings, client, raw_root=settings.observations_dir
+                )
+            except (httpx.HTTPError, ValueError, sqlite3.Error) as exc:
+                logger.warning(
+                    "sale probe degraded（{}）：本拍停售检测/开售轮询让位", exc
+                )
+                probe = sporttery.SaleStopProbe()
+        canonical_frozen = 0
+        if _has_closing_fixture(conn, resolved_now, horizon_minutes=10):
+            from goalx_backend.tasks.evaluation import (  # noqa: PLC0415
+                _freeze_canonical_at_anchor,
             )
-        except (httpx.HTTPError, ValueError, sqlite3.Error) as exc:
-            logger.warning("sale probe degraded（{}）：本拍停售检测/开售轮询让位", exc)
-            probe = sporttery.SaleStopProbe()
+
+            try:
+                canonical_stats = _freeze_canonical_at_anchor(
+                    conn, cutoff_at=resolved_now.isoformat(timespec="seconds")
+                )
+                canonical_frozen = canonical_stats["frozen"]
+            except (sqlite3.Error, ValueError) as exc:
+                logger.warning("pre-SaleStop canonical freeze skipped: {}", exc)
     return {
         "sale_stop_probe": {
             "candidates": probe.candidates,
             "stopped": len(probe.stopped),
         },
+        "canonical_frozen": canonical_frozen,
     }
 
 

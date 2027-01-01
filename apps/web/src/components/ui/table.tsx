@@ -1,5 +1,5 @@
-import { cn } from "cn";
 import type * as React from "react";
+import { cn } from "../../lib/utils";
 
 /**
  * 密度变体（票 12 落地票 02 裁决）：`<Table data-density="compact">` → 13px 字号 + py-1.5

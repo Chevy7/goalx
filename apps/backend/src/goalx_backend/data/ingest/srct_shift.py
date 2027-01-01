@@ -56,7 +56,6 @@ from datetime import UTC, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Literal, cast
 
 import httpx
-from limits.strategies import MovingWindowRateLimiter
 from loguru import logger
 
 from goalx_backend.config import Settings
@@ -68,6 +67,7 @@ from goalx_backend.data.leagues import apac_early_label_of
 from goalx_backend.rate_limit import (
     PRIORITY_LIVE,
     PriorityTokenBucket,
+    SlidingWindowLimiter,
     default_limiter,
     srct_priority_bucket,
     throttle,
@@ -307,7 +307,7 @@ def _fill_gap_sids(  # noqa: C901, PLR0913 同 run_shift 接缝集（闸门/预�
     known: dict[str, dict[str, object]],
     now: datetime,
     stats: ShiftStats,
-    limiter: MovingWindowRateLimiter,
+    limiter: SlidingWindowLimiter,
     sleeper: Callable[[float], None],
     budget: srct.NightBudget,
     priority_bucket: PriorityTokenBucket | None = None,
@@ -514,7 +514,7 @@ def _run_beat(  # noqa: PLR0913 同 collect_day 接缝集（防封/预算/统计
     key: str,
     fetch: Callable[[str], bytes],
     stats: ShiftStats,
-    limiter: MovingWindowRateLimiter,
+    limiter: SlidingWindowLimiter,
     sleeper: Callable[[float], None],
     budget: srct.NightBudget | None,
     priority_bucket: PriorityTokenBucket | None = None,
@@ -745,7 +745,7 @@ def collect_sharp_ah_detail(  # noqa: PLR0913
     *,
     open_cids: frozenset[str] | None,
     stats: ShiftStats,
-    limiter: MovingWindowRateLimiter,
+    limiter: SlidingWindowLimiter,
     sleeper: Callable[[float], None],
     budget: srct.NightBudget,
     cid: str = "47",
@@ -897,7 +897,7 @@ def run_shift(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接缝
     rng: random.Random | None = None,
     jitter: tuple[float, float] | None = srct.JITTER_RANGE,
     request_cap: int = SHIFT_REQUEST_CAP,
-    rate_limiter: MovingWindowRateLimiter | None = None,
+    rate_limiter: SlidingWindowLimiter | None = None,
     budget: srct.NightBudget | None = None,
     enforce_window: bool = False,
     prematch_candidates: Sequence[tuple[str, datetime]] | None = None,
@@ -1179,7 +1179,7 @@ def _open_beat(  # noqa: PLR0913 同 _run_beat 接缝集（防封/预算/统计�
     sid: str,
     fetch: Callable[[str], bytes],
     stats: ShiftStats,
-    limiter: MovingWindowRateLimiter,
+    limiter: SlidingWindowLimiter,
     sleeper: Callable[[float], None],
     budget: srct.NightBudget,
     priority_bucket: PriorityTokenBucket | None = None,
@@ -1219,7 +1219,7 @@ def _advance_sid(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915, C901 拍决策接
     now: datetime,
     fetchers: dict[str, Callable[[str], bytes]],
     stats: ShiftStats,
-    limiter: MovingWindowRateLimiter,
+    limiter: SlidingWindowLimiter,
     sleeper: Callable[[float], None],
     budget: srct.NightBudget,
     jitter_rng: random.Random,
@@ -1421,7 +1421,7 @@ def run_pre_salestop_fastlane(  # noqa: PLR0913 接缝参数与 run_shift 同形
     sleeper: Callable[[float], None] = time.sleep,
     jitter: tuple[float, float] | None = srct.JITTER_RANGE,
     rng: random.Random | None = None,
-    rate_limiter: MovingWindowRateLimiter | None = None,
+    rate_limiter: SlidingWindowLimiter | None = None,
     priority_bucket: PriorityTokenBucket | None = None,
     client_factory: Callable[[], httpx.Client] | None = None,
     budget: srct.NightBudget | None = None,

@@ -1,7 +1,9 @@
-"""AG-UI 追问端点测试（票 15）：事件序列/诚实降级/记账/错误收尾。"""
+"""原生 SSE 追问端点测试（v4 Ticket 04）：delta/done/error 帧、降级、熔断与取消。"""
 
 from __future__ import annotations
 
+import asyncio
+import json
 import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
@@ -9,9 +11,9 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from openai.types.responses import ResponseTextDeltaEvent
 
 from goalx_backend.config import Settings
+from goalx_backend.data.results import record_cost
 from goalx_backend.db import connect, migrate
 from goalx_backend.llm.store import IntelDraft, insert_intel_observation
 from goalx_backend.main import create_app
@@ -42,57 +44,55 @@ def _seed_fixture(conn: sqlite3.Connection, fixture_id: int) -> None:
     )
 
 
-def _run_agent_input(question: str) -> dict[str, object]:
+def _legacy_messages(question: str) -> dict[str, object]:
     return {
         "threadId": "fixture-1",
-        "runId": "run-test",
-        "messages": [
-            {"id": "m1", "role": "user", "content": question},
-        ],
+        "messages": [{"id": "m1", "role": "user", "content": question}],
     }
 
 
-class _FakeUsage:
-    input_tokens = 100
-    output_tokens = 50
-    total_tokens = 150
+def _parse_sse_frames(raw: str) -> list[dict[str, object]]:
+    frames: list[dict[str, object]] = []
+    for block in raw.split("\n\n"):
+        for line in block.splitlines():
+            if line.startswith("data: "):
+                frames.append(json.loads(line[6:]))
+    return frames
 
 
-class _FakeResult:
-    def __init__(self) -> None:
-        self.context_wrapper = SimpleNamespace(usage=_FakeUsage())
-        self.is_complete = False
-        self.cancelled = 0
+class _FakeStream:
+    def __init__(self, *, hang: bool = False) -> None:
+        self._hang = hang
+        self.closed = 0
 
-    def cancel(self) -> None:
-        self.cancelled += 1
+    async def close(self) -> None:
+        self.closed += 1
 
-    async def stream_events(self):  # type: ignore[no-untyped-def]
+    def __aiter__(self):
+        return self._gen()
+
+    async def _gen(self):
         yield SimpleNamespace(
-            type="raw_response_event",
-            data=ResponseTextDeltaEvent(
-                type="response.output_text.delta",
-                delta="依据伤停情报，",
-                item_id="i1",
-                output_index=0,
-                content_index=0,
-                sequence_number=1,
-                logprobs=[],
-            ),
+            choices=[SimpleNamespace(delta=SimpleNamespace(content="依据伤停情报，"))],
+            usage=None,
+        )
+        if self._hang:
+            await asyncio.sleep(30)
+            return
+        yield SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(
+                        content="主队胜率承压。证据弱点：仅一条情报。"
+                    )
+                )
+            ],
+            usage=None,
         )
         yield SimpleNamespace(
-            type="raw_response_event",
-            data=ResponseTextDeltaEvent(
-                type="response.output_text.delta",
-                delta="主队胜率承压。证据弱点：仅一条情报。",
-                item_id="i1",
-                output_index=0,
-                content_index=0,
-                sequence_number=2,
-                logprobs=[],
-            ),
+            choices=[],
+            usage=SimpleNamespace(prompt_tokens=100, completion_tokens=50),
         )
-        self.is_complete = True
 
 
 @pytest.fixture
@@ -101,7 +101,7 @@ def ask_client(tmp_path: Path) -> Iterator[tuple[TestClient, Path]]:
     conn = connect(db_path)
     migrate(conn)
     _seed_fixture(conn, 1)
-    _seed_fixture(conn, 2)  # 无情报场次（诚实降级路径）
+    _seed_fixture(conn, 2)
     insert_intel_observation(
         conn,
         1,
@@ -121,35 +121,34 @@ def ask_client(tmp_path: Path) -> Iterator[tuple[TestClient, Path]]:
         yield client, db_path
 
 
-def test_ask_streams_agui_events_and_records_cost(
+def test_ask_streams_native_sse_and_records_cost(
     ask_client: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client, db_path = ask_client
     import goalx_backend.llm.ask as ask_mod
 
-    holder: dict[str, _FakeResult] = {}
+    holder: dict[str, _FakeStream] = {}
 
-    def _fake_run_streamed(*args: object, **kwargs: object) -> _FakeResult:
-        # Runner.run_streamed 是同步方法（流在 stream_events）
-        holder["r"] = _FakeResult()
-        return holder["r"]
+    async def _fake_stream(*args: object, **kwargs: object) -> _FakeStream:
+        holder["s"] = _FakeStream()
+        return holder["s"]
 
-    monkeypatch.setattr(ask_mod.Runner, "run_streamed", _fake_run_streamed)
+    monkeypatch.setattr(ask_mod, "_create_completion_stream", _fake_stream)
 
     with client.stream(
-        "POST", "/api/v1/fixtures/1/ask", json=_run_agent_input("主队能赢吗？")
+        "POST", "/api/v1/fixtures/1/ask", json={"question": "主队能赢吗？"}
     ) as resp:
         assert resp.status_code == 200
         assert resp.headers["content-type"].startswith("text/event-stream")
-        sse = "".join(chunk for chunk in resp.iter_text())
-    assert "RUN_STARTED" in sse
-    assert "TEXT_MESSAGE_START" in sse
-    assert "依据伤停情报，" in sse
-    assert "TEXT_MESSAGE_END" in sse
-    assert "RUN_FINISHED" in sse
-    assert "RUN_ERROR" not in sse
+        frames = _parse_sse_frames("".join(chunk for chunk in resp.iter_text()))
+    assert [f["type"] for f in frames] == ["delta", "delta", "done"]
+    assert "依据伤停情报，" in str(frames[0]["delta"])
+    assert frames[-1]["usage"] == {
+        "prompt_tokens": 100,
+        "completion_tokens": 50,
+        "total_tokens": 150,
+    }
 
-    # 记账：usage 折算金额落 cost_ledger（用途标签 ask）
     conn = connect(db_path)
     row = conn.execute(
         "SELECT units, amount_cny, note, meta FROM cost_ledger"
@@ -160,8 +159,54 @@ def test_ask_streams_agui_events_and_records_cost(
     assert row["units"] == 150.0
     assert row["note"].endswith("/ask")
     assert "fixture_id" in row["meta"]
-    # 票 08②：正常完成路径零取消（finally 只对未完成流 cancel）
-    assert holder["r"].cancelled == 0
+    assert holder["s"].closed == 0
+
+
+def test_ask_accepts_legacy_messages_payload(
+    ask_client: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _ = ask_client
+    import goalx_backend.llm.ask as ask_mod
+
+    async def _fake_stream(*args: object, **kwargs: object) -> _FakeStream:
+        return _FakeStream()
+
+    monkeypatch.setattr(ask_mod, "_create_completion_stream", _fake_stream)
+    with client.stream(
+        "POST", "/api/v1/fixtures/1/ask", json=_legacy_messages("主队能赢吗？")
+    ) as resp:
+        assert resp.status_code == 200
+        frames = _parse_sse_frames("".join(chunk for chunk in resp.iter_text()))
+    assert frames[-1]["type"] == "done"
+
+
+def test_ask_budget_exceeded_returns_429(tmp_path: Path) -> None:
+    db_path = tmp_path / "budget-test.db"
+    conn = connect(db_path)
+    migrate(conn)
+    _seed_fixture(conn, 1)
+    insert_intel_observation(
+        conn,
+        1,
+        IntelDraft(
+            kind="formation",
+            text="伤停情报",
+            source="okooo",
+            collected_at="2026-09-26T09:00:00+00:00",
+            collector="okooo",
+            raw_payload={"side": "home"},
+        ),
+    )
+    record_cost(conn, "llm_call", units=1000.0, amount_cny=90.0, note="burn")
+    conn.commit()
+    conn.close()
+    settings = Settings(
+        db_path=db_path, glm_api_key="test-key", glm_monthly_budget_cny=100.0
+    )
+    with TestClient(create_app(settings=settings)) as client:
+        resp = client.post("/api/v1/fixtures/1/ask", json={"question": "能赢吗？"})
+    assert resp.status_code == 429
+    assert resp.json()["error_code"] == "BUDGET_EXCEEDED"
 
 
 def test_ask_no_intel_degrades_without_model_call(
@@ -169,20 +214,19 @@ def test_ask_no_intel_degrades_without_model_call(
 ) -> None:
     client, db_path = ask_client
 
-    def _fail(*args: object, **kwargs: object) -> None:
+    async def _fail(*args: object, **kwargs: object) -> None:
         raise AssertionError("无情报场次不得调模型")
 
-    monkeypatch.setattr("goalx_backend.llm.ask.Runner.run_streamed", _fail)
+    monkeypatch.setattr("goalx_backend.llm.ask._create_completion_stream", _fail)
 
     with client.stream(
-        "POST", "/api/v1/fixtures/2/ask", json=_run_agent_input("能赢吗？")
+        "POST", "/api/v1/fixtures/2/ask", json={"question": "能赢吗？"}
     ) as resp:
         assert resp.status_code == 200
-        sse = "".join(chunk for chunk in resp.iter_text())
-    assert "不装懂" in sse
-    assert "RUN_FINISHED" in sse
-    assert "degraded" in sse
-    # 降级零成本
+        frames = _parse_sse_frames("".join(chunk for chunk in resp.iter_text()))
+    assert frames[0]["type"] == "delta"
+    assert "不装懂" in str(frames[0]["delta"])
+    assert frames[1] == {"type": "done", "degraded": "no_intel"}
     conn = connect(db_path)
     n = conn.execute(
         "SELECT COUNT(*) AS n FROM cost_ledger WHERE category = 'llm_call'"
@@ -191,35 +235,33 @@ def test_ask_no_intel_degrades_without_model_call(
     assert n == 0
 
 
-def test_ask_model_failure_ends_with_run_error(
+def test_ask_model_failure_ends_with_error_frame(
     ask_client: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client, _ = ask_client
     import goalx_backend.llm.ask as ask_mod
 
-    def _fail_streamed(*args: object, **kwargs: object) -> None:
+    async def _fail_stream(*args: object, **kwargs: object) -> None:
         raise RuntimeError("GLM 不可达")
 
-    monkeypatch.setattr(ask_mod.Runner, "run_streamed", _fail_streamed)
+    monkeypatch.setattr(ask_mod, "_create_completion_stream", _fail_stream)
 
     with client.stream(
-        "POST", "/api/v1/fixtures/1/ask", json=_run_agent_input("问题")
+        "POST", "/api/v1/fixtures/1/ask", json={"question": "问题"}
     ) as resp:
         assert resp.status_code == 200
-        sse = "".join(chunk for chunk in resp.iter_text())
-    assert "RUN_STARTED" in sse
-    assert "RUN_ERROR" in sse
-    assert "GLM 不可达" in sse
+        frames = _parse_sse_frames("".join(chunk for chunk in resp.iter_text()))
+    assert len(frames) == 1
+    assert frames[0]["type"] == "error"
+    assert "GLM 不可达" in str(frames[0]["message"])
 
 
 def test_ask_validations(ask_client: tuple[TestClient, Path]) -> None:
     client, _ = ask_client
-    # 404 fixture
     assert (
-        client.post("/api/v1/fixtures/999/ask", json=_run_agent_input("q")).status_code
+        client.post("/api/v1/fixtures/999/ask", json={"question": "q"}).status_code
         == 404
     )
-    # 422 无用户问题
     assert (
         client.post(
             "/api/v1/fixtures/1/ask",
@@ -252,9 +294,6 @@ def test_extract_question_handles_content_parts() -> None:
 def test_ask_replay_prompt_excludes_future_intel(
     ask_client: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """票 04 回放黄金样例：backdated now 下 prompt 只含决策时刻前的情报。"""
-    import asyncio
-
     import goalx_backend.llm.ask as ask_mod
 
     _client, db_path = ask_client
@@ -272,13 +311,15 @@ def test_ask_replay_prompt_excludes_future_intel(
         ),
     )
     conn.commit()
-    prompts: list[str] = []
+    captured: list[str] = []
 
-    def _capture_run_streamed(*args: object, **kwargs: object) -> _FakeResult:
-        prompts.append(str(args[1]))
-        return _FakeResult()
+    async def _capture(
+        _settings: Settings, _model: str, messages: list[dict[str, object]]
+    ) -> _FakeStream:
+        captured.append(str(messages[-1]["content"]))
+        return _FakeStream()
 
-    monkeypatch.setattr(ask_mod.Runner, "run_streamed", _capture_run_streamed)
+    monkeypatch.setattr(ask_mod, "_create_completion_stream", _capture)
     try:
 
         async def _drive() -> None:
@@ -287,7 +328,6 @@ def test_ask_replay_prompt_excludes_future_intel(
                 Settings(db_path=db_path, glm_api_key="test-key"),
                 1,
                 "问题",
-                thread_id="t",
                 now="2026-09-26T10:00:00+00:00",
             )
             async for _chunk in gen:
@@ -296,65 +336,38 @@ def test_ask_replay_prompt_excludes_future_intel(
         asyncio.run(_drive())
     finally:
         conn.close()
-    assert "主队主力中卫伤缺" in prompts[0]  # 决策时刻前的情报在 prompt
-    assert "未来情报" not in prompts[0]  # 晚于 as_of 的不入 prompt
+    assert "主队主力中卫伤缺" in captured[0]
+    assert "未来情报" not in captured[0]
 
 
 def test_ask_stream_close_cancels_upstream(
     ask_client: tuple[TestClient, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """票 08②：客户端断开（生成器在 yield 上被关闭）→ 未完成的上游
-    GLM 流主动取消不再空转；正常完成路径零取消。"""
-    import asyncio
-
     _client, db_path = ask_client
     import goalx_backend.llm.ask as ask_mod
 
-    result_holder: dict[str, _FakeResult] = {}
+    holder: dict[str, _FakeStream] = {}
 
-    class _HangingResult(_FakeResult):
-        async def stream_events(self):  # type: ignore[no-untyped-def]
-            yield SimpleNamespace(
-                type="raw_response_event",
-                data=ResponseTextDeltaEvent(
-                    type="response.output_text.delta",
-                    delta="第一段",
-                    item_id="i1",
-                    output_index=0,
-                    content_index=0,
-                    sequence_number=1,
-                    logprobs=[],
-                ),
-            )
-            await asyncio.sleep(30)  # 模拟上游继续生成
-            self.is_complete = True
+    async def _fake_stream(*args: object, **kwargs: object) -> _FakeStream:
+        holder["s"] = _FakeStream(hang=True)
+        return holder["s"]
 
-    def _fake_run_streamed(*args: object, **kwargs: object) -> _HangingResult:
-        result_holder["r"] = _HangingResult()
-        return result_holder["r"]
-
-    monkeypatch.setattr(ask_mod.Runner, "run_streamed", _fake_run_streamed)
-
+    monkeypatch.setattr(ask_mod, "_create_completion_stream", _fake_stream)
     conn = connect(db_path)
     settings = Settings(db_path=db_path, glm_api_key="test-key")
     try:
 
         async def _drive() -> None:
-            gen = ask_mod.ask_analyst_events(
-                conn, settings, 1, "问题", thread_id="fixture-1"
-            )
-            # 消费到首个 delta 后关闭生成器 = 客户端断开落在 yield 上
+            gen = ask_mod.ask_analyst_events(conn, settings, 1, "问题")
             async for chunk in gen:
-                if "第一段" in chunk:
+                if "依据伤停情报" in chunk:
                     break
             await gen.aclose()
 
         asyncio.run(_drive())
     finally:
         conn.close()
-    assert result_holder["r"].cancelled == 1  # 断开即取消上游
-    # 断开路径 usage 未定（随完成事件到达）——零记账是既定口径，钉死防
-    # 未来"顺手补记账"静默改变
+    assert holder["s"].closed == 1
     conn2 = connect(db_path)
     try:
         n_cost = conn2.execute(

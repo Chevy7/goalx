@@ -169,6 +169,13 @@ def _books_from_event_rows(
     return by_book
 
 
+def _utc_from_duck(value: object) -> datetime | None:
+    if value is None:
+        return None
+    dt = cast("datetime", value)
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
 def asof_rows(
     store: CorpusStore,
     duck_con: DuckCon,
@@ -189,7 +196,8 @@ def asof_rows(
     cutoff = qe.parse_ts(as_of)
     try:
         top = duck_con.execute(
-            "SELECT MAX(observed_at), MAX(kickoff) FROM odds_change_event WHERE sid=?",
+            "SELECT MAX(observed_at) AT TIME ZONE 'UTC', "
+            "MAX(kickoff) AT TIME ZONE 'UTC' FROM odds_change_event WHERE sid=?",
             [sid],
         ).fetchone()
     except duckdb.Error as exc:
@@ -197,15 +205,16 @@ def asof_rows(
         return None
     if top is None or top[0] is None:
         return None  # silver 无该 sid 行：不劣于现状，回退既有路径
-    if cutoff >= cast("datetime", top[0]):
-        return None  # as_of 不早于最新观测：silver 路径即真相（快路径）
+    top_obs = _utc_from_duck(top[0])
+    if top_obs is None or cutoff >= top_obs:
+        return None  # silver 无该 sid 行或 as_of 不早于最新观测（快路径）
     envelopes = _cached_envelopes(store, sid)
     if not envelopes:
         return None
     visible = _visible_envelope(envelopes, cutoff, exclusive)
     if visible is None:
         return []
-    kickoff_ms = _kickoff_ms(top[1])
+    kickoff_ms = _kickoff_ms(_utc_from_duck(top[1]))
     scratch = srct_odds.SilverOddsReport(built_at=utc_now_iso())
     rows = srct_odds.kept_1x2_event_rows(visible, kickoff_ms, scratch)
     floor = cutoff - timedelta(seconds=max_age_seconds) if max_age_seconds else None
@@ -319,17 +328,15 @@ def _silver_max_probe_batch(
             chunk = sids[i : i + _SID_IN_CHUNK]
             ph = ", ".join("?" for _ in chunk)
             sql = (
-                "SELECT sid, MAX(observed_at), MAX(kickoff) FROM odds_change_event"  # noqa: S608 占位符=分块形状，值全参数绑定
+                "SELECT sid, MAX(observed_at) AT TIME ZONE 'UTC', "  # noqa: S608
+                "MAX(kickoff) AT TIME ZONE 'UTC' FROM odds_change_event"
                 f" WHERE sid IN ({ph}) GROUP BY sid"
             )
             rows = duck_con.execute(sql, chunk).fetchall()
-            probe.update(
-                {
-                    str(r[0]): (cast("datetime", r[1]), r[2])
-                    for r in rows
-                    if r[1] is not None
-                }
-            )
+            for r in rows:
+                obs = _utc_from_duck(r[1])
+                if obs is not None:
+                    probe[str(r[0])] = (obs, _utc_from_duck(r[2]))
     except duckdb.Error as exc:
         logger.warning("srct asof bronze: silver max probe (batch) degraded: {}", exc)
         if on_error is not None:

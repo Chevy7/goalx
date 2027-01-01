@@ -411,16 +411,7 @@ class _Frame:
             else None
         )
         anchor = self.reference.anchor
-        has_calibration = bool(self.cells) or (
-            self.loaded_calibration is not None
-            and self.loaded_calibration.status == "ok"
-            and self.loaded_calibration.artifact is not None
-        )
-        risk = (
-            self.reference.adverse(market, code, play, part.goal_line)
-            if has_calibration
-            else None
-        )
+        risk = self.reference.adverse(market, code, play, part.goal_line)
         vel = self.reference.sharp_velocity(market, code)
         sync_count = (
             kernel.nowcast.synchronous_sharp_count
@@ -450,8 +441,10 @@ class _Frame:
         )
         if not (single or parlay):
             reasons.append("permission_missing")
-        est, version, fail, cell_key = self._estimate(
-            market, code, price, part.goal_line
+        est, version, fail, cell_key = (
+            (None, None, "hafu_frozen_no_ht_anchor", None)
+            if market == "hafu" and (kernel is None or kernel.ht_source != "market")
+            else self._estimate(market, code, price, part.goal_line)
         )
         identifier = _hash(
             self.fid,
@@ -483,6 +476,20 @@ class _Frame:
             effective_salestop_utc=stop,
         )
         if fail or est is None:
+            if fail == "hafu_frozen_no_ht_anchor":
+                return Entry(
+                    Unpriced.model_validate(
+                        {
+                            **common,
+                            "status": "unpriced",
+                            "reasons": (*reasons, fail),
+                            "diagnostic_reference": None,
+                        }
+                    ),
+                    face,
+                    proof,
+                    self.reference,
+                )
             blocking = fail or (reasons[0] if reasons else "unpriced")
             diag_ref = build_diagnostic_reference(
                 kernel=kernel,
@@ -641,16 +648,9 @@ def read_book(
         fids = [index[mid] for mid in page.listings if mid in index]
     ids = set(fids)
     prior_cut = cut - _LOOKBACK
-    has_calibration = bool(cells) or (
-        loaded_calibration is not None
-        and loaded_calibration.status == "ok"
-        and loaded_calibration.artifact is not None
-    )
     current = supply.latest(conn, dict.fromkeys(ids, cut))
-    previous = (
-        supply.latest(conn, dict.fromkeys(ids, prior_cut)) if has_calibration else {}
-    )
-    prior = supply.menu_receipt(conn, prior_cut) if has_calibration else None
+    previous = supply.latest(conn, dict.fromkeys(ids, prior_cut))
+    prior = supply.menu_receipt(conn, prior_cut)
     out: Book = {}
     for fid in ids:
         if not (face := official_face(conn, page, fid, cut)):

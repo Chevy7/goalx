@@ -28,11 +28,10 @@ from goalx_backend.db import connect, migrate
 @pytest.fixture(autouse=True)
 def _wide_rate_window(monkeypatch: pytest.MonkeyPatch) -> None:
     """放宽滑窗硬顶（noop sleeper 下滑窗顶会忙转到真实时间翻窗）。"""
-    from limits import RateLimitItemPerMinute
-
     from goalx_backend.data.ingest import srct
+    from goalx_backend.rate_limit import RateSpec
 
-    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateLimitItemPerMinute(10**6))
+    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateSpec.per_minute(10**6))
 
 
 def _fixture_settings(tmp_path: Path) -> Settings:

@@ -245,6 +245,8 @@ class StorageLayout:
     state_root: Path
     lake_root: Path | None = None
     backup_dir: Path | None = None
+    observations_dir: Path | None = None
+    calibration_artifact_path: Path | None = None
 
     @property
     def workstation_dir(self) -> Path:
@@ -325,4 +327,6 @@ class StorageLayout:
             state_root=settings.state_root,
             lake_root=settings.corpus_root,
             backup_dir=settings.backup_dir,
+            observations_dir=settings.observations_dir,
+            calibration_artifact_path=settings.calibration_artifact_path,
         )

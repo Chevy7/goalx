@@ -2604,23 +2604,16 @@ def _cmd_rag_embed(args: argparse.Namespace) -> None:
             migrate_catalog(conn)
         else:
             migrate(conn)
-        if args.namespace == "guardian":
-            embedder = rag.FastembedEmbedder(
-                model_name=rag.GUARDIAN_MODEL, dim=rag.GUARDIAN_DIM
-            )
-        else:
-            embedder = rag.FastembedEmbedder()
         if args.namespace == "lessons":
             namespace = rag.NAMESPACE_LESSON
             items: Iterable[tuple[str, str]] = rag.lesson_texts()
         else:
             namespace = rag.NAMESPACE_GUARDIAN
             items = rag.guardian_article_texts(store)
-        stats = rag.embed_pending(
+        stats = rag.index_pending(
             conn,
             namespace=namespace,
             items=items,
-            embedder=embedder,
             max_new=args.limit,
         )
     finally:
@@ -2628,7 +2621,7 @@ def _cmd_rag_embed(args: argparse.Namespace) -> None:
         store.close()
     payload = {
         "namespace": namespace,
-        "model_id": embedder.model_id,
+        "model_id": rag.namespace_model_id(namespace),
         **stats,
     }
     sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")

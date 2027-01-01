@@ -50,6 +50,7 @@ from goalx_backend.betting.tax_cliff import (
 from goalx_backend.config import Settings, get_settings
 from goalx_backend.data import corpus_duckdb, mapping
 from goalx_backend.data import fixtures as fx_store
+from goalx_backend.data import today as today_mod
 from goalx_backend.data.pool import pool_period_exists
 from goalx_backend.data.quote_evidence import bind_quote_reads
 from goalx_backend.data.selection import CanonicalSelectionValuation as Priced
@@ -815,7 +816,7 @@ def _persist_new_bet(
                 manual_price=bool(payload.allow_manual_price)
                 or payload.mode is BetMode.LIVE,
             )
-            return create_bet_with_legs(
+            bet = create_bet_with_legs(
                 db,
                 BetDraft(
                     mode=payload.mode,
@@ -828,6 +829,8 @@ def _persist_new_bet(
                 reads=reads,
                 price_source=price_source,
             )
+            today_mod.invalidate_today_watermarks()
+            return bet
 
 
 @router.post(

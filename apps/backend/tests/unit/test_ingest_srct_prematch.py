@@ -30,9 +30,9 @@ def _at(minutes_to_kickoff: int) -> datetime:
 @pytest.fixture(autouse=True)
 def _wide_rate_window(monkeypatch: pytest.MonkeyPatch) -> None:
     """放宽滑窗硬顶（同 test_ingest_srct_shift 先例；防封语义不在此测）。"""
-    from limits import RateLimitItemPerMinute
+    from goalx_backend.rate_limit import RateSpec
 
-    monkeypatch.setattr(srct, "REQUEST_WINDOW", RateLimitItemPerMinute(10**6))
+    monkeypatch.setattr(srct, "REQUEST_WINDOW", RateSpec.per_minute(10**6))
 
 
 # —— detail 页样本（v2 新模板形态裁剪；赛前页=阵容区空/齐两种） ——

@@ -27,6 +27,7 @@ import json
 import math
 import sqlite3
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from statistics import fmean, pstdev
 from typing import Any
 
@@ -281,6 +282,8 @@ def _score_fixture(
     as_of: str,
     now: str,
     stats: ScoreStats,
+    *,
+    is_canonical: bool = False,
 ) -> None:
     """
     一场五玩法落行。
@@ -289,10 +292,16 @@ def _score_fixture(
     只跳该场不炸结果链。
     """
     try:
-        matrix = forecast_matrix_from_payload(json.loads(str(forecast["payload"])))
+        payload_obj = json.loads(str(forecast["payload"]))
+        matrix = forecast_matrix_from_payload(payload_obj)
     except (ValueError, KeyError, TypeError):
         stats.skipped_bad_payload += 1
         return
+    ht_source = (
+        str(payload_obj.get("ht_source", "prior"))
+        if isinstance(payload_obj, dict)
+        else "prior"
+    )
     forecast_id = int(forecast["id"])
     home, away = int(row["home_goals"]), int(row["away_goals"])
     # had：双基准差值（票 01 快照同窗）
@@ -324,8 +333,13 @@ def _score_fixture(
     _score_multiclass(
         conn, row, forecast_id, matrix.crs(), _crs_outcome(home, away), "crs", now
     )
-    # hafu：需半场比分（源T 物化无半场 → skip_reason 行）
-    if row["half_home_goals"] is None or row["half_away_goals"] is None:
+    # hafu：canonical 无市场半场锚 或 无半场比分 → skip_reason 行
+    if is_canonical and ht_source != "market":
+        values = _base_values(row, forecast_id, now)
+        values.update(market="hafu", skip_reason="no_ht_anchor")
+        _upsert_score(conn, values)
+        stats.skipped_hafu_half += 1
+    elif row["half_home_goals"] is None or row["half_away_goals"] is None:
         values = _base_values(row, forecast_id, now)
         values.update(market="hafu", skip_reason="no_half_score")
         _upsert_score(conn, values)
@@ -335,6 +349,25 @@ def _score_fixture(
         outcome = f"{half_code}{_sign_code(home, away)}"
         _score_multiclass(conn, row, forecast_id, matrix.hafu(), outcome, "hafu", now)
     stats.scored += len(_MARKETS)
+
+
+def _latest_scorable_forecast(
+    conn: sqlite3.Connection, fixture_id: int, kickoff_as_of: str
+) -> tuple[sqlite3.Row, bool] | None:
+    """Prefer ``track='canonical'`` strictly <= min(salestop, kickoff), else ``ml``."""
+    from goalx_backend.data import sale_clock  # noqa: PLC0415
+
+    ko_dt = datetime.fromisoformat(kickoff_as_of.replace("Z", "+00:00"))
+    if ko_dt.tzinfo is None:
+        ko_dt = ko_dt.replace(tzinfo=UTC)
+    stop_ms = sale_clock.sale_stop_ms(int(ko_dt.timestamp() * 1000))
+    stop_dt = datetime.fromtimestamp(stop_ms / 1000.0, tz=UTC)
+    canon_cutoff = min(ko_dt, stop_dt).isoformat(timespec="seconds")
+    canon = latest_forecast_asof(conn, fixture_id, canon_cutoff, track="canonical")
+    if canon is not None:
+        return canon, True
+    ml = latest_forecast_asof(conn, fixture_id, kickoff_as_of, track="ml")
+    return (ml, False) if ml is not None else None
 
 
 def score_settled_fixtures(
@@ -391,13 +424,16 @@ def score_settled_fixtures(
         ):
             stats.absorbed += 1
             continue
-        forecast = latest_forecast_asof(conn, fixture_id, as_of, track="ml")
-        if forecast is None:
+        selected = _latest_scorable_forecast(conn, fixture_id, as_of)
+        if selected is None:
             stats.skipped_no_forecast += 1
             continue
+        forecast, is_canonical = selected
         if done is not None and done.fingerprint != fingerprint:
             stats.rescored += 1
-        _score_fixture(conn, row, forecast, as_of, now, stats)
+        _score_fixture(
+            conn, row, forecast, as_of, now, stats, is_canonical=is_canonical
+        )
     conn.commit()
     return stats
 

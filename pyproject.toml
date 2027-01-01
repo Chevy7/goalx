@@ -11,24 +11,19 @@ requires-python = ">=3.13,<3.14"
 description = "GoalX monorepo (FastAPI backend + React web)"
 
 dependencies = [
-    "ag-ui-protocol>=1.0,<2",
     "apscheduler>=3.11,<4",
     "duckdb>=1.5.5",
     "fastapi>=0.139,<1",
-    "fastembed>=0.7",
     "granian>=2.0,<3",
     "httpx>=0.28,<1",
-    "lightgbm>=4.7.0",
-    "limits>=5.8.0",
     "loguru>=0.7,<1",
-    "openai-agents>=0.22.3",
-    "penaltyblog>=1.6.2",
+    "openai>=1.60,<3",
     "polars==1.43.2",
     "psutil>=6.0",
     "pyarrow>=26.0.1",
     "pydantic>=2.10,<3",
     "pydantic-settings>=2.10,<3",
-    "pytz>=2024.1",
+    "pyrate-limiter>=3.7,<5",
     "scipy>=1.18.1",
     "tenacity>=9.1.4",
 ]
@@ -42,6 +37,11 @@ packages = ["apps/backend/src/goalx_backend"]
 [dependency-groups]
 build = [
     "hatchling>=1.27,<2",
+]
+research = [
+    "fastembed>=0.7",
+    "lightgbm>=4.7.0",
+    "penaltyblog>=1.6.2",
 ]
 dev = [
     { include-group = "build" },
@@ -143,6 +143,7 @@ select = [
     "ANN",
     "S",
     "T20",
+    "TID251",
     "ISC001",
     "ISC002",
 ]
@@ -187,6 +188,12 @@ ignore = [
 
 # __init__.py
 "__init__.py" = ["D104"]
+"apps/backend/src/goalx_backend/rate_limit.py" = ["TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"limits".msg = "Use goalx_backend.rate_limit (pyrate-limiter wrapper) instead of limits."
+"pyrate_limiter".msg = "Import pyrate_limiter only inside goalx_backend.rate_limit."
+"pytz".msg = "Use stdlib zoneinfo/datetime.UTC instead of pytz."
 
 # --- Ruff Formatter (格式化器) 配置 ---
 [tool.ruff.format]

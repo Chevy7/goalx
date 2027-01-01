@@ -43,7 +43,6 @@ from pathlib import Path
 from typing import cast
 
 import httpx
-from limits.strategies import MovingWindowRateLimiter
 from loguru import logger
 
 from goalx_backend.config import Settings
@@ -53,6 +52,7 @@ from goalx_backend.data.ingest.shell import DESKTOP_UA
 from goalx_backend.data.ingest.srct_shift import BEIJING, SHIFT_INACTIVE_HOURS
 from goalx_backend.rate_limit import (
     PRIORITY_BACKFILL,
+    SlidingWindowLimiter,
     default_limiter,
     srct_priority_bucket,
     throttle,
@@ -460,7 +460,7 @@ def run_tenure_shift(  # noqa: C901, PLR0912, PLR0913, PLR0915 三相位接缝�
     sleeper: Callable[[float], None] = time.sleep,
     rng: random.Random | None = None,
     jitter: tuple[float, float] | None = srct.JITTER_RANGE,
-    rate_limiter: MovingWindowRateLimiter | None = None,
+    rate_limiter: SlidingWindowLimiter | None = None,
     budget: srct.NightBudget | None = None,
     enforce_window: bool = True,
 ) -> TenureStats:

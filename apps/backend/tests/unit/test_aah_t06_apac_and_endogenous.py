@@ -1379,13 +1379,16 @@ def test_ex_r7_mixed_day_120d_apac_two_page_backfill_and_90d_player_impact(
     from datetime import date as dt_date
 
     import httpx
-    from limits import RateLimitItemPerMinute
 
     from goalx_backend import db
     from goalx_backend.data.ingest import srct_night
-    from goalx_backend.rate_limit import PRIORITY_BACKFILL, PriorityTokenBucket
+    from goalx_backend.rate_limit import (
+        PRIORITY_BACKFILL,
+        PriorityTokenBucket,
+        RateSpec,
+    )
 
-    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateLimitItemPerMinute(10**6))  # type: ignore[attr-defined]
+    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateSpec.per_minute(10**6))  # type: ignore[attr-defined]
     settings = _srct_night_test_settings(tmp_path)
     with db.connect(settings.db_path) as conn0:
         db.migrate(conn0)
@@ -1519,11 +1522,11 @@ def test_ex_r7_night_budget_ceiling_graceful_stop_and_idempotent_resume(
     from datetime import date as dt_date
 
     import httpx
-    from limits import RateLimitItemPerMinute
 
     from goalx_backend.data.ingest import srct_night
+    from goalx_backend.rate_limit import RateSpec
 
-    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateLimitItemPerMinute(10**6))  # type: ignore[attr-defined]
+    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateSpec.per_minute(10**6))  # type: ignore[attr-defined]
     settings = _srct_night_test_settings(tmp_path)
     run_today = dt_date(2026, 9, 24)
     day_str = "2026-09-14"

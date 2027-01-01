@@ -28,6 +28,7 @@ from goalx_backend.api import pool as pool_api
 from goalx_backend.api import results as results_api
 from goalx_backend.api import validation as validation_api
 from goalx_backend.config import Environment, Settings, get_settings
+from goalx_backend.data import today as today_mod
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.db import connect as db_connect
 from goalx_backend.db import (
@@ -254,7 +255,12 @@ async def _run_lifespan(app: FastAPI, resolved: Settings) -> AsyncGenerator[None
             selected = select_jobs(resolved.scheduler_only)
             scheduler = EmbeddedScheduler(selected, store)
             prewarmer = _BackgroundPrewarmer(resolved)
-            scheduler.set_post_job_hook(prewarmer.trigger)
+
+            def _on_job_done(job_key: str) -> None:
+                today_mod.invalidate_today_watermarks()
+                prewarmer.trigger(job_key)
+
+            scheduler.set_post_job_hook(_on_job_done)
             scheduler.start()
             app.state.scheduler = scheduler
             prewarmer.trigger("startup")

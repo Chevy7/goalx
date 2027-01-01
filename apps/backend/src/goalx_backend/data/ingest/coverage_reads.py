@@ -98,8 +98,8 @@ def load_price_clock(duck_con: duckdb.DuckDBPyConnection) -> dict[str, PriceCloc
         for sid, published, visible in _rows(
             duck_con,
             """
-            SELECT sid, min(published_at),
-                   min(greatest(published_at, observed_at))
+            SELECT sid, min(published_at) AT TIME ZONE 'UTC',
+                   min(greatest(published_at, observed_at)) AT TIME ZONE 'UTC'
                    FILTER (WHERE observed_at IS NOT NULL)
             FROM odds_change_event
             WHERE market = '1x2' AND published_at IS NOT NULL
@@ -176,8 +176,9 @@ def silver_outliers(
         f"""
         SELECT sid, market, coalesce(any_value(competition), '') AS competition,
                count(*) AS far_rows,
-               min(published_at) AS first_far, max(published_at) AS last_far,
-               any_value(kickoff) AS kickoff
+               min(published_at) AT TIME ZONE 'UTC' AS first_far,
+               max(published_at) AT TIME ZONE 'UTC' AS last_far,
+               any_value(kickoff) AT TIME ZONE 'UTC' AS kickoff
         FROM odds_change_event
         WHERE {far}
         GROUP BY sid, market
@@ -203,7 +204,7 @@ def silver_kickoff_ms_by_sid(
 ) -> dict[str, int]:
     """这些 sid 在 Silver 里的开球（北京钟面毫秒）；无开球行不入。"""
     sql = (
-        "SELECT sid, any_value(kickoff) FROM odds_change_event"
+        "SELECT sid, any_value(kickoff) AT TIME ZONE 'UTC' FROM odds_change_event"
         " WHERE sid IN (SELECT unnest(?)) GROUP BY sid"
     )
     rows = duck_con.execute(sql, [sorted(sids)]).fetchall()

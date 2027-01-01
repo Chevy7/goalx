@@ -569,8 +569,7 @@ def run_weekly_batch(
     并逐调用落 LLM 花费。非暂停拍钉探索钟锚点（当天，一次性）+ 记一轮
     回路轮次（2026-11-11 人裁：探索钟=轮次止损，idle 心跳也计轮）；
     报告附回放待排程假设面（hypothesis_registry.replay_pending）。
-    lesson_deduper=票 06 语义查重缝（生产=tasks 适配件注入
-    FastembedEmbedder+connect_rag；缺席/教训索引空=票 03 精确面）。
+    lesson_deduper=FTS5 active-lesson deduper（缺席/索引空=精确面）。
     """
     resolved_date = run_date or fx_store.beijing_business_date()
     level = contraction.current_level(conn)

@@ -114,8 +114,6 @@ _HEAVY_DATASETS: frozenset[str] = frozenset(
         "shadow-retrain",
         "weekly-agent",
         "fotmob-sync",
-        "polymarket-shadow",
-        "weather-sync",
     }
 )
 # PIT intraday/high-frequency observation jobs must NOT stampede on startup/wakeup.
@@ -305,7 +303,7 @@ _TM_COACH = DatasetSpec(
 
 _SRCT_TENURE = DatasetSpec(
     name="srct-tenure-sync",
-    cron="5 8 * * 1",
+    cron="30 4 * * 1",
     task=tasks.srct_tenure_sync,
     cli_help=(
         "源T任期/队籍班(票08;matchResult逐季+tdl现任+coach两步,raw键幂等"
@@ -340,7 +338,7 @@ _SRCT_TENURE = DatasetSpec(
 
 _ODDS_ANCHOR = DatasetSpec(
     name="odds-anchor-dense",
-    cron="*/5 * * * *",
+    cron="*/2 * * * *",
     task=tasks.odds_anchor_dense,
     cli_help="停售加密探测+开售轮询(票 47/04)",
     flow_help=(
@@ -691,6 +689,7 @@ _SHADOW_RETRAIN = DatasetSpec(
     name="shadow-retrain",
     cron="35 10 * * *",
     task=tasks.shadow_retrain_beat,
+    resume=False,  # v4 Ticket 03: retire legacy DC ml-track scheduled retrain
     cli_help=(
         "影子重训拍(vision票07;漂移PSI即时+月度兜底→重训独立目录→注册"
         "shadow→同流量双写;永无自动晋升)"

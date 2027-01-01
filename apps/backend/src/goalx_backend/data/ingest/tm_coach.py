@@ -33,8 +33,6 @@ from datetime import UTC, date, datetime
 from typing import Any
 
 import httpx
-from limits import RateLimitItemPerMinute
-from limits.strategies import MovingWindowRateLimiter
 from loguru import logger
 from tenacity import (
     Retrying,
@@ -50,7 +48,12 @@ from goalx_backend.data.leagues import (
 )
 from goalx_backend.data.reconcile import upsert_source_coverage
 from goalx_backend.db import utc_now_iso
-from goalx_backend.rate_limit import default_limiter, throttle
+from goalx_backend.rate_limit import (
+    RateSpec,
+    SlidingWindowLimiter,
+    default_limiter,
+    throttle,
+)
 
 SOURCE = "transfermarkt"
 PARSE_VERSION = "tm_coach_v1"
@@ -66,7 +69,7 @@ BACKFILL_FIRST_SEASON = 2016  # 票面：2016-2026 十年窗
 _SEASON_KEY_LEN = 4  # TM saison_id / 覆盖键 = 4 位起始年（入参校验用）
 # 礼貌限速：固定间距主导 + 滑窗只加顶（rate_limit.py 语义约定，票 57 不变量）
 REQUEST_GAP_SECONDS = 2.0
-REQUEST_WINDOW = RateLimitItemPerMinute(30)
+REQUEST_WINDOW = RateSpec.per_minute(30)
 _NOT_COVERED = 404  # 页不存在（联赛未覆盖/俱乐部缺页）——非错误
 MAX_RETRIES = 3
 BACKOFF_BASE_SECONDS = 2.0
@@ -324,7 +327,7 @@ class _Fetcher:
     """采集执行器：滑窗顶帽 + tenacity 重试 + 固定礼貌间距（三件套收口）。"""
 
     client: httpx.Client
-    limiter: MovingWindowRateLimiter
+    limiter: SlidingWindowLimiter
     sleeper: Callable[[float], None]
 
     def get(self, url: str) -> str | None:

@@ -431,26 +431,19 @@ def test_semantic_dedup_rejects_near_duplicate_lesson(tmp_path: Any) -> None:
     from goalx_backend.db import connect, migrate
     from goalx_backend.evaluation import rag, weekly_agent
 
-    # 文件库（duck 只读 ATTACH 挂不上 :memory:）+ 教训索引先嵌入
+    # 文件库 + FTS5 教训索引先落库
     db_path = tmp_path / "goalx.db"
     conn = connect(db_path)
     migrate(conn)
     _seed_lesson(tmp_path, "L-01", trigger="未扣水口径数字禁止进判读")
     _seed_lesson(tmp_path, "L-02", trigger="无关触发面")
-    embedder = _HashEmbedder()
-    rag.embed_pending(
+    rag.index_pending(
         conn,
         namespace=rag.NAMESPACE_LESSON,
         items=rag.lesson_texts(tmp_path),
-        embedder=embedder,
     )
-    duck_con = rag.connect_rag(db_path)
-    # 假件向量分布≠真嵌入：阈值经缝注入（0.2 使 token 重合近邻过阈；
-    # 生产阈=rag.LESSON_SIMILAR_THRESHOLD，真分布校准见
-    # test_rag.py::test_fastembed_threshold_calibration）
     deduper = rag.LessonDeduper(
-        embedder=embedder,
-        duck_con=duck_con,
+        conn=conn,
         active_ids=frozenset({"L-01", "L-02"}),
         threshold=0.2,
     )
@@ -529,7 +522,6 @@ def test_semantic_dedup_rejects_near_duplicate_lesson(tmp_path: Any) -> None:
     assert proposals[0]["statement"] == _CONTROL_STATEMENT
     assert len(rejected) == 1
     assert rejected[0]["reasons"][0].startswith("lesson_similar:L-01")
-    duck_con.close()
     conn.close()
 
 
@@ -546,8 +538,8 @@ def test_semantic_dedupe_degrades_not_crashes_on_duck_query_error(
     from goalx_backend.db import connect, migrate
     from goalx_backend.evaluation import rag, weekly_agent
 
-    class _ExplodingDuck:
-        """查询期必炸的假 duck 连接（ATTACH 成功后的查询期故障形态）。"""
+    class _ExplodingConn:
+        """查询期必炸的假连接。"""
 
         def execute(self, *_args: _Any, **_kwargs: _Any) -> _Any:
             raise _duckdb.Error("query-time boom")
@@ -556,8 +548,7 @@ def test_semantic_dedupe_degrades_not_crashes_on_duck_query_error(
     conn = connect(db_path)
     migrate(conn)
     exploding = rag.LessonDeduper(
-        embedder=_HashEmbedder(),
-        duck_con=_cast("_duckdb.DuckDBPyConnection", _ExplodingDuck()),
+        conn=_cast("sqlite3.Connection", _ExplodingConn()),
         active_ids=frozenset({"L-01"}),
     )
     # 语义缝查询期炸：duplicate_reason 降级回精确面（None），不向上抛

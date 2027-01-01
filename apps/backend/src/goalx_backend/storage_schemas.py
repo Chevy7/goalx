@@ -290,6 +290,7 @@ _CATALOG_TABLES_SET: frozenset[str] = frozenset(
         "quote_confirmations",
         "quote_observations",
         "rag_embeddings",
+        "rag_fts",
         "raw_artifacts",
         "sale_statuses",
         "source_coverage",
@@ -340,6 +341,15 @@ _RAG_EMBEDDINGS_TABLE_DDL: Final[str] = (
 _RAG_EMBEDDINGS_INDEX_DDL: Final[str] = (
     "CREATE INDEX IF NOT EXISTS ix_rag_embeddings_ns_model\n"
     "            ON rag_embeddings (namespace, model_id)"
+)
+_RAG_FTS_TABLE_DDL: Final[str] = (
+    "CREATE VIRTUAL TABLE IF NOT EXISTS rag_fts USING fts5(\n"
+    "    namespace UNINDEXED,\n"
+    "    item_id UNINDEXED,\n"
+    "    content_hash UNINDEXED,\n"
+    "    search_tokens,\n"
+    "    tokenize = \"unicode61 tokenchars '-_'\"\n"
+    ")"
 )
 _SRCT_PLAYER_IMPACT_TABLE_DDL: Final[str] = (
     "CREATE TABLE IF NOT EXISTS srct_player_impact (\n"
@@ -411,7 +421,7 @@ _WORKSTATION_TABLE_DDL: tuple[str, ...] = (
     "CREATE TABLE IF NOT EXISTS fixture_notes (\n        id INTEGER PRIMARY KEY,\n        fixture_id INTEGER NOT NULL,\n        note_kind TEXT NOT NULL CHECK (note_kind IN ('prematch', 'postmatch')),\n        body TEXT NOT NULL CHECK (length(trim(body)) > 0),\n        created_at TEXT NOT NULL\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS forecast_coverage (\n            business_date TEXT NOT NULL,\n            fixture_id INTEGER NOT NULL,\n            covered INTEGER NOT NULL,\n            reason TEXT,\n            detail TEXT,\n            recorded_at TEXT NOT NULL,\n            PRIMARY KEY (business_date, fixture_id)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS forecast_scores (\n            id INTEGER PRIMARY KEY AUTOINCREMENT,\n            fixture_id INTEGER NOT NULL,\n            market TEXT NOT NULL CHECK (market IN ('had','hhad','ttg','crs','hafu')),\n            month_key TEXT NOT NULL,\n            kickoff_utc TEXT NOT NULL,\n            competition TEXT NOT NULL,\n            score_version TEXT NOT NULL,\n            forecast_id INTEGER NOT NULL,\n            model_metric REAL,\n            model_logloss REAL,\n            jc_baseline_metric REAL,\n            eu_baseline_metric REAL,\n            diff_jc REAL,\n            diff_eu REAL,\n            pred_prob_outcome REAL,\n            outcome TEXT NOT NULL,\n            hhad_goal_line REAL,\n            skip_reason TEXT,\n            result_fingerprint TEXT NOT NULL,\n            scored_at TEXT NOT NULL,\n            UNIQUE (fixture_id, market, score_version)\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS \"forecasts\" (\n                id INTEGER PRIMARY KEY,\n                fixture_id INTEGER NOT NULL,\n                track TEXT NOT NULL CHECK (track IN ('ml', 'llm', 'fused', 'shadow')),\n                model_version TEXT NOT NULL,\n                issued_at TEXT NOT NULL,\n                content_hash TEXT NOT NULL,\n                payload TEXT NOT NULL,\n                strategy_version_id INTEGER REFERENCES strategy_versions(id),\n                UNIQUE (fixture_id, track, content_hash)\n            ) STRICT",
+    "CREATE TABLE IF NOT EXISTS \"forecasts\" (\n                id INTEGER PRIMARY KEY,\n                fixture_id INTEGER NOT NULL,\n                track TEXT NOT NULL CHECK (track IN ('ml', 'llm', 'fused', 'shadow', 'canonical')),\n                model_version TEXT NOT NULL,\n                issued_at TEXT NOT NULL,\n                content_hash TEXT NOT NULL,\n                payload TEXT NOT NULL,\n                strategy_version_id INTEGER REFERENCES strategy_versions(id),\n                UNIQUE (fixture_id, track, content_hash)\n            ) STRICT",
     "CREATE TABLE IF NOT EXISTS frozen_decision_divergences (\n            id INTEGER PRIMARY KEY,\n            business_date TEXT NOT NULL,\n            fixture_id INTEGER NOT NULL,\n            selection_code TEXT NOT NULL,\n            stored_decision TEXT NOT NULL,\n            stored_reason TEXT NOT NULL,\n            stored_rule_version TEXT NOT NULL,\n            recomputed_decision TEXT NOT NULL,\n            recomputed_reason TEXT NOT NULL,\n            rule_version TEXT NOT NULL,\n            detected_at TEXT NOT NULL,\n            UNIQUE (business_date, fixture_id, selection_code,\n                    stored_decision, recomputed_decision)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS frozen_decisions (\n            id INTEGER PRIMARY KEY,\n            business_date TEXT NOT NULL,\n            fixture_id INTEGER NOT NULL,\n            selection_code TEXT NOT NULL,\n            decision TEXT NOT NULL CHECK (decision IN ('would_bet', 'not')),\n            reason_code TEXT NOT NULL,\n            rule_version TEXT NOT NULL,\n            as_of TEXT NOT NULL,\n            odds REAL,\n            p_sharp REAL,\n            value_proxy REAL,\n            drift_after_lock REAL,\n            p_sharp_close REAL,\n            settled_outcome TEXT,\n            settled_profit REAL,\n            reconciled_at TEXT, anchor_ref TEXT, close_ref TEXT, close_reconciled_at TEXT,\n            UNIQUE (business_date, fixture_id, selection_code)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS funnel_days (\n            id INTEGER PRIMARY KEY,\n            business_date TEXT NOT NULL UNIQUE,\n            as_of TEXT NOT NULL,\n            n_on_sale INTEGER NOT NULL,\n            n_quote_matched INTEGER NOT NULL,\n            n_fresh INTEGER NOT NULL,\n            n_valuation INTEGER NOT NULL,\n            n_eligible INTEGER NOT NULL,\n            loss_reasons TEXT NOT NULL DEFAULT '{}',\n            value_proxy_stats TEXT NOT NULL DEFAULT '{}',\n            track2_json TEXT,\n            created_at TEXT NOT NULL\n        ) STRICT",
@@ -764,6 +774,8 @@ def apply_domain_tables(conn: sqlite3.Connection, domain: StorageDomain) -> None
     table_ddl, _, _ = _DOMAIN_DDL[domain]
     for stmt in table_ddl:
         conn.execute(stmt)
+    if domain == "catalog":
+        conn.execute(_RAG_FTS_TABLE_DDL)
 
 
 def apply_domain_indexes_and_triggers(
@@ -1104,15 +1116,55 @@ def workstation_missing_additive_columns(
 _workstation_missing_additive_columns = workstation_missing_additive_columns
 
 
+def _ensure_forecasts_canonical_track(conn: sqlite3.Connection) -> None:
+    """Idempotently widen ``forecasts.track`` CHECK to include ``'canonical'``."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='forecasts'"
+    ).fetchone()
+    if row is None or "'canonical'" in str(row[0] or ""):
+        return
+    conn.execute("DROP TABLE IF EXISTS forecasts__new")
+    conn.execute(
+        'CREATE TABLE "forecasts__new" (\n'
+        "    id INTEGER PRIMARY KEY,\n"
+        "    fixture_id INTEGER NOT NULL,\n"
+        "    track TEXT NOT NULL CHECK ("
+        "track IN ('ml', 'llm', 'fused', 'shadow', 'canonical')),\n"
+        "    model_version TEXT NOT NULL,\n"
+        "    issued_at TEXT NOT NULL,\n"
+        "    content_hash TEXT NOT NULL,\n"
+        "    payload TEXT NOT NULL,\n"
+        "    strategy_version_id INTEGER REFERENCES strategy_versions(id),\n"
+        "    UNIQUE (fixture_id, track, content_hash)\n"
+        ") STRICT"
+    )
+    conn.execute(
+        "INSERT INTO forecasts__new"
+        " (id, fixture_id, track, model_version, issued_at, content_hash,"
+        "  payload, strategy_version_id)"
+        " SELECT id, fixture_id, track, model_version, issued_at, content_hash,"
+        "  payload, strategy_version_id FROM forecasts"
+    )
+    conn.execute("DROP TABLE forecasts")
+    conn.execute('ALTER TABLE forecasts__new RENAME TO "forecasts"')
+
+
 def _ensure_workstation_v1_additive_columns(conn: sqlite3.Connection) -> None:
     """Idempotently add additive columns on pre-existing v1 workstation.sqlite DBs."""
-    if not _workstation_missing_additive_columns(conn):
-        return
     nested = conn.in_transaction
+    missing = _workstation_missing_additive_columns(conn)
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='forecasts'"
+    ).fetchone()
+    need_canonical = row is not None and "'canonical'" not in str(row[0] or "")
+    if not missing and not need_canonical:
+        return
     conn.execute("SAVEPOINT workstation_additive" if nested else "BEGIN IMMEDIATE")
     try:
-        for table, col, ddl in _workstation_missing_additive_columns(conn):
+        for table, col, ddl in missing:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+        if need_canonical:
+            _ensure_forecasts_canonical_track(conn)
     except BaseException:
         if nested:
             conn.execute("ROLLBACK TO workstation_additive")
@@ -1174,6 +1226,7 @@ def _ensure_catalog_v1_additive_columns(conn: sqlite3.Connection) -> None:
     _ensure_public_shares_measured_origin(conn)
     conn.execute(_RAG_EMBEDDINGS_TABLE_DDL)
     conn.execute(_RAG_EMBEDDINGS_INDEX_DDL)
+    conn.execute(_RAG_FTS_TABLE_DDL)
     conn.execute(_SRCT_PLAYER_IMPACT_TABLE_DDL)
     conn.execute(_SRCT_PLAYER_IMPACT_PLAYER_INDEX_DDL)
     conn.execute(_SRCT_PLAYER_IMPACT_TEAM_INDEX_DDL)

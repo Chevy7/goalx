@@ -51,8 +51,6 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from limits import RateLimitItemPerMinute
-from limits.strategies import MovingWindowRateLimiter
 from loguru import logger
 from tenacity import (
     Retrying,
@@ -63,7 +61,12 @@ from tenacity import (
 
 from goalx_backend.data.ingest.shell import CHROME_129_UA
 from goalx_backend.db import utc_now_iso
-from goalx_backend.rate_limit import default_limiter, throttle
+from goalx_backend.rate_limit import (
+    RateSpec,
+    SlidingWindowLimiter,
+    default_limiter,
+    throttle,
+)
 
 #: R2 公开桶（README 直下徽章同一 URL；CLI --base-url / 调参可覆盖）
 DEFAULT_BASE_URL = "https://pub-e682421888d945d684bcae8890b0ec20.r2.dev/data"
@@ -72,7 +75,7 @@ PARSE_VERSION = "tm_snapshot_v1"
 
 #: 礼貌限速：桶无 WAF，固定间距主导 + 滑窗加顶（rate_limit.py 语义）
 REQUEST_GAP_SECONDS = 2.0
-REQUEST_WINDOW = RateLimitItemPerMinute(30)
+REQUEST_WINDOW = RateSpec.per_minute(30)
 MAX_RETRIES = 3
 BACKOFF_BASE_SECONDS = 2.0
 BACKOFF_CAP_SECONDS = 60.0
@@ -674,7 +677,7 @@ def sync_snapshot(
     tables: tuple[str, ...] = SNAPSHOT_TABLES,
     client: httpx.Client | None = None,
     sleeper: Callable[[float], None] = time.sleep,
-    limiter: MovingWindowRateLimiter | None = None,
+    limiter: SlidingWindowLimiter | None = None,
 ) -> dict[str, Any]:
     """
     编排入口：逐表（已存在且校验过 → 复用；否则下载→校验）→ bronze → 台账。
