@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
@@ -15,6 +16,7 @@ from goalx_backend.config import Settings, get_settings
 from goalx_backend.data import (
     corpus_duckdb,
     duck_limits,
+    endogenous_features,
     gold,
     gold_reader,
     mapping,
@@ -147,13 +149,13 @@ def _gold_rebuild_market_worker(
 
 
 def _gold_rebuild_gold_worker(settings: Settings) -> gold.GoldBuildReport:
-    """段体（gold）：face 迁移 + 语料桥连接 + 全量重算，全在子进程内。"""
+    """段体（gold）：face 迁移 + 无锁语料桥（attach_sqlite=False）+ 全量重算。"""
     store = CorpusStore(settings.corpus_root)
     try:
         face = pkg_attr("connect", connect)(settings.db_path, writable_peers=True)
         try:
             migrate(face)  # admin_match_exclusions 缺表即 fail-closed 的前提
-            duck_con = corpus_duckdb.connect_lockfree(settings, attach_sqlite=True)
+            duck_con = corpus_duckdb.connect_lockfree(settings, attach_sqlite=False)
             duck_limits.apply_build_limits(duck_con)
             try:
                 return gold.build_match_features(store, face, duck_con)
@@ -864,10 +866,15 @@ def player_impact_remat_run(
                     "matches_processed": 0,
                     "rows_written": 0,
                 }
-            catalog_conn = pkg_attr("connect", connect)(
-                resolved.db_path, writable_peers=True
-            )
+            endogenous_rebuilt = False
+            catalog_conn: sqlite3.Connection | None = None
             try:
+                if endogenous_features.endogenous_stale_reason(store) is not None:
+                    endogenous_features.materialize_endogenous_features(store, duck_con)
+                    endogenous_rebuilt = True
+                catalog_conn = pkg_attr("connect", connect)(
+                    resolved.db_path, writable_peers=True
+                )
                 migrate(catalog_conn)
                 res = player_impact.materialize_player_impact(
                     duck_con,
@@ -876,7 +883,15 @@ def player_impact_remat_run(
                 )
             finally:
                 duck_con.close()
-                catalog_conn.close()
+                if catalog_conn is not None:
+                    catalog_conn.close()
+            if endogenous_rebuilt:
+                try:
+                    corpus_duckdb.build_corpus_duckdb(store)
+                except duckdb.Error as exc:
+                    logger.warning(
+                        "endogenous_match_features duckdb 视图刷新跳过：{}", exc
+                    )
             _record_publication(
                 resolved,
                 publications.PLAYER_IMPACT_DATASET,

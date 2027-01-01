@@ -900,7 +900,9 @@ def _run_remat_locked(
             report,
             label="apac_fixture",
             datasets=(srct.DAY_DATASET,),
-            fn=lambda: asdict(srct_silver.build_apac_fixture_universe(store)),
+            fn=lambda: asdict(
+                srct_silver.build_apac_fixture_universe(store, full=full)
+            ),
         )
     merged = _merged_meta_or_none(store, report)
     if merged is None and _try_heal_srct_bronze(store, report, (srct.DAY_DATASET,)):

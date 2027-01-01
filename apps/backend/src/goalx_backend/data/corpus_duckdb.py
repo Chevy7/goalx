@@ -30,7 +30,7 @@ import duckdb
 from loguru import logger
 
 from goalx_backend.config import Settings, get_settings
-from goalx_backend.data import news
+from goalx_backend.data import endogenous_features, news
 from goalx_backend.data.corpus_store import GOLD_DATASET, GOLD_PROVIDER, CorpusStore
 from goalx_backend.data.duck_limits import apply_resource_limits
 from goalx_backend.data.ingest import (
@@ -148,6 +148,12 @@ _SILVER_VIEWS: tuple[tuple[str, str, str], ...] = (
     (jc_silver.SP_EVENT_DATASET, jc.JC_PROVIDER, jc_silver.SP_EVENT_DATASET),
     # 票 78：自算 Elo 逐场赛前值（消费即 join fixture_universe，零跨源映射）
     (elo_silver.DATASET, elo_silver.PROVIDER, elo_silver.DATASET),
+    # 票 05：独立内生主裁判与客旅休整特征视图（零改动 gold_features_v5 指纹）
+    (
+        endogenous_features.DATASET,
+        endogenous_features.PROVIDER,
+        endogenous_features.DATASET,
+    ),
 )
 # gold 层视图清单（B 相特征面；路径经 gold_path，视图随首建落地）
 _GOLD_VIEWS: tuple[tuple[str, str, str], ...] = (

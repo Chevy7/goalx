@@ -1002,7 +1002,7 @@ def srct_tenure_two_source_report(*, db_path: str | None = None) -> dict[str, ob
     try:
         conn = pkg_attr("connect", connect)(resolved, readonly=True)
         try:
-            with corpus_duckdb.reader(settings, attach_sqlite=True) as duck_con:
+            with corpus_duckdb.reader(settings, attach_sqlite=False) as duck_con:
                 return srct_tenure_reconcile.reconcile_report(conn, store, duck_con)
         finally:
             conn.close()

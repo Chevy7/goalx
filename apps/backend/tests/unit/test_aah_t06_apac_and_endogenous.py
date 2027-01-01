@@ -647,3 +647,455 @@ def test_build_endogenous_features_unions_apac_and_day_halftime_fallback() -> No
         assert 350.0 <= travel2 <= 420.0
     finally:
         con.close()
+
+
+def _seed_monthly_bronze_fixture(store: CorpusStore) -> tuple[Path, Path]:
+    dec_rows: list[dict[str, object]] = []
+    for idx in range(1, 21):
+        key = f"dec-{idx:02d}"
+        ts = f"2026-12-{idx:02d}T10:00:00+00:00"
+        body = json.dumps({"seq": idx, "month": "2026-12"}).encode("utf-8")
+        ref = store.ingest_raw("testp", "testds", key, body, ext=".json")
+        store._checkpoint().execute(
+            "UPDATE raw_artifacts SET fetched_at = ? WHERE key = ?", (ts, key)
+        )
+        store._checkpoint().commit()
+        dec_rows.append(
+            {
+                "provider": "testp",
+                "dataset": "testds",
+                "sid": key,
+                "fetched_at": ts,
+                "parser_version": "v1",
+                "raw_sha": ref.sha256,
+                "payload": {"seq": idx},
+            }
+        )
+    store.append_bronze("testp", "testds", dec_rows, shard_monthly=True)
+
+    jan_rows: list[dict[str, object]] = []
+    for idx in range(1, 21):
+        key = f"jan-{idx:02d}"
+        ts = f"2027-01-{idx:02d}T10:00:00+00:00"
+        body = json.dumps({"seq": idx, "month": "2027-01"}).encode("utf-8")
+        ref = store.ingest_raw("testp", "testds", key, body, ext=".json")
+        store._checkpoint().execute(
+            "UPDATE raw_artifacts SET fetched_at = ? WHERE key = ?", (ts, key)
+        )
+        store._checkpoint().commit()
+        if idx <= 15:
+            jan_rows.append(
+                {
+                    "provider": "testp",
+                    "dataset": "testds",
+                    "sid": key,
+                    "fetched_at": ts,
+                    "parser_version": "v1",
+                    "raw_sha": ref.sha256,
+                    "payload": {"seq": idx},
+                }
+            )
+    store.append_bronze("testp", "testds", jan_rows, shard_monthly=True)
+    return (
+        store.bronze_shard_path("testp", "testds", "2026-12"),
+        store.bronze_shard_path("testp", "testds", "2027-01"),
+    )
+
+
+def test_ex_r5_monthly_bronze_shard_power_loss_heal_and_intact_noop(
+    tmp_path: Path,
+) -> None:
+    import hashlib
+
+    store = CorpusStore(tmp_path / "corpus")
+    try:
+        dec_shard, jan_shard = _seed_monthly_bronze_fixture(store)
+        dec_stat_before = dec_shard.stat()
+        # Simulate power-loss half-written corrupt gzip member on 2027-01 shard.
+        with jan_shard.open("ab") as fh:
+            fh.write(b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03\xff\xaa\xbb")
+
+        prefix_lines, err = store.scan_bronze_prefix("testp", "testds")
+        assert len(prefix_lines) == 35
+        assert err is not None
+
+        def _replayer(
+            key: str, body: bytes, ts: str, _prov: str
+        ) -> dict[str, object] | None:
+            parsed = json.loads(body.decode("utf-8"))
+            return {
+                "provider": "testp",
+                "dataset": "testds",
+                "sid": key,
+                "fetched_at": ts,
+                "parser_version": "v1",
+                "raw_sha": hashlib.sha256(body).hexdigest(),
+                "payload": {"seq": parsed["seq"]},
+            }
+
+        heal = store.heal_corrupt_bronze(
+            "testp",
+            "testds",
+            raw_ext=".json",
+            replay_fn=_replayer,
+            expected_parser_version="v1",
+        )
+        assert heal.healed is True
+        assert heal.intact_rows == 35
+        assert heal.replayed_rows == 5
+        # Healthy 2026-12 shard untouched and legacy single file NOT created!
+        assert not store.bronze_path("testp", "testds").exists()
+        assert dec_shard.stat().st_mtime_ns == dec_stat_before.st_mtime_ns
+
+        q_rows = store.quarantine_records(layer="bronze")
+        assert len(q_rows) == 1
+        assert q_rows[0]["intact_rows"] == 15
+        assert q_rows[0]["replayed_rows"] == 5
+        assert int(q_rows[0]["byte_size"]) > 0
+
+        lines = list(store.iter_bronze_lines("testp", "testds"))
+        assert len(lines) == 40
+        rows = store.read_bronze("testp", "testds")
+        assert len(rows) == 40
+        assert len({str(r["sid"]) for r in rows}) == 40
+
+        # Adjacent boundary: all monthly shards intact -> healed=False, zero writes.
+        jan_stat_healed = jan_shard.stat()
+        noop = store.heal_corrupt_bronze(
+            "testp",
+            "testds",
+            raw_ext=".json",
+            replay_fn=_replayer,
+            expected_parser_version="v1",
+        )
+        assert noop.healed is False
+        assert noop.intact_rows == 40
+        assert dec_shard.stat().st_mtime_ns == dec_stat_before.st_mtime_ns
+        assert jan_shard.stat().st_mtime_ns == jan_stat_healed.st_mtime_ns
+    finally:
+        store.close()
+
+
+def _seed_mini_gold_inputs(settings: Settings, store: CorpusStore) -> None:
+    from goalx_backend import db
+    from goalx_backend.data import silver
+    from goalx_backend.data.ingest import (
+        elo_silver,
+        srct_market,
+        srct_odds,
+        srct_silver,
+    )
+
+    conn = db.connect(settings.db_path)
+    db.migrate(conn)
+    conn.execute(
+        """
+        INSERT INTO hist_matches (
+            competition, season, match_date, home_team, away_team,
+            fthg, ftag, ftr, psc_home, psc_draw, psc_away
+        ) VALUES (
+            'E0', '2425', '2024-08-17', 'Arsenal', 'Wolves',
+            2, 0, 'H', 1.25, 6.10, 12.0
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO understat_matches (
+            match_id, league, season, datetime_utc,
+            home_team_id, home_team, away_team_id, away_team,
+            is_result, goals_home, goals_away, xg_home, xg_away,
+            first_seen_at, observed_at
+        ) VALUES (
+            'u101', 'epl', '2024', '2024-08-17 14:00:00',
+            '83', 'Arsenal', '229', 'Wolverhampton Wanderers',
+            1, 2, 0, 1.85, 0.45,
+            '2025-01-01T00:00:00+00:00', '2025-01-01T00:00:00+00:00'
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    body = _day_page_bytes(
+        [_day_row("9101", "英超", "17日22:00", "阿森纳", "狼队", "2-0")]
+    )
+    ref = store.ingest_raw(
+        srct.SRCT_PROVIDER, srct.DAY_DATASET, "2024-08-17", body, ext=".htm"
+    )
+    store.append_bronze(
+        srct.SRCT_PROVIDER,
+        srct.DAY_DATASET,
+        [
+            srct._bronze_row(
+                "2024-08-17",
+                srct.DAY_DATASET,
+                ref.sha256,
+                "2024-08-18T01:00:00+00:00",
+                srct._day_payload(body),
+            )
+        ],
+    )
+    srct_silver.build_fixture_universe(store)
+    for ds_name, schema in (
+        (srct_market.MARKET_DATASET, srct_market._QUOTE_SCHEMA),
+        (srct_odds.ODDS_DATASET, srct_odds._ODDS_SCHEMA),
+        (srct_silver.XG_DATASET, srct_silver._XG_SCHEMA),
+    ):
+        ds_root = store.silver_path(srct.SRCT_PROVIDER, ds_name)
+        silver.write_partition(
+            ds_root / "season=2024-25" / "competition=英超", [], schema
+        )
+        silver.write_dataset_meta(ds_root, {"silver_version": "v1", "rows": 0})
+    elo_root = store.silver_path(elo_silver.PROVIDER, elo_silver.DATASET)
+    silver.write_partition(
+        elo_root / "all",
+        [
+            {
+                "sid": "9101",
+                "league": "英超",
+                "season": "2024-25",
+                "kickoff": datetime(2024, 8, 17, 22, 0),
+                "home": "阿森纳",
+                "away": "狼队",
+                "elo_home_pre": 1820.0,
+                "elo_away_pre": 1610.0,
+                "elo_home_post": 1825.0,
+                "elo_away_post": 1605.0,
+            }
+        ],
+        elo_silver._SCHEMA,
+    )
+    silver.write_dataset_meta(elo_root, {"silver_version": "v1", "rows": 1})
+
+
+def test_ex_r5_gold_rebuild_worker_zero_dual_libsqlite3_overlap(
+    tmp_path: Path,
+    monkeypatch: object,
+) -> None:
+    import pytest
+
+    from goalx_backend import db, tasks
+    from goalx_backend.data import gold
+    from goalx_backend.tasks import materialize as mat_mod
+
+    mp = monkeypatch if isinstance(monkeypatch, pytest.MonkeyPatch) else None
+    assert mp is not None
+    settings = Settings(
+        _env_file=None,
+        corpus_root=tmp_path / "corpus",
+        db_path=tmp_path / "goalx.db",
+        research_db_path=tmp_path / "research.db",
+    )
+    store = CorpusStore(settings.corpus_root)
+    try:
+        _seed_mini_gold_inputs(settings, store)
+        open_sqlite_count = [0]
+        seen_attach_flags: list[tuple[bool, int]] = []
+        orig_connect = db.connect
+        orig_lockfree = corpus_duckdb.connect_lockfree
+
+        def _spy_connect(*args: object, **kwargs: object) -> sqlite3.Connection:
+            raw_c = orig_connect(*args, **kwargs)  # type: ignore[arg-type]
+            open_sqlite_count[0] += 1
+            return raw_c
+
+        def _spy_lockfree(s: Settings, *, attach_sqlite: bool = False) -> object:
+            seen_attach_flags.append((attach_sqlite, open_sqlite_count[0]))
+            assert attach_sqlite is False, "MUST NOT attach sqlite while face is open!"
+            return orig_lockfree(s, attach_sqlite=attach_sqlite)
+
+        mp.setattr(tasks, "connect", _spy_connect)
+        mp.setattr(corpus_duckdb, "connect_lockfree", _spy_lockfree)
+        report = mat_mod._gold_rebuild_gold_worker(settings)
+        assert report.gold_version == gold.GOLD_VERSION
+        assert report.rows == 1
+        assert report.fd_paired == 1
+        assert seen_attach_flags == [(False, 1)]
+
+        check_face = orig_connect(settings.db_path, readonly=True)
+        try:
+            ver = gold.verify_inputs_unchanged(store, check_face)
+            assert ver["consistent"] is True
+        finally:
+            check_face.close()
+    finally:
+        store.close()
+
+
+def _analysis_html_bytes(referee: str) -> bytes:
+    html = (
+        "<html><head><title>甲VS乙-数据分析-新球体育</title></head><body>"
+        f"<div>主裁判：{referee}</div>"
+        "<script>var h_data =[['25-05-10',36,'日职',52,'川崎前锋',60,'浦和']];"
+        "</script></body></html>"
+    )
+    return html.encode("utf-8")
+
+
+def _seed_hundred_apac_days(store: CorpusStore) -> None:
+    start = datetime(2026, 4, 1, tzinfo=UTC)
+    for idx in range(100):
+        day_dt = start + timedelta(days=idx)
+        day_str = day_dt.strftime("%Y-%m-%d")
+        label = f"{day_dt.day}日18:00"
+        sid = f"{70000 + idx}"
+        body = _day_page_bytes(
+            [_day_row(sid, "日职", label, "川崎前锋", "浦和红钻", "2-1")]
+        )
+        store.ingest_raw(
+            srct.SRCT_PROVIDER, srct.DAY_DATASET, day_str, body, ext=".htm"
+        )
+        if idx < 5:
+            ay = _analysis_html_bytes("J_Strict_Ref")
+            store.ingest_raw(
+                srct.SRCT_PROVIDER, srct.ANALYSIS_DATASET, sid, ay, ext=".html"
+            )
+            store._checkpoint().execute(
+                "UPDATE raw_artifacts SET fetched_at = ? WHERE dataset = ? AND key = ?",
+                (f"{day_str}T07:00:00+00:00", srct.ANALYSIS_DATASET, sid),
+            )
+            store._checkpoint().commit()
+
+
+def _assert_o1_isolated_endogenous_view(store: CorpusStore) -> None:
+    import duckdb
+
+    from goalx_backend.data import endogenous_features
+
+    endo_pq = (
+        store.silver_path(endogenous_features.PROVIDER, endogenous_features.DATASET)
+        / "data.parquet"
+    )
+    assert endo_pq.is_file()
+    isolated_duck = duckdb.connect(":memory:")
+    try:
+        isolated_duck.execute(
+            f"CREATE VIEW endogenous_match_features AS "
+            f"SELECT * FROM read_parquet('{endo_pq.as_posix()}')"
+        )
+        fast_feat = endogenous_features.query_endogenous_match_features(
+            isolated_duck,
+            sid="79901",
+            competition="日职联",
+            home_team="大阪钢巴",
+            away_team="川崎前锋",
+            target_kickoff_utc=datetime(2026, 7, 10, 10, 0, tzinfo=UTC),
+        )
+        assert fast_feat.referee_profile is not None
+        assert fast_feat.referee_profile.referee_name == "J_Strict_Ref"
+    finally:
+        isolated_duck.close()
+
+
+def test_ex_r5_apac_incremental_single_read_endogenous_pit_referee_and_o1_view(
+    tmp_path: Path,
+) -> None:
+    from goalx_backend import db
+    from goalx_backend.data import endogenous_features, gold, silver
+    from goalx_backend.data.ingest import srct_silver
+    from goalx_backend.tasks import materialize as mat_mod
+
+    settings = Settings(
+        _env_file=None,
+        corpus_root=tmp_path / "corpus",
+        db_path=tmp_path / "goalx.db",
+        research_db_path=tmp_path / "research.db",
+    )
+    with db.connect(settings.db_path) as c0:
+        db.migrate(c0)
+    store = CorpusStore(settings.corpus_root)
+    store_full = CorpusStore(tmp_path / "corpus_full_oracle")
+    try:
+        _seed_hundred_apac_days(store)
+        assert srct_silver.build_apac_fixture_universe(store, full=True).rows == 100
+
+        new_day = "2026-07-10"
+        new_body = _day_page_bytes(
+            [
+                _day_row("79901", "日职", "10日18:00", "大阪钢巴", "川崎前锋", "1-0"),
+                _day_row("79902", "日职", "10日18:00", "鹿岛鹿角", "浦和红钻", "0-1"),
+                _day_row("59901", "英超", "10日20:00", "阿森纳", "切尔西", "2-2"),
+            ]
+        )
+        store.ingest_raw(
+            srct.SRCT_PROVIDER, srct.DAY_DATASET, new_day, new_body, ext=".htm"
+        )
+        for sid, fetched in (
+            ("79901", "2026-07-10T08:00:00+00:00"),
+            ("79902", "2026-07-10T13:00:00+00:00"),
+        ):
+            store.ingest_raw(
+                srct.SRCT_PROVIDER,
+                srct.ANALYSIS_DATASET,
+                sid,
+                _analysis_html_bytes("J_Strict_Ref"),
+                ext=".html",
+            )
+            store._checkpoint().execute(
+                "UPDATE raw_artifacts SET fetched_at = ? WHERE dataset = ? AND key = ?",
+                (fetched, srct.ANALYSIS_DATASET, sid),
+            )
+            store._checkpoint().commit()
+
+        read_day_keys: list[str] = []
+        orig_read_raw = store.read_raw
+
+        def _counting_read_raw(
+            provider: str, dataset: str, key: str, *, ext: str = ""
+        ) -> bytes:
+            if dataset == srct.DAY_DATASET:
+                read_day_keys.append(key)
+            return orig_read_raw(provider, dataset, key, ext=ext)
+
+        store.read_raw = _counting_read_raw  # type: ignore[method-assign]
+        inc_rep = srct_silver.build_apac_fixture_universe(store, full=False)
+        store.read_raw = orig_read_raw  # type: ignore[method-assign]
+        assert read_day_keys == [new_day]
+        assert inc_rep.rows == 102
+
+        _seed_hundred_apac_days(store_full)
+        store_full.ingest_raw(
+            srct.SRCT_PROVIDER, srct.DAY_DATASET, new_day, new_body, ext=".htm"
+        )
+        srct_silver.build_apac_fixture_universe(store_full, full=True)
+        assert silver.dataset_digest(
+            store.silver_path(srct.SRCT_PROVIDER, srct_silver.APAC_FIXTURE_DATASET)
+        ) == silver.dataset_digest(
+            store_full.silver_path(srct.SRCT_PROVIDER, srct_silver.APAC_FIXTURE_DATASET)
+        )
+
+        srct_deep.build_srct_deep_silver(store)
+        corpus_duckdb.build_corpus_duckdb(store)
+        assert mat_mod.player_impact_remat_run(settings=settings)["mode"] == "built"
+        assert gold.GOLD_VERSION == "gold_features_v5"
+        assert "referee_penalties_per_match" not in gold._SCHEMA.names
+
+        with corpus_duckdb.reader(settings) as duck_con:
+            assert duck_con is not None
+            pre_feat = endogenous_features.query_endogenous_match_features(
+                duck_con,
+                sid="79901",
+                competition="日职联",
+                home_team="大阪钢巴",
+                away_team="川崎前锋",
+                target_kickoff_utc=datetime(2026, 7, 10, 10, 0, tzinfo=UTC),
+            )
+            assert pre_feat.referee_profile is not None
+            assert pre_feat.referee_profile.referee_name == "J_Strict_Ref"
+            assert pre_feat.travel_and_rest.away_travel_km is not None
+
+            post_feat = endogenous_features.query_endogenous_match_features(
+                duck_con,
+                sid="79902",
+                competition="日职联",
+                home_team="鹿岛鹿角",
+                away_team="浦和红钻",
+                target_kickoff_utc=datetime(2026, 7, 10, 10, 0, tzinfo=UTC),
+            )
+            assert post_feat.referee_profile is None
+
+        _assert_o1_isolated_endogenous_view(store)
+    finally:
+        store_full.close()
+        store.close()

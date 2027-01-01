@@ -428,10 +428,10 @@ def weekly_agent_batch() -> dict[str, object]:
             active_ids = frozenset[str]()
         duck_con: duckdb.DuckDBPyConnection | None = None
         try:
-            duck_con = rag.connect_rag(settings.db_path)
-        except (duckdb.Error, OSError) as exc:
+            duck_con = rag.connect_rag_in_memory(conn, namespace=rag.NAMESPACE_LESSON)
+        except (duckdb.Error, sqlite3.Error, OSError) as exc:
             # corpus_duckdb.reader 同款降级面（缺席/被锁占不炸周拍）
-            logger.warning("weekly 语义查重缝降级（duck attach 失败）：{}", exc)
+            logger.warning("weekly 语义查重缝降级（duck 内存装载失败）：{}", exc)
         deduper = (
             rag.LessonDeduper(
                 embedder=embedder, duck_con=duck_con, active_ids=active_ids
@@ -895,9 +895,15 @@ def core15_coverage_audit(
     )
     store = CorpusStore(resolved.corpus_root)
     rconn = pkg_attr("connect", connect)(resolved.research_db_path, readonly=True)
-    duck_con = corpus_duckdb.connect_lockfree(resolved, attach_sqlite=True)
     try:
         catalog = jc_srct_identity.catalog_evidence(rconn)
+        catalog_built_at = str(
+            jc_srct_identity.catalog_state(rconn).get("built_at", "")
+        )
+    finally:
+        rconn.close()
+    duck_con = corpus_duckdb.connect_lockfree(resolved, attach_sqlite=False)
+    try:
         schedule: list[tuple[str, coverage_reads.ScheduleMember]] = []
         if not skip_raw:
             for page_day, row in coverage_reads.scan_archived_schedule(store):
@@ -912,9 +918,7 @@ def core15_coverage_audit(
             catalog=catalog,
             jc_face=core15_coverage.official_ids_from_catalog(catalog),
             schedule=schedule,
-            catalog_built_at=str(
-                jc_srct_identity.catalog_state(rconn).get("built_at", "")
-            ),
+            catalog_built_at=catalog_built_at,
         )
         report = core15_coverage.build_core15_coverage(inputs)
         # 自算 Elo 覆盖缺口（票 04）：完赛语料里有、elo_self 里没有的场逐键入去向
@@ -933,23 +937,28 @@ def core15_coverage_audit(
             "sids": len(elo_missing),
             "by_competition": dict(sorted(elo_by_competition.items())),
         }
-        out["standings_watermark"] = standings_watermark_view(duck_con, inputs.finished)
-        return out
     finally:
         duck_con.close()
         store.close()
-        rconn.close()
+    face_conn = pkg_attr("connect", connect)(resolved.db_path, readonly=True)
+    try:
+        out["standings_watermark"] = standings_watermark_view(
+            face_conn, inputs.finished
+        )
+    finally:
+        face_conn.close()
+    return out
 
 
 def standings_watermark_view(
-    duck_con: duckdb.DuckDBPyConnection, finished: dict[str, coverage_reads.Member]
+    con: duckdb.DuckDBPyConnection | sqlite3.Connection,
+    finished: dict[str, coverage_reads.Member],
 ) -> dict[str, Any]:
     """
     逐联赛积分榜水位（票 04；只读）：应有/现有/仍缺及逐原因。
 
-    应有=完赛语料里 15 项、联赛阶段、已结算的场；现有与原因取运行面派生现态
-    （prematch_standings 行与 face_derive_state 的逐格拒入记录）。运行面桥缺席
-    （未 ATTACH goalx）如实降级，只报应有数。
+    支持直接传入标准库只读 ``sqlite3.Connection``（单进程单 libsqlite3）或
+    DuckDB 连接，运行面缺表或未挂载时如实降级只报应有数。
     """
     expected = [
         (sid, member.league, member.season)
@@ -957,9 +966,9 @@ def standings_watermark_view(
         if member.stage == "league"
     ]
     try:
-        have = coverage_reads.standings_sids(duck_con)
-        state = coverage_reads.standings_state(duck_con)
-    except duckdb.Error as exc:
+        have = coverage_reads.standings_sids(con)
+        state = coverage_reads.standings_state(con)
+    except (duckdb.Error, sqlite3.Error) as exc:
         return {"degraded": str(exc)[:160], "total": {"expected": len(expected)}}
     return {
         **prematch_standings.standings_watermark(expected, have, state),
@@ -973,13 +982,17 @@ def standings_watermark_report(*, settings: Settings | None = None) -> dict[str,
         settings if settings is not None else pkg_attr("get_settings", get_settings)()
     )
     store = CorpusStore(resolved.corpus_root)
-    duck_con = corpus_duckdb.connect_lockfree(resolved, attach_sqlite=True)
+    duck_con = corpus_duckdb.connect_lockfree(resolved, attach_sqlite=False)
     try:
         finished = coverage_reads.load_finished(duck_con)
-        report = standings_watermark_view(duck_con, finished)
     finally:
         duck_con.close()
         store.close()
+    face_conn = pkg_attr("connect", connect)(resolved.db_path, readonly=True)
+    try:
+        report = standings_watermark_view(face_conn, finished)
+    finally:
+        face_conn.close()
     return {"snapshot_at": utc_now_iso(), **report}
 
 

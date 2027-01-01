@@ -104,6 +104,8 @@ OWNERS: dict[str, set[str]] = {
         "match_detail",
         # 票 78：自算 Elo 逐场赛前值（ingest/elo_silver.py 物化）
         "elo_self",
+        # 票 05：独立内生主裁判与客旅休整特征视图（data/endogenous_features.py 物化）
+        "endogenous_match_features",
         # Wave A: 源T 深度 8 表 / FotMob / Open-Meteo / Polymarket 只读影子视图
         "srct_half_stats",
         "srct_match_events",

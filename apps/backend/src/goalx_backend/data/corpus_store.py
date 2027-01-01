@@ -850,6 +850,27 @@ class CorpusStore:
         )
         return [str(row["key"]) for row in rows]
 
+    def raw_dataset_rowids(
+        self, provider: str, dataset: str
+    ) -> list[tuple[int, str, str]]:
+        """Return ``(rowid, key, sha256)`` ordered by ``rowid ASC`` for watermarks."""
+        rows = (
+            self._checkpoint()
+            .execute(
+                """
+                SELECT rowid, key, sha256 FROM raw_artifacts
+                WHERE provider=? AND dataset=?
+                ORDER BY rowid ASC
+                """,
+                (provider, dataset),
+            )
+            .fetchall()
+        )
+        return [
+            (int(row["rowid"]), str(row["key"]), str(row["sha256"] or ""))
+            for row in rows
+        ]
+
     def raw_path(self, provider: str, dataset: str, key: str, *, ext: str = "") -> Path:
         """Raw 工件约定路径（不保证已存在）。"""
         return self.raw_dir(provider, dataset) / f"{key}{ext}.gz"
@@ -1460,38 +1481,53 @@ class CorpusStore:
         self, provider: str, dataset: str
     ) -> tuple[list[str], str | None]:
         """
-        逐行流式校验 Bronze gzip 流，保留全部结构完好的 JSON 对象行前缀。
+        逐行流式校验 Bronze gzip 流（串联存量单文件与月度分片），保留全部完好行前缀。
 
         返回 ``(完好行列表, 错误描述或 None)``；文件不存在视为完好空流。
         """
-        path = self.bronze_path(provider, dataset)
-        if not path.exists():
+        files = self._bronze_files(provider, dataset)
+        if not files:
             return [], None
+        legacy = self.bronze_path(provider, dataset)
+        dedupe = len(files) > 1 or files[0] != legacy
+        seen_keys: set[tuple[str, str, str, str]] = set()
         intact: list[str] = []
-        try:
-            with gzip.open(path, mode="rb") as fh:
-                for raw_line in fh:
-                    if not raw_line.strip():
-                        continue
-                    text = raw_line.decode("utf-8").rstrip("\r\n")
-                    parsed = json.loads(text)
-                    if not isinstance(parsed, dict):
-                        return intact, "ValueError: bronze line is not a JSON object"
-                    intact.append(text)
-        except (EOFError, OSError, zlib.error, UnicodeDecodeError, ValueError) as exc:
-            return intact, f"{type(exc).__name__}: {exc}"
+        for path in files:
+            try:
+                with gzip.open(path, mode="rb") as fh:
+                    for raw_line in fh:
+                        if not raw_line.strip():
+                            continue
+                        text = raw_line.decode("utf-8").rstrip("\r\n")
+                        parsed = json.loads(text)
+                        if not isinstance(parsed, dict):
+                            return (
+                                intact,
+                                "ValueError: bronze line is not a JSON object",
+                            )
+                        if dedupe:
+                            key = self._bronze_envelope_dedupe_key(text)
+                            if key is not None:
+                                if key in seen_keys:
+                                    continue
+                                seen_keys.add(key)
+                        intact.append(text)
+            except (
+                EOFError,
+                OSError,
+                zlib.error,
+                UnicodeDecodeError,
+                ValueError,
+            ) as exc:
+                return intact, f"{type(exc).__name__}: {exc}"
         return intact, None
 
-    def _scan_bronze_prefix_index(
-        self,
-        provider: str,
-        dataset: str,
-        *,
-        expected_ver: str | None = None,
+    @staticmethod
+    def _scan_single_bronze_file_index(
+        path: Path, *, expected_ver: str | None = None
     ) -> _BronzePrefixIndex:
-        """流式校验 Bronze gzip 流，仅留信封索引（O(sid_count) 内存）。"""
+        """Scan one Bronze `.ndjson.gz` file into an isolated `_BronzePrefixIndex`."""
         idx = _BronzePrefixIndex(expected_ver=expected_ver)
-        path = self.bronze_path(provider, dataset)
         if not path.exists():
             return idx
         try:
@@ -1507,6 +1543,29 @@ class CorpusStore:
                     idx.record_envelope(parsed)
         except (EOFError, OSError, zlib.error, UnicodeDecodeError, ValueError) as exc:
             idx.error = f"{type(exc).__name__}: {exc}"
+        return idx
+
+    def _scan_bronze_prefix_index(
+        self,
+        provider: str,
+        dataset: str,
+        *,
+        expected_ver: str | None = None,
+    ) -> _BronzePrefixIndex:
+        """流式校验全部 Bronze 文件（存量单文件+月分片），仅留信封索引。"""
+        idx = _BronzePrefixIndex(expected_ver=expected_ver)
+        for path in self._bronze_files(provider, dataset):
+            file_idx = self._scan_single_bronze_file_index(
+                path, expected_ver=expected_ver
+            )
+            idx.intact_rows += file_idx.intact_rows
+            idx.exact.update(file_idx.exact)
+            for key, max_ts in file_idx.max_ts_by_sid_ver.items():
+                prev = idx.max_ts_by_sid_ver.get(key)
+                if prev is None or max_ts > prev:
+                    idx.max_ts_by_sid_ver[key] = max_ts
+            if file_idx.error is not None and idx.error is None:
+                idx.error = file_idx.error
         return idx
 
     @staticmethod
@@ -1597,17 +1656,23 @@ class CorpusStore:
         candidates.sort(key=lambda item: item[0])
         return candidates
 
-    def _stream_replayed_from_raw(
+    def _stream_replayed_candidates(  # noqa: PLR0913
         self,
         provider: str,
         dataset: str,
         gz_out: gzip.GzipFile,
         *,
+        candidates: list[
+            tuple[
+                tuple[float, bool, float, str], float, str, Path, str, str, str | None
+            ]
+        ],
         raw_ext: str,
         prefix: _BronzePrefixIndex,
+        global_exact: set[tuple[str, str, str, str]],
         replay_fn: Callable[[str, bytes, str, str], dict[str, object] | None],
     ) -> tuple[int, int, int]:
-        """按时间序流式重放损坏前缀缺失键，直写 ``gz_out``（恒定内存）。"""
+        """按时间序流式重放目标分片缺失键，直写 ``gz_out``（恒定内存）。"""
         replayed_rows = 0
         corrupt_raw_skipped = 0
         raw_mtime_fallbacks = 0
@@ -1619,8 +1684,14 @@ class CorpusStore:
             ts,
             provenance,
             ledger_sha,
-        ) in self._heal_candidates(provider, dataset, raw_ext):
+        ) in candidates:
             base_sid = key.split("@", 1)[0]
+            if (
+                prefix.expected_ver is not None
+                and ledger_sha
+                and (base_sid, prefix.expected_ver, ledger_sha, ts) in global_exact
+            ):
+                continue
             if prefix.can_skip_pre_read(base_sid, key, ts, parsed_ts, ledger_sha):
                 continue
             try:
@@ -1640,23 +1711,29 @@ class CorpusStore:
                 continue
             ver = str(rebuilt.get("parser_version") or "")
             body_sha = str(rebuilt.get("raw_sha") or hashlib.sha256(body).hexdigest())
+            if (base_sid, ver, body_sha, ts) in global_exact:
+                continue
             if prefix.should_skip_rebuilt(base_sid, key, ver, body_sha, ts, parsed_ts):
                 continue
             if provenance == "raw_mtime":
                 raw_mtime_fallbacks += 1
             gz_out.write((json.dumps(rebuilt, ensure_ascii=False) + "\n").encode())
-            prefix.exact.add((base_sid, ver, body_sha, ts))
+            exact_key = (base_sid, ver, body_sha, ts)
+            prefix.exact.add(exact_key)
+            global_exact.add(exact_key)
             replayed_rows += 1
         return replayed_rows, corrupt_raw_skipped, raw_mtime_fallbacks
 
     def _quarantine_and_swap_bronze_locked(
-        self, provider: str, dataset: str, path: Path, tmp_path: Path
+        self, provider: str, stem_label: str, path: Path, tmp_path: Path
     ) -> tuple[Path, int]:
         """持锁硬链/拷贝隔离损坏原件，再原子替换 ``path``（永不缺席）。"""
         ts_tag = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         qdir = self.root / "quarantine" / "bronze" / provider
         qdir.mkdir(parents=True, exist_ok=True)
-        quarantine_path = qdir / f"{dataset}.{ts_tag}.{uuid.uuid4().hex[:6]}.ndjson.gz"
+        quarantine_path = (
+            qdir / f"{stem_label}.{ts_tag}.{uuid.uuid4().hex[:6]}.ndjson.gz"
+        )
         orig_size = path.stat().st_size
         try:
             os.link(path, quarantine_path)
@@ -1664,6 +1741,116 @@ class CorpusStore:
             shutil.copy2(path, quarantine_path)
         tmp_path.replace(path)
         return quarantine_path, orig_size
+
+    def _partition_candidates_by_corrupt_bronze(
+        self,
+        provider: str,
+        dataset: str,
+        raw_ext: str,
+        *,
+        legacy: Path,
+        has_shards: bool,
+        corrupt_paths: set[Path],
+    ) -> dict[
+        Path,
+        list[
+            tuple[
+                tuple[float, bool, float, str], float, str, Path, str, str, str | None
+            ]
+        ],
+    ]:
+        grouped: dict[
+            Path,
+            list[
+                tuple[
+                    tuple[float, bool, float, str],
+                    float,
+                    str,
+                    Path,
+                    str,
+                    str,
+                    str | None,
+                ]
+            ],
+        ] = {path: [] for path in corrupt_paths}
+        all_candidates = self._heal_candidates(provider, dataset, raw_ext)
+        if not has_shards:
+            if legacy in grouped:
+                grouped[legacy] = all_candidates
+            return grouped
+        for cand in all_candidates:
+            ts = cand[4]
+            month_shard = self.bronze_shard_path(
+                provider, dataset, self._bronze_utc_month(ts)
+            )
+            if month_shard in grouped:
+                grouped[month_shard].append(cand)
+            elif legacy in grouped and not month_shard.exists():
+                grouped[legacy].append(cand)
+        return grouped
+
+    def _heal_one_corrupt_bronze_file(  # noqa: PLR0913
+        self,
+        provider: str,
+        dataset: str,
+        target_path: Path,
+        file_idx: _BronzePrefixIndex,
+        *,
+        candidates: list[
+            tuple[
+                tuple[float, bool, float, str], float, str, Path, str, str, str | None
+            ]
+        ],
+        raw_ext: str,
+        global_exact: set[tuple[str, str, str, str]],
+        replay_fn: (Callable[[str, bytes, str, str], dict[str, object] | None] | None),
+    ) -> tuple[Path, int, int, int]:
+        tmp_path = target_path.with_name(
+            f"{target_path.name}.{uuid.uuid4().hex[:8]}.heal.tmp"
+        )
+        replayed = corrupt_raw = mtime_fb = 0
+        stem_label = target_path.name.removesuffix(".ndjson.gz")
+        try:
+            with tmp_path.open("wb") as out_fh:
+                with gzip.GzipFile(fileobj=out_fh, mode="wb", mtime=0) as gz_out:
+                    self._copy_intact_prefix_lines(
+                        target_path, gz_out, file_idx.intact_rows
+                    )
+                    if replay_fn is not None:
+                        replayed, corrupt_raw, mtime_fb = (
+                            self._stream_replayed_candidates(
+                                provider,
+                                dataset,
+                                gz_out,
+                                candidates=candidates,
+                                raw_ext=raw_ext,
+                                prefix=file_idx,
+                                global_exact=global_exact,
+                                replay_fn=replay_fn,
+                            )
+                        )
+                out_fh.flush()
+                os.fsync(out_fh.fileno())
+            quarantine_path, orig_size = self._quarantine_and_swap_bronze_locked(
+                provider, stem_label, target_path, tmp_path
+            )
+        except BaseException:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink()
+            raise
+        self._record_quarantine(
+            layer="bronze",
+            provider=provider,
+            dataset=dataset,
+            artifact_key=stem_label,
+            original_path=target_path,
+            quarantine_path=quarantine_path,
+            byte_size=orig_size,
+            intact_rows=file_idx.intact_rows,
+            replayed_rows=replayed,
+            reason=file_idx.error or "corrupt_bronze",
+        )
+        return quarantine_path, replayed, corrupt_raw, mtime_fb
 
     def heal_corrupt_bronze(
         self,
@@ -1677,81 +1864,90 @@ class CorpusStore:
         expected_parser_version: str | None = None,
     ) -> BronzeHealReport:
         """
-        检测并零网络流式自愈损坏的 Bronze gzip 流（W0-2 规则 R1）。
+        检测并零网络流式自愈损坏的 Bronze gzip 流（支持存量单文件与月度分片）。
 
-        全程持有与 ``append_bronze`` 相同的父目录 ``LOCK_EX``；两遍流式
-        扫描+拷贝/补差直写临时 gzip，内存峰值 O(sid_count)，避免大流 OOM。
+        全程持有与 ``append_bronze`` 相同的父目录 ``LOCK_EX``；先扫描全部完好与损坏分片
+        建立全局精确信封集合，仅隔离并修复损坏文件，完好月分片零重写且绝不回放到旧单文件。
         """
-        path = self.bronze_path(provider, dataset)
-        if not path.exists():
+        legacy = self.bronze_path(provider, dataset)
+        parent = legacy.parent
+        if not parent.is_dir() or not self._bronze_files(provider, dataset):
             return BronzeHealReport(provider=provider, dataset=dataset, healed=False)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        lock_fd = os.open(path.parent, os.O_RDONLY)
+        lock_fd = os.open(parent, os.O_RDONLY)
         try:
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
-            prefix = self._scan_bronze_prefix_index(
-                provider, dataset, expected_ver=expected_parser_version
-            )
-            if prefix.error is None:
+            files = self._bronze_files(provider, dataset)
+            if not files:
+                return BronzeHealReport(
+                    provider=provider, dataset=dataset, healed=False
+                )
+            scanned = [
+                (
+                    path,
+                    self._scan_single_bronze_file_index(
+                        path, expected_ver=expected_parser_version
+                    ),
+                )
+                for path in files
+            ]
+            total_intact = sum(f_idx.intact_rows for _, f_idx in scanned)
+            corrupt = [
+                (path, f_idx) for path, f_idx in scanned if f_idx.error is not None
+            ]
+            if not corrupt:
                 return BronzeHealReport(
                     provider=provider,
                     dataset=dataset,
                     healed=False,
-                    intact_rows=prefix.intact_rows,
+                    intact_rows=total_intact,
                 )
-            tmp_path = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.heal.tmp")
-            replayed_rows = 0
-            corrupt_raw_skipped = 0
-            raw_mtime_fallbacks = 0
-            try:
-                with tmp_path.open("wb") as out_fh:
-                    with gzip.GzipFile(fileobj=out_fh, mode="wb", mtime=0) as gz_out:
-                        self._copy_intact_prefix_lines(path, gz_out, prefix.intact_rows)
-                        if replay_fn is not None:
-                            (
-                                replayed_rows,
-                                corrupt_raw_skipped,
-                                raw_mtime_fallbacks,
-                            ) = self._stream_replayed_from_raw(
-                                provider,
-                                dataset,
-                                gz_out,
-                                raw_ext=raw_ext,
-                                prefix=prefix,
-                                replay_fn=replay_fn,
-                            )
-                    out_fh.flush()
-                    os.fsync(out_fh.fileno())
-                quarantine_path, orig_size = self._quarantine_and_swap_bronze_locked(
-                    provider, dataset, path, tmp_path
+            global_exact: set[tuple[str, str, str, str]] = set()
+            for _, f_idx in scanned:
+                global_exact.update(f_idx.exact)
+            has_shards = any(path != legacy for path in files)
+            grouped_candidates = (
+                self._partition_candidates_by_corrupt_bronze(
+                    provider,
+                    dataset,
+                    raw_ext,
+                    legacy=legacy,
+                    has_shards=has_shards,
+                    corrupt_paths={p for p, _ in corrupt},
                 )
-            except BaseException:
-                with contextlib.suppress(OSError):
-                    tmp_path.unlink()
-                raise
-            self._record_quarantine(
-                layer="bronze",
-                provider=provider,
-                dataset=dataset,
-                artifact_key=dataset,
-                original_path=path,
-                quarantine_path=quarantine_path,
-                byte_size=orig_size,
-                intact_rows=prefix.intact_rows,
-                replayed_rows=replayed_rows,
-                reason=prefix.error,
+                if replay_fn is not None
+                else {}
             )
+            total_replayed = total_corrupt_raw = total_mtime_fb = 0
+            last_quarantine: Path | None = None
+            first_error = corrupt[0][1].error
+            for c_path, c_idx in corrupt:
+                q_path, rep, craw, mfb = self._heal_one_corrupt_bronze_file(
+                    provider,
+                    dataset,
+                    c_path,
+                    c_idx,
+                    candidates=grouped_candidates.get(c_path, []),
+                    raw_ext=raw_ext,
+                    global_exact=global_exact,
+                    replay_fn=replay_fn,
+                )
+                last_quarantine = q_path
+                total_replayed += rep
+                total_corrupt_raw += craw
+                total_mtime_fb += mfb
             self.reset_bronze_index(provider, dataset)
             return BronzeHealReport(
                 provider=provider,
                 dataset=dataset,
                 healed=True,
-                quarantine_path=str(quarantine_path),
-                intact_rows=prefix.intact_rows,
-                replayed_rows=replayed_rows,
-                corrupt_raw_skipped=corrupt_raw_skipped,
-                raw_mtime_fallbacks=raw_mtime_fallbacks,
-                error=prefix.error,
+                quarantine_path=(
+                    str(last_quarantine) if last_quarantine is not None else None
+                ),
+                intact_rows=total_intact,
+                replayed_rows=total_replayed,
+                corrupt_raw_skipped=total_corrupt_raw,
+                raw_mtime_fallbacks=total_mtime_fb,
+                error=first_error,
             )
         finally:
             fcntl.flock(lock_fd, fcntl.LOCK_UN)
