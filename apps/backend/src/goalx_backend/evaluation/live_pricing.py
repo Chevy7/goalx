@@ -301,7 +301,7 @@ def _attach_valuations(row: TodayFixtureView, values: list[Selection]) -> None:
         row.adverse_selection_trap = trap
 
 
-def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
+def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0913, PLR0915
     conn: sqlite3.Connection,
     duck_con: kernel_reads.DuckCon | None,
     rows: list[TodayFixtureView],
@@ -310,6 +310,7 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
     include_unknown: bool = False,
     loaded_calibration: calibrated.LoadedCalibration | None = None,
     raw_root: Path | None = None,
+    record_outage_alerts: bool = True,
 ) -> None:
     """Enrich ``TodayFixtureView`` rows with PricingKernel and 24h trajectory."""
     if not rows:
@@ -352,6 +353,7 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
                 as_of_utc=as_of_utc,
                 salestop_utc=_salestop_from_kickoff(row.kickoff_utc),
                 raw_root=raw_root,
+                record_alert=record_outage_alerts,
             )
         return
 
@@ -406,6 +408,7 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
                 as_of_utc=as_of_utc,
                 salestop_utc=_salestop_from_kickoff(row.kickoff_utc),
                 raw_root=raw_root,
+                record_alert=record_outage_alerts,
             )
             continue
         if sid in confirmed_sids:
@@ -432,6 +435,7 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
                     as_of_utc=as_of_utc,
                     salestop_utc=_salestop_from_kickoff(row.kickoff_utc),
                     raw_root=raw_root,
+                    record_alert=record_outage_alerts,
                 )
                 continue
             salestop_utc = _salestop_from_kickoff(row.kickoff_utc)
@@ -456,6 +460,7 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
                     as_of_utc=as_of_utc,
                     salestop_utc=salestop_utc,
                     raw_root=raw_root,
+                    record_alert=record_outage_alerts,
                 )
                 continue
         comp_tier = classify_competition_liquidity_tier(row.competition, row.tier)
@@ -485,17 +490,23 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
         # Intraday stale outage failover (G1-A): if Source T has only stale/non-sharp
         # quotes (<24h early quote solved a stale kernel) and zero Priced selections,
         # override stale Source T HAD diagnostic with fresh raw-verified PropLine ref.
-        if not any(isinstance(v, Priced) for v in row.valuations) and (
-            kernel.anchor_tier in ("none", "soft_only")
-            or kernel.max_quote_age_minutes * 60.0
-            > supply.MAX_QUOTE_AGE.total_seconds()
+        row_salestop = _salestop_from_kickoff(row.kickoff_utc)
+        if (
+            (row_salestop is None or as_of_utc <= row_salestop)
+            and not any(isinstance(v, Priced) for v in row.valuations)
+            and (
+                kernel.anchor_tier in ("none", "soft_only")
+                or kernel.max_quote_age_minutes * 60.0
+                > supply.MAX_QUOTE_AGE.total_seconds()
+            )
         ):
             attach_propline_outage_diagnostic(
                 conn,
                 row,
                 as_of_utc=as_of_utc,
-                salestop_utc=_salestop_from_kickoff(row.kickoff_utc),
+                salestop_utc=row_salestop,
                 raw_root=raw_root,
+                record_alert=record_outage_alerts,
             )
         if goal_line is not None and hhad_odds:
             row.hhad_cross_line = _best_hhad_cross_line(
@@ -739,22 +750,28 @@ def attach_propline_outage_diagnostic(
     salestop_utc: datetime | None = None,
     max_age_seconds: float = quote_evidence.EU_AGE_MAX_SECONDS,
     raw_root: Path | None = None,
+    record_alert: bool = True,
 ) -> bool:
     """
     G1 Option A: keep main kernel strictly ``Unpriced`` with read-only PropLine ref.
 
     Fires only when an ``on_sale`` fixture has no priced ``CanonicalSelectionValuation``
-    (Source T outage/stale) AND holds a fresh, pre-cutoff, verified two-sided signed
-    ``propline:pinnacle`` 1X2 triplet. Never enters the Grade A executable denominator.
+    (Source T outage/stale) AND holds a fresh, pre-``SaleStop``
+    (``<= min(as_of_utc, salestop_utc)``), verified two-sided signed
+    ``propline:pinnacle`` 1X2 triplet. Live outage alerts are suppressed after
+    ``SaleStop`` and on read-only historical ``as_of`` replays.
     """
     if row.had_quote is None or row.had_quote.sale_state != "on_sale":
         return False
     if any(isinstance(v, Priced) for v in row.valuations):
         return False
+    cutoff_utc = min(as_of_utc, salestop_utc) if salestop_utc is not None else as_of_utc
+    within_salestop = salestop_utc is None or as_of_utc <= salestop_utc
+    should_record_alert = record_alert and within_salestop
     triplet = quote_evidence.propline_pinnacle_asof_had(
         conn,
         row.fixture_id,
-        as_of_utc,
+        cutoff_utc,
         max_age_seconds=max_age_seconds,
         raw_root=raw_root,
     )
@@ -781,32 +798,34 @@ def attach_propline_outage_diagnostic(
             else val
             for val in row.valuations
         ]
-        ops_alerts.record_srct_outage_propline_alert(
-            conn,
-            fixture_id=row.fixture_id,
-            business_date=row.business_date,
-            match_code=row.match_code,
-            recorded_at=as_of_utc.isoformat(timespec="seconds"),
-        )
+        if should_record_alert:
+            ops_alerts.record_srct_outage_propline_alert(
+                conn,
+                fixture_id=row.fixture_id,
+                business_date=row.business_date,
+                match_code=row.match_code,
+                recorded_at=cutoff_utc.isoformat(timespec="seconds"),
+            )
         return True
     effective_stop = salestop_utc if salestop_utc is not None else as_of_utc
     fallback_rows = _outage_fallback_valuations(
         row.fixture_id,
         had_prices,
         probs,
-        as_of_utc=as_of_utc,
+        as_of_utc=cutoff_utc,
         effective_stop=effective_stop,
     )
     if not fallback_rows:
         return False
     row.valuations = [*row.valuations, *fallback_rows]
-    ops_alerts.record_srct_outage_propline_alert(
-        conn,
-        fixture_id=row.fixture_id,
-        business_date=row.business_date,
-        match_code=row.match_code,
-        recorded_at=as_of_utc.isoformat(timespec="seconds"),
-    )
+    if should_record_alert:
+        ops_alerts.record_srct_outage_propline_alert(
+            conn,
+            fixture_id=row.fixture_id,
+            business_date=row.business_date,
+            match_code=row.match_code,
+            recorded_at=cutoff_utc.isoformat(timespec="seconds"),
+        )
     return True
 
 

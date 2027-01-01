@@ -731,3 +731,41 @@ def test_cli_calibration_refresh_success_and_rejections(
             ]
         )
     assert not bad_out.exists()
+
+
+def test_cli_watchdog_propagates_nonzero_exit_and_pullup_injects_launchd_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F-4 regression: cli watchdog propagates rc=1 and pull_up_stack injects PATH."""
+    from goalx_backend import cli
+
+    monkeypatch.setattr(wd, "main", lambda *, probe_only=False: 1)
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["watchdog"])
+    assert exc_info.value.code == 1
+
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    captured_env: dict[str, str] = {}
+
+    class _DummyProc:
+        pid = 4242
+
+        def poll(self) -> int | None:
+            return None
+
+    def _fake_popen(_args: Any, **kwargs: Any) -> _DummyProc:
+        captured_env.update(kwargs.get("env") or {})
+        return _DummyProc()
+
+    states = iter([_health([]), _health([GOALX_API_CMD])])
+    res = wd.pull_up_stack(
+        repo_root=tmp_path,
+        probe=lambda: next(states),
+        popen=_fake_popen,
+        sleep=lambda _s: None,
+    )
+    assert res.outcome == "up"
+    path_parts = captured_env["PATH"].split(":")
+    assert "/opt/homebrew/bin" in path_parts
+    assert "/usr/local/bin" in path_parts

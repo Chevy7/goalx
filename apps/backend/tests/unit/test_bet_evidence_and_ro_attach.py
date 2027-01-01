@@ -904,3 +904,123 @@ def test_srct_pinnacle_line_closing_tie_breaks_and_pinned_oce_keeps_first_mat() 
         assert quote.side_b_odds == pytest.approx(1.98)
     finally:
         con.close()
+
+
+def test_selection_quote_binding_rejects_superseded_hhad_line_and_missing_line(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F-1 regression: hhad line shift (-1 -> -2) must never bind stale -1 snapshot."""
+    from goalx_backend.betting import bets as bet_mod
+    from goalx_backend.data import fixtures as fx_store
+    from goalx_backend.data.fixtures import ObservationInput, SnapshotInput
+    from goalx_backend.models import BetMode, LegInput, Tier
+
+    conn = db.connect(tmp_path / "f1_hhad_shift.sqlite")
+    db.migrate(conn)
+    try:
+        comp_id = fx_store.upsert_competition(conn, "英超", tier=Tier.TIER1)
+        h_id = fx_store.upsert_team(conn, "Arsenal")
+        a_id = fx_store.upsert_team(conn, "Chelsea")
+        fid = fx_store.upsert_fixture(
+            conn, comp_id, "2026-12-30T21:00:00+00:00", h_id, a_id
+        )
+        obs_1800 = fx_store.record_quote_observation(
+            conn,
+            ObservationInput(
+                source="sporttery",
+                observed_at="2026-12-30T18:00:00+00:00",
+                source_updated_at="2026-12-30T18:00:00+00:00",
+                raw_sha256="a" * 64,
+                parse_version="test-v1",
+            ),
+        )
+        fx_store.insert_odds_snapshot(
+            conn,
+            SnapshotInput(
+                fixture_id=fid,
+                source="sporttery",
+                market_code="hhad",
+                selection_code="h",
+                odds=2.10,
+                captured_at="2026-12-30T18:00:00+00:00",
+                observed_at="2026-12-30T18:00:00+00:00",
+                source_updated_at="2026-12-30T18:00:00+00:00",
+                observation_id=obs_1800,
+                meta={"goal_line": "-1"},
+            ),
+        )
+        obs_2000 = fx_store.record_quote_observation(
+            conn,
+            ObservationInput(
+                source="sporttery",
+                observed_at="2026-12-30T20:00:00+00:00",
+                source_updated_at="2026-12-30T20:00:00+00:00",
+                raw_sha256="b" * 64,
+                parse_version="test-v1",
+            ),
+        )
+        fx_store.insert_odds_snapshot(
+            conn,
+            SnapshotInput(
+                fixture_id=fid,
+                source="sporttery",
+                market_code="hhad",
+                selection_code="h",
+                odds=4.20,
+                captured_at="2026-12-30T20:00:00+00:00",
+                observed_at="2026-12-30T20:00:00+00:00",
+                source_updated_at="2026-12-30T20:00:00+00:00",
+                observation_id=obs_2000,
+                meta={"goal_line": "-2"},
+            ),
+        )
+        conn.commit()
+
+        as_of = "2026-12-30T20:05:00+00:00"
+        assert (
+            quote_evidence.selection_quote_binding(
+                conn, fid, "hhad", "h", as_of, goal_line=-1.0
+            )
+            is None
+        )
+        assert (
+            quote_evidence.selection_quote_binding(
+                conn, fid, "hhad", "h", as_of, goal_line=None
+            )
+            is None
+        )
+        active = quote_evidence.selection_quote_binding(
+            conn, fid, "hhad", "h", as_of, goal_line=-2.0
+        )
+        assert active is not None
+        assert active.observation_sha256 == "b" * 64
+        assert active.odds == pytest.approx(4.20)
+
+        monkeypatch.setattr(bet_mod, "utc_now_iso", lambda: as_of)
+        # Live bet at superseded -1 @ 2.10 leaves observation_sha256 honest None.
+        bet_id = bet_mod.create_bet_with_legs(
+            conn,
+            bet_mod.BetDraft(
+                mode=BetMode.LIVE,
+                stake=10.0,
+                legs=[
+                    LegInput(
+                        fixture_id=fid,
+                        market_code="hhad",
+                        selection_code="h",
+                        locked_odds=2.10,
+                        goal_line=-1.0,
+                    )
+                ],
+            ),
+            price_source="live_backfill",
+        )
+        leg_row = conn.execute(
+            "SELECT observation_sha256, snapshot_id FROM bet_legs WHERE bet_id = ?",
+            (bet_id,),
+        ).fetchone()
+        assert leg_row["observation_sha256"] is None
+        assert leg_row["snapshot_id"] is None
+    finally:
+        conn.close()

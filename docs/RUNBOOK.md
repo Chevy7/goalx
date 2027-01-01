@@ -38,6 +38,7 @@ goalx 是本机单机运行的足彩量化研究系统：单进程 `Granian --wo
   <key>EnvironmentVariables</key>
   <dict>
     <key>GOALX_CORPUS_ROOT</key><string>/Users/chevy/goalx-data</string>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/Users/chevy/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     <key>TZ</key><string>Asia/Shanghai</string>
   </dict>
   <key>StartInterval</key><integer>300</integer>

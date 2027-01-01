@@ -63,6 +63,7 @@ from goalx_backend.markets import (
     LEG_SELECTIONS,
     max_parlay_legs_for_markets,
 )
+from goalx_backend.modelling import calibrated
 from goalx_backend.modelling.pricing_kernel import AnchorTier
 from goalx_backend.models import (
     PRICE_SOURCE_LIVE_BACKFILL,
@@ -756,11 +757,25 @@ def _replay_or_conflict(
     )
 
 
+def _load_request_calibration(
+    request: Request,
+) -> calibrated.LoadedCalibration | None:
+    """按请求上下文 Settings 装载已配置的折外校准工件（未配置返回 None）。"""
+    settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
+    if settings.calibration_artifact_path is None:
+        return None
+    return calibrated.load_calibration_artifact(
+        settings.calibration_artifact_path, expected_model=calibrated.MODEL
+    )
+
+
 def _persist_new_bet(
     db: sqlite3.Connection,
     payload: BetCreate,
     legs: list[LegInput],
     fingerprint: str | None,
+    *,
+    loaded_calibration: calibrated.LoadedCalibration | None = None,
 ) -> int:
     """资格校验 + 价绑定 + 落库（create_bet 的建新注内块；返回 bet id）。"""
     with corpus_duckdb.reader() as duck_con:
@@ -786,7 +801,12 @@ def _persist_new_bet(
                 # 显式手工价通道：客户端价保留，类标签③
                 price_source = "manual_research"
         checked = approval.revalue(
-            db, bound, payload.stake, datetime.now(UTC), mode=payload.mode
+            db,
+            bound,
+            payload.stake,
+            datetime.now(UTC),
+            mode=payload.mode,
+            loaded_calibration=loaded_calibration,
         )
         with atomic(db):
             approval.check_menu(
@@ -828,7 +848,7 @@ def _persist_new_bet(
         },
     },
 )
-def create_bet(payload: BetCreate, db: DbDep) -> BetView:
+def create_bet(request: Request, payload: BetCreate, db: DbDep) -> BetView:
     """
     创建一注(paper/live；未购建议 purchased=false)；had 腿按共享证据判定资格。
 
@@ -871,7 +891,13 @@ def create_bet(payload: BetCreate, db: DbDep) -> BetView:
             replayed = _replay_or_conflict(db, payload.client_request_id, fingerprint)
             if replayed is not None:
                 return replayed
-        bet_id = _persist_new_bet(db, payload, legs, fingerprint)
+        bet_id = _persist_new_bet(
+            db,
+            payload,
+            legs,
+            fingerprint,
+            loaded_calibration=_load_request_calibration(request),
+        )
     except IntentConflictError as exc:
         raise HTTPException(status_code=409, detail=exc.detail()) from exc
     except approval.RepriceRequired as exc:
@@ -1966,12 +1992,37 @@ class ParlayOptimizeResponse(BaseModel):
     tax_exposure_used: dict[str, float] = Field(default_factory=dict)
 
 
+_GOAL_LINE_MATCH_TOL = 1e-6
+
+
+def _resolve_server_leg_cell_key(
+    leg: ParlayLegNodePayload,
+    book_entries: dict[tuple[int, str, str], decision.Entry],
+) -> str | None:
+    if leg.calibration_cell_key and leg.calibration_cell_key.strip():
+        return leg.calibration_cell_key.strip()
+    entry = book_entries.get((leg.fixture_id, leg.market_code, leg.selection_code))
+    if entry is None:
+        return None
+    if (
+        leg.market_code == "hhad"
+        and leg.goal_line is not None
+        and isinstance(entry.value, Priced)
+        and entry.value.goal_line is not None
+        and abs(float(entry.value.goal_line) - float(leg.goal_line))
+        >= _GOAL_LINE_MATCH_TOL
+    ):
+        return None
+    return entry.calibration_cell_key
+
+
 @router.post(
     "/api/v1/bets/parlay-optimize",
     summary="竞彩跨池占优比价与全局 2串1 最大权图匹配(只读)",
     response_model=ParlayOptimizeResponse,
 )
 def parlay_optimize(
+    request: Request,
     payload: ParlayOptimizeRequest,
     db: ReadOnlyDbDep,
 ) -> ParlayOptimizeResponse:
@@ -2044,6 +2095,25 @@ def parlay_optimize(
         if missing_comp_fids
         else {}
     )
+    missing_cell_fids = sorted(
+        {
+            leg.fixture_id
+            for leg in payload.legs
+            if not (leg.calibration_cell_key and leg.calibration_cell_key.strip())
+        }
+    )
+    book_entries: dict[tuple[int, str, str], decision.Entry] = {}
+    if missing_cell_fids:
+        loaded_cal = _load_request_calibration(request)
+        now_utc = datetime.now(UTC)
+        raw_book = (
+            decision.read_book(
+                db, now_utc, missing_cell_fids, loaded_calibration=loaded_cal
+            )
+            if loaded_cal is not None
+            else decision.read_book(db, now_utc, missing_cell_fids)
+        )
+        book_entries = {(k[0], str(k[1]), k[2]): v for k, v in raw_book.items()}
     leg_nodes: list[ParlayLegNode] = []
     for leg in payload.legs:
         comp_name = (
@@ -2059,7 +2129,7 @@ def parlay_optimize(
             fixture_id=leg.fixture_id,
             competition=comp_name,
             business_date=leg.business_date,
-            calibration_cell_key=leg.calibration_cell_key,
+            calibration_cell_key=_resolve_server_leg_cell_key(leg, book_entries),
             stadium_cluster=leg.stadium_cluster,
         )
         leg_nodes.append(

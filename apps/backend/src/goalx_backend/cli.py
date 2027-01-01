@@ -2546,7 +2546,9 @@ def _cmd_morning_check() -> None:
 
 def _cmd_watchdog(args: argparse.Namespace) -> None:
     """Serve 栈守护手动/演练触发（票 15；外置三联探活，定拍已移出栈内默认集）。"""
-    watchdog.main(probe_only=args.probe)
+    rc = watchdog.main(probe_only=args.probe)
+    if rc != 0:
+        raise SystemExit(rc)
 
 
 def _cmd_calibration_refresh(args: argparse.Namespace) -> None:

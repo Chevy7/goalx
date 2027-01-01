@@ -333,6 +333,27 @@ def _serve_up(health: StackHealth) -> bool:
     return all(component in health.alive for component in _SERVE_COMPONENTS)
 
 
+def _launchd_safe_env() -> dict[str, str]:
+    """Ensure Homebrew / user-local tool directories exist on PATH under launchd."""
+    env = dict(os.environ)
+    existing = [p for p in env.get("PATH", "").split(os.pathsep) if p]
+    seen = set(existing)
+    for extra in (
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        str(Path.home() / ".local" / "bin"),
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",
+        "/sbin",
+    ):
+        if extra not in seen:
+            existing.append(extra)
+            seen.add(extra)
+    env["PATH"] = os.pathsep.join(existing)
+    return env
+
+
 def pull_up_stack(
     *,
     repo_root: Path | None = None,
@@ -357,11 +378,13 @@ def pull_up_stack(
     root = repo_root if repo_root is not None else default_repo_root()
     serve_log = root / ".scratch" / "goalx-server.log"
     serve_log.parent.mkdir(parents=True, exist_ok=True)
+    spawn_env = _launchd_safe_env()
     with serve_log.open("a", encoding="utf-8") as sink:
         try:
             proc = popen(
                 ["task", "server"],
                 cwd=root,
+                env=spawn_env,
                 stdin=subprocess.DEVNULL,
                 stdout=sink,
                 stderr=sink,

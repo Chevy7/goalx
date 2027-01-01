@@ -350,6 +350,7 @@ def _build_today_pre_venue(  # noqa: PLR0913 - 共享实时盘面构建函数
                 as_of=moment,
                 loaded_calibration=loaded_cal,
                 raw_root=settings.observations_dir,
+                record_outage_alerts=(as_of is None),
             )
         else:
             live_pricing.enrich_today_fixtures_with_kernel(
@@ -358,6 +359,7 @@ def _build_today_pre_venue(  # noqa: PLR0913 - 共享实时盘面构建函数
                 rows,
                 as_of=moment,
                 raw_root=settings.observations_dir,
+                record_outage_alerts=(as_of is None),
             )
         _attach_venue_listings(db, duck_con, rows, moment_iso=moment_iso)
         today.slim_today_valuations(rows, include_all_markets=include_all_markets)

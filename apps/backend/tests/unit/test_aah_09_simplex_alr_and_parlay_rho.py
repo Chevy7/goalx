@@ -738,6 +738,39 @@ def _seed_two_epl_fixtures(
     return refs
 
 
+def _assert_workstation_ui_parlay_optimize_rho(
+    client: object,
+    base_legs: list[dict[str, object]],
+    p_lower_010: float,
+    p_lower_008: float,
+) -> None:
+    from fastapi.testclient import TestClient
+
+    assert isinstance(client, TestClient)
+    ui_legs = [
+        {k: v for k, v in leg.items() if k != "calibration_cell_key"}
+        for leg in base_legs
+    ]
+    po_ui_010 = client.post(
+        "/api/v1/bets/parlay-optimize",
+        json={"mode": "paper", "stake_yuan": 100, "legs": ui_legs},
+    )
+    assert po_ui_010.status_code == 200, po_ui_010.text
+    assert po_ui_010.json()["matched_parlays"][0]["p_joint_lower"] == pytest.approx(
+        round(p_lower_010, 6), abs=1e-6
+    )
+
+    ui_cross_comp_same_cell = [ui_legs[0], ui_legs[1] | {"competition": "德甲"}]
+    po_ui_008 = client.post(
+        "/api/v1/bets/parlay-optimize",
+        json={"mode": "paper", "stake_yuan": 100, "legs": ui_cross_comp_same_cell},
+    )
+    assert po_ui_008.status_code == 200, po_ui_008.text
+    assert po_ui_008.json()["matched_parlays"][0]["p_joint_lower"] == pytest.approx(
+        round(p_lower_008, 6), abs=1e-6
+    )
+
+
 @pytest.mark.usefixtures("official_page")
 def test_http_parlay_routes_auto_inject_common_mode_rho_stress(
     tmp_path: object,
@@ -846,6 +879,10 @@ def test_http_parlay_routes_auto_inject_common_mode_rho_stress(
                 "calibration_cell_key": shared_cell,
             },
         ]
+        _assert_workstation_ui_parlay_optimize_rho(
+            client, base_legs, est_010.p_joint_lower, est_008.p_joint_lower
+        )
+
         # Omitted competition -> resolved from DB ("英超") + shared cell -> 0.10
         po_010 = client.post(
             "/api/v1/bets/parlay-optimize",

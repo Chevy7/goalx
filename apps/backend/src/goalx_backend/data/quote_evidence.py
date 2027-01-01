@@ -1568,28 +1568,15 @@ def had_quote_binding(
     return {sel: _row_to_quote_binding(row) for sel, row in latest.items()}
 
 
-def selection_quote_binding(
+def _query_selection_snapshots(
     conn: sqlite3.Connection,
     fixture_id: int,
     market_code: str,
     selection_code: str,
-    as_of: str,
-    *,
-    goal_line: float | None = None,
-    source: str = "sporttery",
-) -> QuoteBinding | None:
-    """
-    跨全五种固定赔率玩法的单选项有效报价内容寻址绑定。
-
-    关联 ``odds_snapshots`` 与 ``quote_observations``，按有效观测时点 ``<= as_of``
-    （``hhad`` 指定 ``goal_line`` 时严格对齐盘线）取最新可证快照及原文 SHA-256。
-    """
-    if market_code not in FIXED_ODDS_MARKETS or not table_exists(
-        conn, "odds_snapshots"
-    ):
-        return None
+    source: str,
+) -> list[SnapshotRow]:
     if table_exists(conn, "quote_observations"):
-        rows = conn.execute(
+        return conn.execute(
             """
             SELECT o.*,
                    qo.raw_sha256 AS observation_sha256,
@@ -1604,31 +1591,70 @@ def selection_quote_binding(
             """,
             (fixture_id, market_code, selection_code, source),
         ).fetchall()
-    else:
-        rows = conn.execute(
-            """
-            SELECT * FROM odds_snapshots
-            WHERE fixture_id = ?
-              AND market_code = ?
-              AND selection_code = ?
-              AND source = ?
-            ORDER BY captured_at, id
-            """,
-            (fixture_id, market_code, selection_code, source),
-        ).fetchall()
+    return conn.execute(
+        """
+        SELECT * FROM odds_snapshots
+        WHERE fixture_id = ?
+          AND market_code = ?
+          AND selection_code = ?
+          AND source = ?
+        ORDER BY captured_at, id
+        """,
+        (fixture_id, market_code, selection_code, source),
+    ).fetchall()
+
+
+def selection_quote_binding(
+    conn: sqlite3.Connection,
+    fixture_id: int,
+    market_code: str,
+    selection_code: str,
+    as_of: str,
+    *,
+    goal_line: float | None = None,
+    source: str = "sporttery",
+) -> QuoteBinding | None:
+    """
+    跨全五种固定赔率玩法的单选项有效报价内容寻址绑定。
+
+    关联 ``odds_snapshots`` 与 ``quote_observations``，按有效观测时点 ``<= as_of``
+    先取该 ``(fixture_id, market_code, selection_code, source)`` 的最新快照，再对
+    ``hhad`` 严格核对当前活跃盘线 ``goal_line``（盘线已切换或 ``hhad`` 缺盘线均返回
+    ``None``，绝不回退绑定已失效的历史旧盘线快照）。
+    """
+    if market_code not in FIXED_ODDS_MARKETS or not table_exists(
+        conn, "odds_snapshots"
+    ):
+        return None
+    if market_code == "hhad" and goal_line is None:
+        return None
+    rows = _query_selection_snapshots(
+        conn, fixture_id, market_code, selection_code, source
+    )
     if not rows:
         return None
+    dated_rows = [
+        (str(seen_at), row)
+        for row in rows
+        if (seen_at := effective_observed_at(row)) and seen_at <= as_of
+    ]
+    if not dated_rows:
+        return None
+    latest_seen_at = max(seen_at for seen_at, _ in dated_rows)
     eligible: list[tuple[tuple[str, str, float, int], SnapshotRow]] = []
-    for row in rows:
-        seen_at = effective_observed_at(row)
-        if not seen_at or seen_at > as_of:
-            continue
+    for seen_at, row in dated_rows:
         if goal_line is not None:
+            # 盘线型玩法（如 hhad）只认最新有效观测批次，防止盘线已从 -1 切至 -2 后
+            # 回退绑定早先已关停的 -1 历史快照。
             row_line = _parse_goal_line_meta(row["meta"])
-            if row_line is None or abs(row_line - float(goal_line)) >= _GOAL_LINE_TOL:
+            if (
+                seen_at != latest_seen_at
+                or row_line is None
+                or abs(row_line - float(goal_line)) >= _GOAL_LINE_TOL
+            ):
                 continue
         sort_key = (
-            str(seen_at),
+            seen_at,
             str(row["captured_at"]),
             float(row["odds"]),
             int(row["id"]),

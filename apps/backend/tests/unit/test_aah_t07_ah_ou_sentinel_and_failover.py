@@ -998,3 +998,124 @@ def test_ex_r4_intraday_stale_srct_failover_raw_verify_and_fresh_invariant(
     finally:
         dcon.close()
         conn.close()
+
+
+def _assert_historical_replay_outage_pure(
+    tmp_path: Path,
+    *,
+    kickoff: datetime,
+    salestop: datetime,
+    confirmed_at: datetime,
+    early_srct_at: datetime,
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from goalx_backend.config import Settings
+    from goalx_backend.data import corpus_duckdb, today
+    from goalx_backend.db import connect, migrate
+    from goalx_backend.main import create_app
+
+    db_path2 = tmp_path / "f2_replay.db"
+    obs_dir2 = tmp_path / "observations2"
+    obs_dir2.mkdir()
+    conn2 = connect(db_path2)
+    migrate(conn2)
+    try:
+        fid2, _oid2, _ev2 = _seed_ex_r4_board(
+            conn2,
+            obs_dir2,
+            kickoff=kickoff,
+            salestop=salestop,
+            confirmed_at=confirmed_at,
+            early_srct_at=early_srct_at,
+            propline_obs_at=datetime(2026, 11, 8, 13, 10, tzinfo=UTC),
+        )
+        settings2 = Settings(
+            db_path=db_path2,
+            research_db_path=tmp_path / "rs2.db",
+            corpus_root=tmp_path / "corpus2",
+            observations_dir=obs_dir2,
+            enable_embedded_scheduler=False,
+        )
+        today.reset_live_today_cache()
+        corpus_duckdb.reset_reader_pool()
+        with TestClient(create_app(settings2)) as client:
+            resp = client.get(
+                "/api/v1/fixtures/today",
+                params={
+                    "date": "2026-11-08",
+                    "as_of": "2026-11-08T13:15:00+00:00",
+                    "include_all_markets": "true",
+                },
+            )
+            assert resp.status_code == 200
+            item = next(r for r in resp.json() if r["fixture_id"] == fid2)
+            had_h = next(
+                v
+                for v in item["valuations"]
+                if v["market_code"] == "had" and v["selection_code"] == "h"
+            )
+            assert (
+                had_h["diagnostic_reference"]["reference_source"] == "propline:pinnacle"
+            )
+        replay_alerts = conn2.execute(
+            "SELECT COUNT(*) FROM ops_alert_events"
+        ).fetchone()[0]
+        assert replay_alerts == 0
+    finally:
+        conn2.close()
+
+
+def test_propline_outage_diagnostic_enforces_salestop_cutoff_and_replay_isolation(
+    tmp_path: Path,
+) -> None:
+    """F-2 regression: post-SaleStop PropLine quotes never leak; ?as_of= GET is pure."""
+    from goalx_backend.db import connect, migrate
+    from goalx_backend.evaluation import live_pricing
+
+    db_path = tmp_path / "f2_salestop.db"
+    obs_dir = tmp_path / "observations"
+    obs_dir.mkdir()
+    conn = connect(db_path)
+    migrate(conn)
+
+    kickoff = datetime(2026, 11, 8, 19, 0, tzinfo=UTC)
+    salestop = datetime(2026, 11, 8, 14, 0, tzinfo=UTC)  # 22:00 CST
+    confirmed_at = datetime(2026, 11, 8, 5, 0, tzinfo=UTC)
+    early_srct_at = datetime(2026, 11, 8, 7, 0, tzinfo=UTC)
+    post_stop_propline_at = datetime(2026, 11, 8, 14, 30, tzinfo=UTC)
+    post_stop_as_of = datetime(2026, 11, 8, 14, 35, tzinfo=UTC)
+
+    fid, _oid, ev = _seed_ex_r4_board(
+        conn,
+        obs_dir,
+        kickoff=kickoff,
+        salestop=salestop,
+        confirmed_at=confirmed_at,
+        early_srct_at=early_srct_at,
+        propline_obs_at=post_stop_propline_at,
+    )
+    dcon = _seed_srct_oce_duckdb(
+        tmp_path / "f2.duckdb", sid="880901", quote_at=early_srct_at
+    )
+    try:
+        row_post = _make_ex_r4_row(fid, ev, kickoff, post_stop_as_of)
+        live_pricing.enrich_today_fixtures_with_kernel(
+            conn, dcon, [row_post], as_of=post_stop_as_of, raw_root=obs_dir
+        )
+        _assert_had_outage_diag(row_post, expected_propline=False)
+        alerts_after_post = conn.execute(
+            "SELECT COUNT(*) FROM ops_alert_events"
+        ).fetchone()[0]
+        assert alerts_after_post == 0
+
+        _assert_historical_replay_outage_pure(
+            tmp_path,
+            kickoff=kickoff,
+            salestop=salestop,
+            confirmed_at=confirmed_at,
+            early_srct_at=early_srct_at,
+        )
+    finally:
+        dcon.close()
+        conn.close()
