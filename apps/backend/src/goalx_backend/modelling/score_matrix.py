@@ -23,8 +23,15 @@ from math import exp, expm1, factorial, isfinite, lgamma, log, log1p, sqrt
 
 from goalx_backend.markets import CRS_EXACT_SCORES
 
-MATRIX_SIZE = 10  # canonical 网格：比分 0..9
+MATRIX_SIZE = 13  # canonical 网格：比分 0..12（v4 Ex-C8 扩格消除高球尾部截断）
 HALF_SPLIT = 0.45  # 半场 λ 拆分比例（文献一致区间 0.44-0.46 取中）
+DEFAULT_HT_RHO = -0.08  # 上半场负 DC ρ 参数 ⇒ 抬高 0:0/1:1 正相关（Ex-C8）
+# HT→2H 三态条件强度乘数：(home_mult, away_mult)，领先方略保守、落后方反扑提速
+HT_2H_STATE_MULTIPLIERS: dict[str, tuple[float, float]] = {
+    "h": (0.94, 1.08),  # 半场主队领先：客队落后反扑
+    "d": (0.98, 0.98),  # 半场平局：节奏略偏谨慎
+    "a": (1.08, 0.94),  # 半场客队领先：主队落后反扑
+}
 Grid = tuple[tuple[float, ...], ...]
 
 _CRS_EXACT_SET = frozenset(CRS_EXACT_SCORES)
@@ -492,24 +499,37 @@ class ScoreMatrix:
         return probs
 
     def hafu(
-        self, *, half_split: float | tuple[float, float] = HALF_SPLIT
+        self,
+        *,
+        half_split: float | tuple[float, float] = HALF_SPLIT,
+        rho_ht: float = DEFAULT_HT_RHO,
     ) -> dict[str, float]:
         """
         半全场九格视图（半场结果×全场结果），对全场边缘精确闭合。
 
-        上/下半场按标量或主客非对称 ``(alpha_home, alpha_away)`` 拆分构造初始
-        3×3 联合分布，随后以当前 ``ScoreMatrix.had()`` 为目标列边缘执行确定性
-        IPF / Sinkhorn 比例缩放（ADR 0006 边际一致性）。
+        上半场引入负 Dixon-Coles ``rho_ht`` 抬高 0:0/1:1 低比分平局正相关，
+        下半场按半场领先/平局/落后三态乘数调制进攻强度，随后以当前
+        ``ScoreMatrix.had()`` 为目标列边缘执行确定性 IPF 比例缩放（误差 < 1e-9）。
         """
         alpha_h, alpha_a = _resolve_half_split(half_split)
-        half = matrix_from_lambdas(
-            self.lam_home * alpha_h, self.lam_away * alpha_a, size=self._size
-        )
-        second = matrix_from_lambdas(
-            self.lam_home * (1.0 - alpha_h),
-            self.lam_away * (1.0 - alpha_a),
-            size=self._size,
-        )
+        lam_h1 = max(1e-9, self.lam_home * alpha_h)
+        lam_a1 = max(1e-9, self.lam_away * alpha_a)
+        lam_h2_base = max(1e-9, self.lam_home * (1.0 - alpha_h))
+        lam_a2_base = max(1e-9, self.lam_away * (1.0 - alpha_a))
+        # 安全截断负 rho_ht，确保四个低比分 tau 修正系数均 >= 0.05
+        safe_rho_ht = rho_ht
+        if safe_rho_ht < 0.0:
+            lim_01 = -0.95 / max(lam_h1, 1e-9)
+            lim_10 = -0.95 / max(lam_a1, 1e-9)
+            safe_rho_ht = max(safe_rho_ht, lim_01, lim_10)
+        elif safe_rho_ht > 0.0:
+            lim_00 = 0.95 / max(lam_h1 * lam_a1, 1e-9)
+            safe_rho_ht = min(safe_rho_ht, lim_00, 0.95)
+        half = matrix_from_lambdas(lam_h1, lam_a1, rho=safe_rho_ht, size=self._size)
+        second_by_state = {
+            st: matrix_from_lambdas(lam_h2_base * mh, lam_a2_base * ma, size=self._size)
+            for st, (mh, ma) in HT_2H_STATE_MULTIPLIERS.items()
+        }
         probs: dict[str, float] = {
             f"{x}{y}": 0.0 for x in _WDL_CODES for y in _WDL_CODES
         }
@@ -517,12 +537,14 @@ class ScoreMatrix:
         for h1 in range(size):
             for a1 in range(size):
                 half_code = _outcome_sign(h1, a1)
+                p1 = half[h1][a1]
+                second = second_by_state[half_code]
                 for h2 in range(size):
+                    h_ft = h1 + h2
+                    sec_row = second[h2]
                     for a2 in range(size):
-                        full_code = _outcome_sign(h1 + h2, a1 + a2)
-                        probs[f"{half_code}{full_code}"] += (
-                            half[h1][a1] * second[h2][a2]
-                        )
+                        full_code = _outcome_sign(h_ft, a1 + a2)
+                        probs[f"{half_code}{full_code}"] += p1 * sec_row[a2]
         return _project_hafu_ft_marginals(probs, self.had())
 
     # --- 池票边际（票 24：ttt14/pick9 三值；goals4 档位；htft6 复用 hafu）---

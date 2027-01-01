@@ -53,6 +53,7 @@ from goalx_backend.config import Settings, get_settings
 from goalx_backend.data import corpus_duckdb, mapping
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import today as today_mod
+from goalx_backend.data import venues as venues_mod
 from goalx_backend.data.pool import pool_period_exists
 from goalx_backend.data.quote_evidence import bind_quote_reads
 from goalx_backend.data.selection import CanonicalSelectionValuation as Priced
@@ -415,31 +416,37 @@ def _bet_conflict_schema() -> dict[str, object]:
 
 
 class StakeAdviceRequest(BaseModel):
-    """建议仓位输入（票 wb-06）：串关由调用方传联合赔率/联合 EV（整注口径）。"""
+    """建议仓位输入（票 wb-06 / v4 Ex-C8）：串关由调用方传联合赔率/联合 EV。"""
 
     mode: BetMode
     bankroll: float = Field(ge=0)
     ev: float
     odds: float = Field(gt=1)
     cap_fraction: float = Field(default=0.05, gt=0, le=0.05)
+    same_group_existing_prize: float = Field(default=0.0, ge=0)
+    shrinkage_factor: float = Field(default=1.0, gt=0, le=1.0)
 
 
 @router.post(
     "/api/v1/stake-advice",
-    summary="建议仓位(只读): 纸面 flat / 真金 ¼Kelly + 单注上限截断",
+    summary="建议仓位(只读): 纸面 flat / 真金 ¼Kelly + 免税硬帽截断",
     response_model=StakeSuggestion,
 )
 def stake_advice(payload: StakeAdviceRequest) -> StakeSuggestion:
     """
-    只读注额建议（票 wb-06，不自动改单）。
+    只读注额建议（票 wb-06 / v4 Ex-C8，不自动改单）。
 
-    EV≤0 → ¥0；paper 一律 flat（红线，与组合引擎 flat 档同口径）；
-    live = ¼ fractional Kelly（f* = EV/(odds-1) 取 1/4）截断单注 cap%；
-    不足 1% 下限→竞彩最低注 ¥2 参与或跳过（人裁决，measure-09）。
-    串关注额=单关口径（传联合赔率/联合 EV，整注一个 Kelly，不分腿）。
+    EV≤0 → ¥0；paper 一律 flat；live = ¼ fractional Kelly × 收缩系数 +
+    ``evaluate_tax_cliff`` 免税硬帽截断（感知同计税组在途潜在最高奖金）。
     """
     return suggest_stake(
-        payload.mode, payload.bankroll, payload.ev, payload.odds, payload.cap_fraction
+        payload.mode,
+        payload.bankroll,
+        payload.ev,
+        payload.odds,
+        payload.cap_fraction,
+        same_group_existing_prize=payload.same_group_existing_prize,
+        shrinkage_factor=payload.shrinkage_factor,
     )
 
 
@@ -2142,7 +2149,11 @@ def parlay_optimize(
             competition=comp_name,
             business_date=leg.business_date,
             calibration_cell_key=_resolve_server_leg_cell_key(leg, book_entries),
-            stadium_cluster=leg.stadium_cluster,
+            stadium_cluster=(
+                leg.stadium_cluster
+                if leg.stadium_cluster is not None
+                else venues_mod.resolve_fixture_stadium_cluster(db, leg.fixture_id)
+            ),
         )
         leg_nodes.append(
             ParlayLegNode(

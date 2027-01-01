@@ -262,6 +262,7 @@ _REFERENCE_TABLES_SET: frozenset[str] = frozenset(
         "team_aliases",
         "teams",
         "uniform_result_observations",
+        "venues",
     }
 )
 
@@ -539,8 +540,11 @@ _REFERENCE_TABLE_DDL: tuple[str, ...] = (
     "CREATE TABLE IF NOT EXISTS team_aliases (\n        id INTEGER PRIMARY KEY,\n        team_id INTEGER NOT NULL REFERENCES teams(id),\n        source TEXT NOT NULL,\n        alias TEXT NOT NULL,\n        UNIQUE (source, alias)\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS teams (\n        id INTEGER PRIMARY KEY,\n        canonical_name TEXT NOT NULL UNIQUE,\n        created_at TEXT NOT NULL\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS uniform_result_observations (\n            id INTEGER PRIMARY KEY,\n            match_id INTEGER NOT NULL,\n            match_num_str TEXT NOT NULL,\n            match_date TEXT NOT NULL,\n            business_date TEXT,\n            fixture_id INTEGER REFERENCES fixtures(id),\n            league_id INTEGER,\n            league_name TEXT,\n            result_status TEXT NOT NULL,\n            pool_status TEXT,\n            full_score_raw TEXT,\n            half_score_raw TEXT,\n            home_goals INTEGER,\n            away_goals INTEGER,\n            half_home_goals INTEGER,\n            half_away_goals INTEGER,\n            win_flag TEXT,\n            odds_h TEXT,\n            odds_d TEXT,\n            odds_a TEXT,\n            goal_line TEXT,\n            betting_single INTEGER,\n            void_flag INTEGER NOT NULL DEFAULT 0,\n            void_reason TEXT,\n            observed_at TEXT NOT NULL,\n            parse_version TEXT NOT NULL,\n            created_at TEXT NOT NULL,\n            UNIQUE (match_id, observed_at)\n        ) STRICT",
+    "CREATE TABLE IF NOT EXISTS venues (\n        venue_id TEXT PRIMARY KEY,\n        canonical_name TEXT NOT NULL UNIQUE,\n        home_team_canonical TEXT,\n        competition TEXT,\n        city TEXT,\n        latitude REAL NOT NULL,\n        longitude REAL NOT NULL,\n        altitude_m REAL NOT NULL DEFAULT 0.0,\n        timezone TEXT NOT NULL DEFAULT 'UTC',\n        roof_type TEXT NOT NULL DEFAULT 'open',\n        surface TEXT NOT NULL DEFAULT 'grass',\n        stadium_cluster TEXT NOT NULL,\n        aliases_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(aliases_json)),\n        source TEXT NOT NULL DEFAULT 'registry',\n        updated_at TEXT NOT NULL\n    ) STRICT",
 )
 _REFERENCE_INDEX_DDL: tuple[str, ...] = (
+    "CREATE INDEX IF NOT EXISTS idx_venues_home_team ON venues(home_team_canonical)",
+    "CREATE INDEX IF NOT EXISTS idx_venues_cluster ON venues(stadium_cluster)",
     "CREATE INDEX IF NOT EXISTS idx_adjudications_subject\n        ON jc_identity_adjudications(subject, decided_at)",
     "CREATE INDEX IF NOT EXISTS idx_adjudications_supersedes\n        ON jc_identity_adjudications(supersedes)",
     "CREATE INDEX IF NOT EXISTS idx_fixtures_kickoff ON fixtures(kickoff_utc)",
@@ -1052,6 +1056,9 @@ def seed_reference_defaults(conn: sqlite3.Connection) -> None:
         "VALUES (?, ?, ?, ?, ?)",
         _QUOTE_SOURCE_RESCINDS_SEED,
     )
+    from goalx_backend.data.venues import seed_canonical_venues  # noqa: PLC0415
+
+    seed_canonical_venues(conn)
 
 
 def record_domain_version(conn: sqlite3.Connection, domain: StorageDomain) -> int:
@@ -1467,6 +1474,10 @@ def _upgrade_reference_v1_to_v2(
                 "INSERT INTO {tmp} (market_code, code, label) "
                 "SELECT market_code, code, label FROM selections",
             )
+    # 4. Seed canonical reference.venues master table (v4 Ex-C9).
+    from goalx_backend.data.venues import seed_canonical_venues  # noqa: PLC0415
+
+    seed_canonical_venues(conn)
 
 
 def _upgrade_catalog_v1_to_v2(

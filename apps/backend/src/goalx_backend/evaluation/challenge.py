@@ -284,7 +284,10 @@ def paired(
 
 
 def assessment(
-    board: Mapping[Key, Outcome], arms: Mapping[str, Mapping[Key, Triple]]
+    board: Mapping[Key, Outcome],
+    arms: Mapping[str, Mapping[Key, Triple]],
+    *,
+    include_endogenous_challenger: bool = False,
 ) -> Report:
     """Common panel, all opportunities under frozen fallback, and pairwise ablations."""
     common = set(board)
@@ -324,9 +327,12 @@ def assessment(
         if left in arms and right in arms:
             keys = [k for k in board if k in arms[left] and k in arms[right]]
             comparisons[f"{left}/{right}"] = compare(keys, arms[left], arms[right])
-    return {
+    out: Report = {
         "common": len(shared) if arms else 0,
         "opportunities": len(board),
         "arms": reports,
         "comparisons": comparisons,
     }
+    if include_endogenous_challenger:
+        out["endogenous_challenger_enabled"] = True
+    return out

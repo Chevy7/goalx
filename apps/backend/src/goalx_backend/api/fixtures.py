@@ -997,6 +997,21 @@ class ResearchGoalsQuoteView(BaseModel):
     updated_at: str | None = None
 
 
+class EndogenousFeaturesView(BaseModel):
+    """PIT endogenous venue/travel/rest/referee discipline summary (v4 Ex-C9)."""
+
+    venue_name: str | None = None
+    stadium_cluster: str | None = None
+    away_travel_km: float | None = None
+    home_rest_hours: float | None = None
+    away_rest_hours: float | None = None
+    rest_diff_hours: float | None = None
+    referee_name: str | None = None
+    referee_prior_matches: int | None = None
+    referee_penalty_rate: float | None = None
+    referee_red_card_rate: float | None = None
+
+
 class FixtureResearchView(BaseModel):
     """单场研究页读模型（票 wb-02 / WC-02）：逐书赔率 + 共识 + 模型 + 全玩法选注。"""
 
@@ -1037,6 +1052,7 @@ class FixtureResearchView(BaseModel):
     half_home_goals: int | None = None
     half_away_goals: int | None = None
     result_void: bool | None = None
+    endogenous_features: EndogenousFeaturesView | None = None
 
 
 @router.get(
@@ -1333,7 +1349,69 @@ def get_fixture_research(  # noqa: C901, PLR0912, PLR0915
             else None
         ),
     )
+    view.endogenous_features = _load_endogenous_features_view(
+        db, settings, sid=sid, home_team=str(detail["home_team"])
+    )
     return view
+
+
+def _load_endogenous_features_view(
+    db: sqlite3.Connection,
+    settings: Settings,
+    *,
+    sid: str | None,
+    home_team: str,
+) -> EndogenousFeaturesView | None:
+    """Attach venue cluster & PIT endogenous features when available."""
+    from goalx_backend.data import venues as venues_mod  # noqa: PLC0415
+
+    venue = venues_mod.resolve_venue(home_team, conn=db)
+    travel_km: float | None = None
+    h_rest: float | None = None
+    a_rest: float | None = None
+    rest_diff: float | None = None
+    ref_name: str | None = None
+    ref_n: int | None = None
+    ref_pen: float | None = None
+    ref_red: float | None = None
+    if sid:
+        with corpus_duckdb.reader(settings) as duck_con:
+            if duck_con is not None:
+                try:
+                    row = duck_con.execute(
+                        "SELECT away_travel_km, home_rest_hours, away_rest_hours, "
+                        "rest_diff_hours, referee_name, referee_prior_matches, "
+                        "referee_penalties_per_match, referee_red_cards_per_match "
+                        "FROM endogenous_match_features WHERE sid = ? LIMIT 1",
+                        [sid],
+                    ).fetchone()
+                except Exception:
+                    row = None
+                if row is not None:
+                    travel_km = float(row[0]) if row[0] is not None else None
+                    h_rest = float(row[1]) if row[1] is not None else None
+                    a_rest = float(row[2]) if row[2] is not None else None
+                    rest_diff = float(row[3]) if row[3] is not None else None
+                    ref_name = str(row[4]) if row[4] is not None else None
+                    ref_n = int(row[5]) if row[5] is not None else None
+                    ref_pen = float(row[6]) if row[6] is not None else None
+                    ref_red = float(row[7]) if row[7] is not None else None
+    if venue is None and all(
+        v is None for v in (travel_km, rest_diff, ref_pen, ref_red)
+    ):
+        return None
+    return EndogenousFeaturesView(
+        venue_name=venue.name if venue is not None else None,
+        stadium_cluster=venue.stadium_cluster if venue is not None else None,
+        away_travel_km=travel_km,
+        home_rest_hours=h_rest,
+        away_rest_hours=a_rest,
+        rest_diff_hours=rest_diff,
+        referee_name=ref_name,
+        referee_prior_matches=ref_n,
+        referee_penalty_rate=ref_pen,
+        referee_red_card_rate=ref_red,
+    )
 
 
 _SHARP_BOOK_TOKENS = (

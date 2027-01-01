@@ -148,7 +148,7 @@ def test_ttg_seven_plus_bucket_merges_tail() -> None:
     ttg = matrix.ttg()
     assert list(ttg) == [str(n) for n in range(8)]
     assert sums_to_one(ttg) == pytest.approx(1.0, abs=1e-12)
-    tail = sum(matrix.cell(h, a) for h in range(10) for a in range(10) if h + a >= 7)
+    tail = sum(matrix.cell(h, a) for h in range(13) for a in range(13) if h + a >= 7)
     assert ttg["7"] == pytest.approx(tail, abs=1e-12)
     # 中档手算：P(总进球=2)=Σ P(h+a=2)
     two = sum(matrix.cell(h, 2 - h) for h in range(3))

@@ -224,6 +224,22 @@ from goalx_backend.tasks import (
 )
 
 
+def _cmd_venues_extract() -> None:
+    """Zero-network scan of archived Source T match_detail bronze venue labels."""
+    from goalx_backend.data import venues as venues_mod  # noqa: PLC0415
+    from goalx_backend.data.corpus_store import CorpusStore  # noqa: PLC0415
+
+    settings = get_settings()
+    conn = connect(settings.db_path)
+    store = CorpusStore(settings.corpus_root)
+    try:
+        report = venues_mod.extract_venues_from_srct_archive(store, conn)
+        sys.stdout.write(json.dumps(report, ensure_ascii=False) + "\n")
+    finally:
+        store.close()
+        conn.close()
+
+
 def _cmd_migrate() -> None:
     """执行 schema 迁移。"""
     conn = connect(writable_peers=True)
@@ -5683,6 +5699,10 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915 随票累加的�
         action="store_true",
         help="显式启用 B 级源端时钟探索，禁晋级",
     )
+    sub.add_parser(
+        "venues-extract",
+        help="零网络从本地源T detail 归档原件提取球场覆盖报告",
+    )
     # 注册数据集子命令（票 02 起：guardian-sync / pool-sync / srct-night）
     datasets.add_cli_subparsers(sub)
     return parser
@@ -5693,6 +5713,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     handlers: dict[str, Callable[[], None]] = {
         "migrate": _cmd_migrate,
+        "venues-extract": _cmd_venues_extract,
         "ingest-jingcai": _cmd_ingest_jingcai,
         "reprocess-sporttery": _cmd_reprocess_sporttery,
         "ingest-odds": _cmd_ingest_odds,

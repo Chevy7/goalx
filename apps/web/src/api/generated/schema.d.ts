@@ -309,13 +309,11 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * 建议仓位(只读): 纸面 flat / 真金 ¼Kelly + 单注上限截断
-         * @description 只读注额建议（票 wb-06，不自动改单）。
+         * 建议仓位(只读): 纸面 flat / 真金 ¼Kelly + 免税硬帽截断
+         * @description 只读注额建议（票 wb-06 / v4 Ex-C8，不自动改单）。
          *
-         *     EV≤0 → ¥0；paper 一律 flat（红线，与组合引擎 flat 档同口径）；
-         *     live = ¼ fractional Kelly（f* = EV/(odds-1) 取 1/4）截断单注 cap%；
-         *     不足 1% 下限→竞彩最低注 ¥2 参与或跳过（人裁决，measure-09）。
-         *     串关注额=单关口径（传联合赔率/联合 EV，整注一个 Kelly，不分腿）。
+         *     EV≤0 → ¥0；paper 一律 flat；live = ¼ fractional Kelly × 收缩系数 +
+         *     ``evaluate_tax_cliff`` 免税硬帽截断（感知同计税组在途潜在最高奖金）。
          */
         post: operations["stake_advice_api_v1_stake_advice_post"];
         delete?: never;
@@ -3413,6 +3411,32 @@ export interface components {
             clv_se_last50?: number | null;
         };
         /**
+         * EndogenousFeaturesView
+         * @description PIT endogenous venue/travel/rest/referee discipline summary (v4 Ex-C9).
+         */
+        EndogenousFeaturesView: {
+            /** Venue Name */
+            venue_name?: string | null;
+            /** Stadium Cluster */
+            stadium_cluster?: string | null;
+            /** Away Travel Km */
+            away_travel_km?: number | null;
+            /** Home Rest Hours */
+            home_rest_hours?: number | null;
+            /** Away Rest Hours */
+            away_rest_hours?: number | null;
+            /** Rest Diff Hours */
+            rest_diff_hours?: number | null;
+            /** Referee Name */
+            referee_name?: string | null;
+            /** Referee Prior Matches */
+            referee_prior_matches?: number | null;
+            /** Referee Penalty Rate */
+            referee_penalty_rate?: number | null;
+            /** Referee Red Card Rate */
+            referee_red_card_rate?: number | null;
+        };
+        /**
          * Environment
          * @description Deployment environments the backend understands.
          * @enum {string}
@@ -3650,6 +3674,7 @@ export interface components {
             half_away_goals?: number | null;
             /** Result Void */
             result_void?: boolean | null;
+            endogenous_features?: components["schemas"]["EndogenousFeaturesView"] | null;
         };
         /**
          * ForwardCoverage
@@ -5715,6 +5740,7 @@ export interface components {
              * @default false
              */
             state_is_pre_sale_safe: boolean;
+            sales_volume_prior?: components["schemas"]["SalesVolumePriorView"] | null;
         };
         /**
          * PoolPeriodView
@@ -5746,6 +5772,7 @@ export interface components {
             effective_return_ratio?: number | null;
             /** Bonus Yuan */
             bonus_yuan?: number | null;
+            sales_volume_prior?: components["schemas"]["SalesVolumePriorView"] | null;
         };
         /**
          * PoolPickPayload
@@ -6318,6 +6345,22 @@ export interface components {
             items: components["schemas"]["ReviewQueueItemView"][];
         };
         /**
+         * SalesVolumePriorView
+         * @description 售前销量区间先验（Pre-G3 历史均值 + 高滚存温和加成）。
+         */
+        SalesVolumePriorView: {
+            /** Low Yuan */
+            low_yuan: number;
+            /** Median Yuan */
+            median_yuan: number;
+            /** High Yuan */
+            high_yuan: number;
+            /** Rollover Boost Factor */
+            rollover_boost_factor: number;
+            /** Source */
+            source: string;
+        };
+        /**
          * ScoreMatrixLabView
          * @description 单场深研室 7×7 ScoreMatrix、Skellam 净胜球分布与瀑布拆解视图。
          */
@@ -6465,7 +6508,7 @@ export interface components {
         };
         /**
          * StakeAdviceRequest
-         * @description 建议仓位输入（票 wb-06）：串关由调用方传联合赔率/联合 EV（整注口径）。
+         * @description 建议仓位输入（票 wb-06 / v4 Ex-C8）：串关由调用方传联合赔率/联合 EV。
          */
         StakeAdviceRequest: {
             mode: components["schemas"]["BetMode"];
@@ -6480,10 +6523,20 @@ export interface components {
              * @default 0.05
              */
             cap_fraction: number;
+            /**
+             * Same Group Existing Prize
+             * @default 0
+             */
+            same_group_existing_prize: number;
+            /**
+             * Shrinkage Factor
+             * @default 1
+             */
+            shrinkage_factor: number;
         };
         /**
          * StakeSuggestion
-         * @description 建议输出：注额 + 档位 + 理由（只读，不自动改单）。
+         * @description 建议输出：注额 + 档位 + 税阶硬帽 + 理由（只读，不自动改单）。
          */
         StakeSuggestion: {
             /** Stake */
@@ -6498,6 +6551,15 @@ export interface components {
              * @default false
              */
             capped: boolean;
+            /** Tax Free Cap */
+            tax_free_cap?: number | null;
+            /** Tax Zone */
+            tax_zone?: string | null;
+            /**
+             * Same Group Existing Prize
+             * @default 0
+             */
+            same_group_existing_prize: number;
             /** Reason */
             reason: string;
         };

@@ -519,6 +519,9 @@ erDiagram
     uniform_result_observations {
         INTEGER id PK
     }
+    venues {
+        TEXT venue_id PK
+    }
     version_transitions {
         INTEGER id PK
     }
@@ -604,6 +607,31 @@ erDiagram
 
 唯一键 `UNIQUE(`name`)`
 <!-- schema-doc:END:table:competitions -->
+<!-- schema-doc:BEGIN:table:venues -->
+#### `venues`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `venue_id` | TEXT | PK，NOT NULL |
+| `canonical_name` | TEXT | NOT NULL |
+| `home_team_canonical` | TEXT | — |
+| `competition` | TEXT | — |
+| `city` | TEXT | — |
+| `latitude` | REAL | NOT NULL |
+| `longitude` | REAL | NOT NULL |
+| `altitude_m` | REAL | NOT NULL，DEFAULT 0.0 |
+| `timezone` | TEXT | NOT NULL，DEFAULT 'UTC' |
+| `roof_type` | TEXT | NOT NULL，DEFAULT 'open' |
+| `surface` | TEXT | NOT NULL，DEFAULT 'grass' |
+| `stadium_cluster` | TEXT | NOT NULL |
+| `aliases_json` | TEXT | NOT NULL，DEFAULT '[]' |
+| `source` | TEXT | NOT NULL，DEFAULT 'registry' |
+| `updated_at` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`canonical_name`)`
+
+唯一键 `UNIQUE(`venue_id`)`
+<!-- schema-doc:END:table:venues -->
 <!-- schema-doc:BEGIN:table:fixtures -->
 #### `fixtures`
 

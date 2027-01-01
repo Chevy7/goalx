@@ -450,6 +450,7 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0913, PLR0915
                     salestop_utc=salestop_utc,
                     competition_tier=comp_tier,
                     kickoff_utc=ko_utc,
+                    league=row.competition,
                 ),
                 allow_soft_fallback=True,
             )

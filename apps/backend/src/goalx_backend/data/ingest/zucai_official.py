@@ -99,16 +99,11 @@ def fetch_current(
     client: httpx.Client, settings: Settings, *, stats: PoolSyncStats | None = None
 ) -> dict[str, Any]:
     """
-    当期响应（在售对阵 + 上期彩果）；success=false 抛 RuntimeError。
+    当期响应（在售对阵 + 上期彩果）；``sfc`` 硬失败，``jqc(94)``/``bqc(98)`` 逐面隔离。
 
-    两玩法各一请求后合并（2026-11-01 断供修复）：官方自 ~2026-07 起
-    ``param=90,0`` 不再下发 jqcMatch（4场进球 断供 4 个月根因），实测
-    ``param=94,0`` 独供其当期；sfc 仍 90,0 独供——按面择非空合并。
-    传入 stats 时逐面计 pages（调用点不再各自数请求）。
-
-    逐面隔离（correctness F1）：jqc 面硬失败（HTTP/网错/success=false）
-    降级为缺面继续合并 sfc——官方对 94 再做静默改版时 sfc 同步不陪葬，
-    缺账由消费侧 empty_markets 落；sfc 面失败维持硬失败（fail-loud）。
+    ``param=90,0`` 独供 sfc；``param=94,0`` 独供 jqc；``param=98,0`` 独供 bqc
+    （六场半全场，v4 Ex-C9）。任一辅助面（94/98）拉取失败均记告警按缺面降级，
+    绝不阻塞 90/另一面同步。
     """
     value_sfc = _fetch_current_face(client, settings, GAME_SFC, stats=stats)
     try:
@@ -116,10 +111,30 @@ def fetch_current(
     except (httpx.HTTPError, RuntimeError) as exc:
         logger.warning("zucai official 当期 jqc 面拉取失败，本拍按缺面合并: {}", exc)
         value_jqc = {}
+    try:
+        value_bqc = _fetch_current_face(client, settings, GAME_HTFT6, stats=stats)
+    except (httpx.HTTPError, RuntimeError) as exc:
+        logger.warning(
+            "zucai official 当期 bqc(98) 面拉取失败，本拍按缺面合并: {}", exc
+        )
+        value_bqc = {}
     merged = dict(value_sfc)
     jqc = cast("dict[str, Any]", value_jqc.get("jqcMatch") or {})
     if jqc.get("matchList"):
         merged["jqcMatch"] = jqc
+    jqc_last = cast("dict[str, Any]", jqc.get("lastPoolDraw") or {})
+    if jqc_last.get("lotteryDrawNum") and not (
+        cast("dict[str, Any]", merged.get("jqcMatch") or {}).get("lastPoolDraw")
+    ):
+        merged.setdefault("jqcMatch", {})["lastPoolDraw"] = jqc_last
+    bqc = cast("dict[str, Any]", value_bqc.get("bqcMatch") or {})
+    if bqc.get("matchList"):
+        merged["bqcMatch"] = bqc
+    bqc_last = cast("dict[str, Any]", bqc.get("lastPoolDraw") or {})
+    if bqc_last.get("lotteryDrawNum") and not (
+        cast("dict[str, Any]", merged.get("bqcMatch") or {}).get("lastPoolDraw")
+    ):
+        merged.setdefault("bqcMatch", {})["lastPoolDraw"] = bqc_last
     return merged
 
 
@@ -356,20 +371,35 @@ def parse_match_list(match_list: object) -> list[pool_store.PoolMatchInput]:
     return rows
 
 
+def _carryover_from_face(game: dict[str, Any]) -> float | None:
+    """Extract ``lastPoolDraw.poolBalanceAfterDraw`` carryover for on-sale periods."""
+    last = cast("dict[str, Any]", game.get("lastPoolDraw") or {})
+    return _money(last.get("poolBalanceAfterDraw") or last.get("poolBalanceAfterdraw"))
+
+
 def parse_current(value: dict[str, Any]) -> list[OfficialPeriod]:
     """
     当期响应 → 期次清单（纯函数）。
 
-    sfc 在售（有对阵）+ jqc 在售（开售发现）+ 上期彩果（lastPoolDraw 并
-    lastPoolDrawRj 任9 面）。
+    sfc(90) 在售 + jqc(94) 在售 + bqc(98/htft6) 在售 + 上期彩果（lastPoolDraw
+    并 lastPoolDrawRj 任9 面）。在售期次未开奖时自动携带上期滚存底数。
     """
     periods: list[OfficialPeriod] = []
+    for market, face_key in (
+        (MARKET_SFC, "sfcMatch"),
+        (MARKET_JQC, "jqcMatch"),
+        (MARKET_HTFT6, "bqcMatch"),
+    ):
+        face_obj = cast("dict[str, Any]", value.get(face_key) or {})
+        if not face_obj.get("matchList"):
+            continue
+        period = _period_from_game(market, face_obj)
+        if period.prize_tiers is None:
+            carryover = _carryover_from_face(face_obj)
+            if carryover is not None:
+                period.rollover_in = carryover
+        periods.append(period)
     sfc = cast("dict[str, Any]", value.get("sfcMatch") or {})
-    if sfc.get("matchList"):
-        periods.append(_period_from_game(MARKET_SFC, sfc))
-    jqc = cast("dict[str, Any]", value.get("jqcMatch") or {})
-    if jqc.get("matchList"):
-        periods.append(_period_from_game(MARKET_JQC, jqc))
     last = cast("dict[str, Any]", sfc.get("lastPoolDraw") or {})
     if last.get("lotteryDrawNum"):
         periods.append(
@@ -470,6 +500,13 @@ def _ingest_period(
             source=SOURCE,
             published_date=period.published_date,
         )
+    elif period.rollover_in is not None:
+        pool_store.seed_carryover_rollover_in(
+            conn,
+            pool_period_id,
+            period.rollover_in,
+            observed_at=stats.observed_at,
+        )
     if period.period_no not in stats.period_nos:
         stats.period_nos.append(period.period_no)
 
@@ -496,7 +533,11 @@ def sync_current(
     stats = PoolSyncStats(observed_at=datetime.now(UTC).isoformat(timespec="seconds"))
     value = fetch_current(client, settings, stats=stats)
     # 缺账（防断供 4 个月重演）：预期当期面空时留痕，晨检漂移项消费
-    for market, face_key in (("sfc", "sfcMatch"), ("jqc", "jqcMatch")):
+    for market, face_key in (
+        ("sfc", "sfcMatch"),
+        ("jqc", "jqcMatch"),
+        ("bqc", "bqcMatch"),
+    ):
         face = cast("dict[str, Any]", value.get(face_key) or {})
         if not face.get("matchList"):
             stats.empty_markets.append(market)

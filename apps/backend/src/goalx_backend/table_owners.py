@@ -8,6 +8,7 @@ OWNERS: dict[str, set[str]] = {
         "teams",
         "team_aliases",
         "competitions",
+        "venues",
         "match_codes",
         # 票 77：跨源场次映射物化（data/mapping.py）
         "source_match_links",
@@ -30,6 +31,7 @@ OWNERS: dict[str, set[str]] = {
         # （gold_repair 差分读 gold parquet；corpus_duckdb 建视图同族）
         "read_parquet",
         "json_each",  # SQLite table-valued parameter expansion in data readers
+        "pragma_table_list",  # SQLite table-valued schema catalog check in data/venues
         "evidence",  # separate append-only research ledger
         "odds_snapshots",
         "sale_statuses",

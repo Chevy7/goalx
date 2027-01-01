@@ -1554,20 +1554,28 @@ def fotmob_sync(
     *,
     settings: Settings | None = None,
     client: httpx.Client | None = None,
+    now: datetime | None = None,
 ) -> dict[str, object]:
-    """Supplemental FotMob expected lineup/injury/xG fetch + zero-network Silver."""
+    """Supplemental FotMob schedule auto-link + lineup/injury/xG fetch + Silver."""
     resolved = (
         settings if settings is not None else pkg_attr("get_settings", get_settings)()
     )
+    current = now if now is not None else datetime.now(UTC)
     store = CorpusStore(resolved.corpus_root)
-    sid_map: dict[str, str] = {}
+    schedule_dates: list[str] = []
     try:
-        with pkg_attr("task_conn", task_conn)() as conn:
-            sid_map = mapping.confirmed_external_links(
-                conn, "fotmob", at=datetime.now(UTC)
-            )
+        with pkg_attr("task_conn", task_conn)(resolved) as conn:
+            schedule_dates = mapping.unlinked_fotmob_schedule_dates(conn, at=current)
     except sqlite3.Error as exc:
-        logger.warning("fotmob link lookup degraded: {}", exc)
+        logger.warning("fotmob schedule date lookup degraded: {}", exc)
+    auto_link_stats: dict[str, int] = {
+        "linked": 0,
+        "ambiguous": 0,
+        "skipped_existing": 0,
+        "unmatched": 0,
+    }
+    match_ids: list[str] = []
+    sid_map: dict[str, str] = {}
     try:
         fm_datasets = (
             (fotmob.FOTMOB_PROVIDER, fotmob.EXPECTED_LINEUPS_DATASET),
@@ -1585,11 +1593,36 @@ def fotmob_sync(
                 if client is not None
                 else stack.enter_context(httpx.Client(verify=browser_ssl_context()))
             )
+            schedule_items: list[dict[str, str]] = []
+            if resolved.fotmob_enabled and schedule_dates:
+                for day_str in schedule_dates:
+                    try:
+                        schedule_items.extend(
+                            fotmob.fetch_daily_schedule(run_client, resolved, day_str)
+                        )
+                    except (httpx.HTTPError, ValueError) as exc:
+                        logger.warning(
+                            "fotmob schedule fetch degraded for {}: {}", day_str, exc
+                        )
+            try:
+                with pkg_attr("task_conn", task_conn)(resolved) as conn:
+                    if schedule_items:
+                        auto_link_stats = mapping.auto_link_fotmob_schedule(
+                            conn,
+                            schedule_items,
+                            now=current.isoformat(timespec="seconds"),
+                        )
+                        conn.commit()
+                    match_ids, sid_map = mapping.confirmed_fotmob_targets(
+                        conn, at=current
+                    )
+            except sqlite3.Error as exc:
+                logger.warning("fotmob link lookup/auto-link degraded: {}", exc)
             fetch_stats = fotmob.collect_match_details(
                 store,
                 resolved,
                 run_client,
-                sorted(sid_map),
+                match_ids,
                 sid_map=sid_map,
             )
         silver_report = fotmob.build_fotmob_silver(store, sid_map=sid_map)
@@ -1602,6 +1635,7 @@ def fotmob_sync(
             store, transitioned_datasets=transitioned
         )
         return {
+            "auto_link": auto_link_stats,
             "fetch": asdict(fetch_stats),
             "silver": asdict(silver_report),
         }

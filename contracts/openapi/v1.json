@@ -899,8 +899,8 @@
         "tags": [
           "bets"
         ],
-        "summary": "建议仓位(只读): 纸面 flat / 真金 ¼Kelly + 单注上限截断",
-        "description": "只读注额建议（票 wb-06，不自动改单）。\n\nEV≤0 → ¥0；paper 一律 flat（红线，与组合引擎 flat 档同口径）；\nlive = ¼ fractional Kelly（f* = EV/(odds-1) 取 1/4）截断单注 cap%；\n不足 1% 下限→竞彩最低注 ¥2 参与或跳过（人裁决，measure-09）。\n串关注额=单关口径（传联合赔率/联合 EV，整注一个 Kelly，不分腿）。",
+        "summary": "建议仓位(只读): 纸面 flat / 真金 ¼Kelly + 免税硬帽截断",
+        "description": "只读注额建议（票 wb-06 / v4 Ex-C8，不自动改单）。\n\nEV≤0 → ¥0；paper 一律 flat；live = ¼ fractional Kelly × 收缩系数 +\n``evaluate_tax_cliff`` 免税硬帽截断（感知同计税组在途潜在最高奖金）。",
         "operationId": "stake_advice_api_v1_stake_advice_post",
         "requestBody": {
           "content": {
@@ -8682,6 +8682,123 @@
         "title": "EdgeSourceFaceView",
         "description": "分来源账户行（edge-program 票 01）：分来源 P&L + CLV 滚动。\n\nclv 均值/标准误按场簇并一（票 13：同场多锚并成一场，跨场统计）。"
       },
+      "EndogenousFeaturesView": {
+        "properties": {
+          "venue_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Venue Name"
+          },
+          "stadium_cluster": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stadium Cluster"
+          },
+          "away_travel_km": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Away Travel Km"
+          },
+          "home_rest_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Home Rest Hours"
+          },
+          "away_rest_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Away Rest Hours"
+          },
+          "rest_diff_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rest Diff Hours"
+          },
+          "referee_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Referee Name"
+          },
+          "referee_prior_matches": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Referee Prior Matches"
+          },
+          "referee_penalty_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Referee Penalty Rate"
+          },
+          "referee_red_card_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Referee Red Card Rate"
+          }
+        },
+        "type": "object",
+        "title": "EndogenousFeaturesView",
+        "description": "PIT endogenous venue/travel/rest/referee discipline summary (v4 Ex-C9)."
+      },
       "Environment": {
         "type": "string",
         "enum": [
@@ -9358,6 +9475,16 @@
               }
             ],
             "title": "Result Void"
+          },
+          "endogenous_features": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EndogenousFeaturesView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -14624,6 +14751,16 @@
             "type": "boolean",
             "title": "State Is Pre Sale Safe",
             "default": false
+          },
+          "sales_volume_prior": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SalesVolumePriorView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -14734,6 +14871,16 @@
               }
             ],
             "title": "Bonus Yuan"
+          },
+          "sales_volume_prior": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SalesVolumePriorView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -16289,6 +16436,40 @@
         "title": "ReviewQueueView",
         "description": "待复核清单。"
       },
+      "SalesVolumePriorView": {
+        "properties": {
+          "low_yuan": {
+            "type": "number",
+            "title": "Low Yuan"
+          },
+          "median_yuan": {
+            "type": "number",
+            "title": "Median Yuan"
+          },
+          "high_yuan": {
+            "type": "number",
+            "title": "High Yuan"
+          },
+          "rollover_boost_factor": {
+            "type": "number",
+            "title": "Rollover Boost Factor"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "low_yuan",
+          "median_yuan",
+          "high_yuan",
+          "rollover_boost_factor",
+          "source"
+        ],
+        "title": "SalesVolumePriorView",
+        "description": "售前销量区间先验（Pre-G3 历史均值 + 高滚存温和加成）。"
+      },
       "ScoreMatrixLabView": {
         "properties": {
           "lam_home": {
@@ -16796,6 +16977,19 @@
             "exclusiveMinimum": 0.0,
             "title": "Cap Fraction",
             "default": 0.05
+          },
+          "same_group_existing_prize": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Same Group Existing Prize",
+            "default": 0.0
+          },
+          "shrinkage_factor": {
+            "type": "number",
+            "maximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Shrinkage Factor",
+            "default": 1.0
           }
         },
         "type": "object",
@@ -16806,7 +17000,7 @@
           "odds"
         ],
         "title": "StakeAdviceRequest",
-        "description": "建议仓位输入（票 wb-06）：串关由调用方传联合赔率/联合 EV（整注口径）。"
+        "description": "建议仓位输入（票 wb-06 / v4 Ex-C8）：串关由调用方传联合赔率/联合 EV。"
       },
       "StakeSuggestion": {
         "properties": {
@@ -16844,6 +17038,33 @@
             "title": "Capped",
             "default": false
           },
+          "tax_free_cap": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tax Free Cap"
+          },
+          "tax_zone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tax Zone"
+          },
+          "same_group_existing_prize": {
+            "type": "number",
+            "title": "Same Group Existing Prize",
+            "default": 0.0
+          },
           "reason": {
             "type": "string",
             "title": "Reason"
@@ -16856,7 +17077,7 @@
           "reason"
         ],
         "title": "StakeSuggestion",
-        "description": "建议输出：注额 + 档位 + 理由（只读，不自动改单）。"
+        "description": "建议输出：注额 + 档位 + 税阶硬帽 + 理由（只读，不自动改单）。"
       },
       "StakeTier": {
         "type": "string",

@@ -56,7 +56,7 @@ _MARKETS: tuple[Market, ...] = ("had", "hhad", "ttg", "crs", "hafu")
 _LOOKBACK = timedelta(minutes=15)
 
 
-def build_market_bundle(
+def build_market_bundle(  # noqa: PLR0913 - explicit market bundle metadata
     fixture_key: str,
     inputs: kernel_reads.KernelMarketInputs,
     *,
@@ -64,14 +64,31 @@ def build_market_bundle(
     salestop_utc: datetime | None = None,
     competition_tier: CompetitionLiquidityTier = "tier1",
     kickoff_utc: datetime | None = None,
+    league: str | None = None,
+    estimated_total: float | None = None,
 ) -> MarketQuotesBundle:
     """Convert ``kernel_reads.KernelMarketInputs`` into a ``MarketQuotesBundle``."""
+    from goalx_backend.modelling import priors as priors_mod  # noqa: PLC0415
+
+    # Estimate rough total goals from OU lines when caller omits estimated_total.
+    if estimated_total is not None:
+        tau_hint = estimated_total
+    elif inputs.quotes_ou:
+        tau_hint = sum(q.line for q in inputs.quotes_ou) / len(inputs.quotes_ou)
+    else:
+        tau_hint = 2.65
+    effective_league, rho_prior, kappa_prior = priors_mod.resolve_priors(
+        league, tau_hint, cutoff=decision_clock
+    )
     return MarketQuotesBundle(
         fixture_key=fixture_key,
         decision_clock=decision_clock,
         salestop_utc=salestop_utc,
         competition_tier=competition_tier,
         kickoff_utc=kickoff_utc,
+        league=effective_league,
+        prior=rho_prior,
+        kappa_prior=kappa_prior,
         quotes_1x2=tuple(
             Book1X2Quote(
                 bookmaker_id=q.bookmaker_id,
