@@ -65,13 +65,13 @@ _SRCT_ODDS_SILVER = "odds_change_event"
 _SRCT_UNIVERSE_SILVER = "fixture_universe"
 
 
-_SRCT_REMAT_CRON = "10 8 * * *"
+_SRCT_REMAT_CRON = "5 8 * * *"
 
 
-_GOLD_REBUILD_CRON = "40 8 * * *"
+_GOLD_REBUILD_CRON = "5 8 * * *"
 
 
-_SRCT_DEEP_SILVER_CRON = "55 8 * * *"
+_SRCT_DEEP_SILVER_CRON = "5 8 * * *"
 
 
 _PLAYER_IMPACT_REMAT_CRON = "5 8 * * *"

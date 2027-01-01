@@ -1689,7 +1689,7 @@ def test_each_tick_lists_plan_actual_time_category_and_counts() -> None:
     gold = _run_row(runs, "gold-rebuild")
     (tick,) = gold["ticks"]
     assert tick == {
-        "at": "2026-11-25T00:40:00+00:00",
+        "at": "2026-11-25T00:05:00+00:00",
         "ran_at": "2026-11-25T00:47:00+00:00",  # 最后一次尝试
         "outcome": "failed",  # 同拍先失败后让位：失败优先（既有判据）
         "category": "failed",
@@ -1704,7 +1704,7 @@ def test_each_tick_lists_plan_actual_time_category_and_counts() -> None:
     )
     (missed,) = _run_row(runs, "srct-remat")["ticks"]
     assert missed == {
-        "at": "2026-11-25T00:10:00+00:00",
+        "at": "2026-11-25T00:05:00+00:00",
         "ran_at": None,
         "outcome": "missed",
         "category": "missed",
@@ -1775,10 +1775,40 @@ def test_ledger_evidence_writes_per_tick_counts(tmp_path: Path) -> None:
     )
     (tick,) = remat["ticks"]
     assert (tick["at"], tick["ran_at"], tick["category"]) == (
-        "2026-11-25T00:10:00+00:00",
+        "2026-11-25T00:05:00+00:00",
         "2026-11-25T00:11:00+00:00",
         "success_zero_new",
     )
+
+
+def test_morning_0805_publications_at_080504_and_081320_succeed_in_runs_of_day() -> (
+    None
+):
+    """Ex-R1 Seam 1: 08:05 早间流在 08:05:04 与 08:13:20 建成落账必须归槽为 success。"""
+    runs = identity_ledger.runs_of_day(
+        evidence={
+            "srct-night": "2026-11-24T17:00:05+00:00",
+            "srct-remat": "2026-11-25T00:05:04+00:00",
+            "identity-reconcile": IDENTITY_FINAL,
+            "gold-rebuild": "2026-11-25T00:13:20+00:00",
+            "draw-results-sync": "2026-11-25T10:00:00+00:00",
+        },
+        day=DAY,
+        start=START,
+        end=END,
+        attempts={
+            "srct-remat": [("2026-11-25T00:05:04+00:00", "built", 15, 2)],
+            "identity-reconcile": [(IDENTITY_FINAL, "built", 10, 0)],
+            "gold-rebuild": [("2026-11-25T00:13:20+00:00", "built", 100, 2)],
+        },
+    )
+    assert runs["missed"] == []
+    for task_name in ("srct-remat", "gold-rebuild"):
+        row = _run_row(runs, task_name)
+        assert row["outcome"] == "success"
+        assert row["succeeded"] is True
+        assert row["ticks"][0]["at"] == "2026-11-25T00:05:00+00:00"
+        assert row["ticks"][0]["outcome"] == "built"
 
 
 def test_v3_ledger_reads_back_without_crashing(tmp_path: Path) -> None:

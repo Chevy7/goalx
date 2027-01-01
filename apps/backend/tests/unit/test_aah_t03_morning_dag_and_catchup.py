@@ -171,25 +171,43 @@ def test_schedule_registry_wires_morning_materialize_and_catchup_after(
     assert by_name["player-impact-remat"].cli is True
     assert by_name["player-impact-remat"].heavy is True
     assert by_name["player-impact-remat"].catchup is True
-    assert by_name["srct-deep-silver"].catchup_after == ("srct-remat",)
-    assert by_name["player-impact-remat"].catchup_after == ("srct-deep-silver",)
+    assert by_name["srct-deep-silver"].catchup_after == (
+        "morning-materialize",
+        "srct-remat",
+    )
+    assert by_name["player-impact-remat"].catchup_after == (
+        "morning-materialize",
+        "srct-deep-silver",
+    )
     assert by_name["identity-reconcile"].catchup_after == (
+        "morning-materialize",
         "srct-remat",
         "srct-deep-silver",
     )
     assert by_name["gold-rebuild"].catchup_after == (
+        "morning-materialize",
         "srct-remat",
         "srct-deep-silver",
         "player-impact-remat",
         "identity-reconcile",
     )
     assert by_name["identity-observe"].catchup_after == (
+        "morning-materialize",
         "srct-remat",
         "srct-deep-silver",
         "player-impact-remat",
         "identity-reconcile",
         "gold-rebuild",
     )
+
+    # Subset --only identity-reconcile,morning-materialize MUST order morning first
+    subset_sorted = schedules.topological_sort_catchup_jobs(
+        [jobs["identity-reconcile"], jobs["morning-materialize"]]
+    )
+    assert [j.key for j in subset_sorted] == [
+        "morning-materialize",
+        "identity-reconcile",
+    ]
 
 
 def _write_deep_silver_parquet(store: CorpusStore, *, sid: str = "9001") -> None:
@@ -301,8 +319,14 @@ def _write_gold_parquet_stub(corpus_root: Path, *, sid: str = "9001") -> None:
     gcon = duckdb.connect(":memory:")
     try:
         gcon.execute(
-            f"COPY (SELECT '{sid}'::VARCHAR AS sid) "
-            f"TO '{gold_dir / 'part-0.parquet'}' (FORMAT PARQUET)"
+            f"""
+            COPY (
+                SELECT '{sid}'::VARCHAR AS sid,
+                       TIMESTAMP '2026-12-30 15:00:00' AS kickoff,
+                       1550.0::DOUBLE AS elo_home_pre,
+                       'srct'::VARCHAR AS xg_source
+            ) TO '{gold_dir / "part-0.parquet"}' (FORMAT PARQUET)
+            """
         )
     finally:
         gcon.close()
@@ -851,3 +875,154 @@ def test_morning_materialize_reports_honest_mode_on_terminal_stage_issues(
     )
     assert result["mode"] == expected_mode
     assert result["mode"] != "completed"
+
+
+def _seed_day_d_observe_env(settings: Settings) -> None:
+    """Seed minimal Day D (2026-12-30) research face, Silver views & sync runs."""
+    rconn = db.connect_research(settings.research_db_path)
+    try:
+        rconn.execute(
+            "INSERT INTO jc_srct_catalog_state"
+            " (id, input_fingerprint, last_run_at, last_build_at, stats)"
+            " VALUES (1, 'fp', '2026-12-30T00:05:25+00:00',"
+            " '2026-12-30T00:05:25+00:00', ?)",
+            ('{"face_version": "jc_srct_catalog_v8"}',),
+        )
+        rconn.commit()
+    finally:
+        rconn.close()
+
+    store = CorpusStore(settings.corpus_root)
+    try:
+        _write_deep_silver_parquet(store, sid="9001")
+        dc_dir = store.silver_path("srct", "day_catalog")
+        dc_dir.mkdir(parents=True, exist_ok=True)
+        jc_dir = store.silver_path("jc", "jc_sp_change_event")
+        jc_dir.mkdir(parents=True, exist_ok=True)
+        dcon = duckdb.connect(":memory:")
+        try:
+            dcon.execute(
+                f"COPY (SELECT '9001'::VARCHAR AS sid, '英超'::VARCHAR AS league)"
+                f" TO '{dc_dir / 'part-0.parquet'}' (FORMAT PARQUET)"
+            )
+            dcon.execute(
+                f"COPY (SELECT 'had'::VARCHAR AS playtype, '0'::VARCHAR AS match_id"
+                f" WHERE FALSE) TO '{jc_dir / 'data.parquet'}' (FORMAT PARQUET)"
+            )
+        finally:
+            dcon.close()
+        store.record_night_summary(
+            {
+                "night_date": "2026-12-30",
+                "started_at": "2026-12-29T17:00:02+00:00",
+                "ended_at": "2026-12-29T17:20:00+00:00",
+                "stop_reason": "caught_up",
+                "dates_attempted": 1,
+                "dates_done": 1,
+                "dates_not_found": 0,
+                "pending_before": 1,
+                "pending_after": 0,
+                "requests": 10,
+                "raw_new": 2,
+                "parsed_ok": 2,
+                "bronze_repaired": 0,
+                "xg_matches": 1,
+                "parse_failed_count": 0,
+                "failed_count": 0,
+                "failed_json": "[]",
+                "budget_cap": 3000,
+            }
+        )
+    finally:
+        store.close()
+
+    conn = db.connect(settings.db_path)
+    try:
+        conn.execute(
+            """
+            INSERT INTO draw_sync_runs
+                (source, observed_at, business_dates, pages, fetched, imported,
+                 unchanged, unmatched, pending_manual, parse_version, created_at)
+            VALUES ('sporttery', '2026-12-30T10:00:00+00:00', '["2026-12-30"]', 1,
+                    5, 2, 3, 0, '[]', 'v1', '2026-12-30T10:00:00+00:00')
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_morning_materialize_0805_real_d_plus_1_identity_observe_green(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ex-R1 Seam 2: D 日 08:05 流建成落账后，次晨真实封账须 100% 绿灯归槽。"""
+    from goalx_backend.data import identity_ledger
+
+    settings = _make_settings(tmp_path)
+    _seed_day_d_observe_env(settings)
+
+    # Wire morning_materialize_run publishing at realistic 08:05:04 .. 08:13:20 CST
+    call_order: list[str] = []
+    saw_impact_in_gold: list[int] = []
+    real_observe = tasks.identity_observe_run
+    _install_morning_dag_fakes(monkeypatch, call_order, saw_impact_in_gold)
+    monkeypatch.setattr(tasks, "identity_observe_run", real_observe)
+
+    pub_timestamps = iter(
+        [
+            "2026-12-30T00:05:04+00:00",  # srct-remat @ 08:05:04 CST (< old 08:10!)
+            "2026-12-30T00:05:10+00:00",  # srct-deep-silver @ 08:05:10 CST
+            "2026-12-30T00:05:15+00:00",  # player-impact-remat @ 08:05:15 CST
+            "2026-12-30T00:05:25+00:00",  # morning identity-reconcile @ 08:05:25 CST
+            "2026-12-30T00:13:20+00:00",  # gold-rebuild @ 08:13:20 CST (< old 08:40!)
+        ]
+    )
+    monkeypatch.setattr(
+        publications,
+        "utc_now_iso",
+        lambda: next(pub_timestamps, "2026-12-30T05:15:12+00:00"),
+    )
+
+    day_d_result = tasks.morning_materialize_run(
+        settings=settings,
+        now=datetime(2026, 12, 30, 0, 14, tzinfo=UTC),
+    )
+    assert day_d_result["mode"] == "completed"
+
+    # Afternoon 13:15 CST (05:15 UTC) scheduled identity-reconcile beat on Day D
+    conn = db.connect(settings.db_path)
+    try:
+        publications.record_publication(
+            conn,
+            publications.IDENTITY_DATASET,
+            status=publications.STATUS_BUILT,
+            ran_at="2026-12-30T05:15:12+00:00",
+            inputs={"reads": 10, "new": 0},
+        )
+    finally:
+        conn.close()
+
+    # D+1 (2026-12-31 08:18 CST): run REAL identity_observe_run sealing Day D
+    d_plus_1_evidence = real_observe(
+        settings=settings,
+        now=datetime(2026, 12, 31, 0, 18, tzinfo=UTC),
+    )
+    assert d_plus_1_evidence["business_date"] == "2026-12-30"
+    assert d_plus_1_evidence["complete"] is True, d_plus_1_evidence.get("errors")
+    assert d_plus_1_evidence["gates"]["missed_required_runs"] == 0, d_plus_1_evidence[
+        "runs"
+    ]
+    assert all(v == 0 for v in d_plus_1_evidence["gates"].values()), d_plus_1_evidence[
+        "gates"
+    ]
+    assert identity_ledger.ledger_problems(d_plus_1_evidence) == []
+
+    run_by_task = {r["task"]: r for r in d_plus_1_evidence["runs"]["runs"]}
+    for task_name, expected_ran_at in (
+        ("srct-remat", "2026-12-30T00:05:04+00:00"),
+        ("gold-rebuild", "2026-12-30T00:13:20+00:00"),
+    ):
+        assert run_by_task[task_name]["outcome"] == "success"
+        assert run_by_task[task_name]["ticks"][0]["at"] == "2026-12-30T00:05:00+00:00"
+        assert run_by_task[task_name]["ticks"][0]["ran_at"] == expected_ran_at

@@ -421,13 +421,14 @@ _SRCT_SHIFT = DatasetSpec(
 
 _SRCT_PRE_SALESTOP_FASTLANE = DatasetSpec(
     name="srct-pre-salestop-fastlane",
-    cron="*/5 * * * *",
+    cron="5,10,20,25,35,40,50,55 * * * *",
     task=tasks.srct_pre_salestop_fastlane,
-    cli_help="临 SaleStop 60 分钟快车道尖锐盘 5 分钟微批采样（零候选零请求）",
+    cli_help="临 SaleStop 60 分钟快车道尖锐盘 5 分钟错峰微批采样（零候选零请求）",
     flow_help=(
-        "临 SaleStop 60 分钟快车道（*/5 无积压补跑）：仅筛选距有效 SaleStop "
-        "(0, 60]m ∧ on_sale ∧ confirmed ∧ 距上次收件 ≥4m 的在售场，经共享 "
-        "PRIORITY_LIVE 令牌桶刷新 1X2 与 AH/OU 决策页。"
+        "临 SaleStop 60 分钟快车道（非整刻 5 分钟错峰拍，避开 srct-shift 整刻双抓）："
+        "仅筛选距有效 SaleStop (0, 60]m ∧ on_sale ∧ confirmed ∧ 核心三市场 "
+        "(1x2/ah/ou) 未全齐或最老收件 ≥4m 的在售场，经共享 PRIORITY_LIVE "
+        "令牌桶刷新 1X2 与 AH/OU 决策页。"
     ),
     cli=False,
     resume=True,
@@ -437,12 +438,12 @@ _SRCT_PRE_SALESTOP_FASTLANE = DatasetSpec(
 
 _SRCT_REMAT = DatasetSpec(
     name="srct-remat",
-    cron="10 8 * * *",
+    cron="5 8 * * *",
     task=tasks.srct_remat_run,
     resume=False,  # 已并入 08:05 morning-materialize 六段顺序流（保留 CLI/--only）
     cli_help="源T silver增量物化(票11;水位+触及分区重写,零新工件秒级返回)",
     flow_help=(
-        "源T silver 增量物化（票 11）：夜班收口后 08:10 定拍，A 线参考链"
+        "源T silver 增量物化（票 11）：夜班收口后 08:05 定拍，A 线参考链"
         "（fixture_universe + odds_change_event）保鲜。\n\n"
         "odds 水位增量（触及分区重写，字节级=全量切片）；fixture/xg 门控"
         "全量；护栏命中（首跑/计数不平/版本漂移/夜班回补）自动全量兜底。"
@@ -460,10 +461,11 @@ _SRCT_REMAT = DatasetSpec(
 
 _GOLD_REBUILD = DatasetSpec(
     name="gold-rebuild",
-    cron="40 8 * * *",
+    cron="5 8 * * *",
     task=tasks.gold_rebuild,
     resume=False,  # 已并入 08:05 morning-materialize 六段顺序流（保留 --only）
     catchup_after=(
+        "morning-materialize",
         "srct-remat",
         "srct-deep-silver",
         "player-impact-remat",
@@ -472,9 +474,8 @@ _GOLD_REBUILD = DatasetSpec(
     cli_help="gold日频重算(misprice票03;market_quote保鲜+gold全量,晨检面兜底)",
     flow_help=(
         "gold 日频重算（misprice 票 03①）：market_quote 保鲜 + gold 全量。\n\n"
-        "remat 08:10 只物化 odds/fixture/xg——market_quote 曾停摆月余无红面"
-        "（ou_line_drift 对 10 月全缺，票 03④）。银段先重物化 market_quote"
-        "再重建 gold，08:40 定拍赶在 09:05 晨检 gold 新鲜度面前。"
+        "已并入 08:05 morning-materialize 六段顺序流：银段先重物化 market_quote "
+        "再重建 gold，赶在 09:05 晨检 gold 新鲜度面前。"
     ),
     cli=False,  # 手动路径走既有 gold-build/srct-market 命令（分步可控）
 )
@@ -499,7 +500,7 @@ _IDENTITY_RECONCILE = DatasetSpec(
     name="identity-reconcile",
     cron="15 13 * * *",
     task=tasks.identity_reconcile_run,
-    catchup_after=("srct-remat", "srct-deep-silver"),
+    catchup_after=("morning-materialize", "srct-remat", "srct-deep-silver"),
     cli_help="日页目录+身份面定拍(批4;在售发现进待核队列,指纹noop零写入)",
     flow_help=(
         "身份面定拍（srct-identity-repair 批 4 在售发现接线，spec story 6）：\n"
@@ -517,6 +518,7 @@ _IDENTITY_OBSERVE = DatasetSpec(
     task=tasks.identity_observe_run,
     resume=False,  # 已并入 08:05 morning-materialize 六段顺序流（保留 CLI/--only）
     catchup_after=(
+        "morning-materialize",
         "srct-remat",
         "srct-deep-silver",
         "player-impact-remat",
@@ -712,7 +714,7 @@ _CORE_BACKUP = DatasetSpec(
 
 _SRCT_DEEP_SILVER = DatasetSpec(
     name="srct-deep-silver",
-    cron="55 8 * * *",
+    cron="5 8 * * *",
     task=tasks.srct_deep_silver_run,
     cli_help="源T深层8表Silver零网络重物化（半场npxG/红牌分钟/首发身价/伤停等）",
     flow_help="源T 深层 8 张 Silver Parquet 零网络重物化（水位门控，子进程隔离）。",
@@ -726,7 +728,7 @@ _SRCT_DEEP_SILVER = DatasetSpec(
     heavy=True,
     resume=False,  # 已并入 08:05 morning-materialize 六段顺序流（保留 CLI/--only）
     catchup=True,
-    catchup_after=("srct-remat",),
+    catchup_after=("morning-materialize", "srct-remat"),
 )
 
 _PLAYER_IMPACT_REMAT = DatasetSpec(
@@ -749,7 +751,7 @@ _PLAYER_IMPACT_REMAT = DatasetSpec(
     heavy=True,
     resume=False,  # 已并入 08:05 morning-materialize 六段顺序流（保留 CLI/--only）
     catchup=True,
-    catchup_after=("srct-deep-silver",),
+    catchup_after=("morning-materialize", "srct-deep-silver"),
 )
 
 _POLYMARKET_SHADOW = DatasetSpec(

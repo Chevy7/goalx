@@ -125,14 +125,14 @@ def test_registry_pinned_to_full_batch() -> None:  # noqa: PLR0915 全量钉测�
     assert by_name["intel-collect"].cron == "40 10,22 * * *"
     assert by_name["scout-line"].cron == "50 10,22 * * *"
     assert by_name["srct-shift"].cron == "*/15 * * * *"
-    assert by_name["srct-remat"].cron == "10 8 * * *"
+    assert by_name["srct-remat"].cron == "5 8 * * *"
     # 批 4/5：早间拍并入 08:05 morning-materialize；13:15 保留午间开售波；
     # 观测面 08:50（standalone cron 保留，resume=False）
     assert by_name["identity-reconcile"].cron == "15 13 * * *"
     assert by_name["identity-observe"].cron == "50 8 * * *"
-    # 票 08：周一 08:05（srct-shift 08:00 拍尾后、remat 08:10 前，夜窗外）
+    # 票 08：周一 08:05（srct-shift 08:00 拍尾后，与早间组合流同点定拍）
     assert by_name["srct-tenure-sync"].cron == "5 8 * * 1"
-    assert by_name["gold-rebuild"].cron == "40 8 * * *"
+    assert by_name["gold-rebuild"].cron == "5 8 * * *"
     # 续修批 2d：周二 03:40（夜班采集窗内、无锚拍冲突）
     assert by_name["jc-silver-rebuild"].cron == "40 3 * * 2"
     # 票 03：每小时 :02/:32——错开 daily-capture 等整半点大拍，不同秒起跑抢写锁
@@ -261,12 +261,12 @@ def test_schedules_serve_list_pinned_golden() -> None:
         "srcb-collect": "40 10,22 * * *",
         "srct-night": "0 1 * * *",
         "srct-shift": "*/15 * * * *",
-        "srct-pre-salestop-fastlane": "*/5 * * * *",
-        "srct-remat": "10 8 * * *",
+        "srct-pre-salestop-fastlane": "5,10,20,25,35,40,50,55 * * * *",
+        "srct-remat": "5 8 * * *",
         "identity-reconcile": "15 13 * * *",
         "identity-observe": "50 8 * * *",
         "srct-tenure-sync": "5 8 * * 1",
-        "gold-rebuild": "40 8 * * *",
+        "gold-rebuild": "5 8 * * *",
         "jc-silver-rebuild": "40 3 * * 2",
         "weekly-refresh": "10 6 * * 1",
         "daily-wrap": "30 23 * * *",
@@ -288,7 +288,7 @@ def test_schedules_serve_list_pinned_golden() -> None:
         "monthly-read": "35 9 1 * *",
         "shadow-retrain": "35 10 * * *",
         "core-backup": "45 23 * * *",
-        "srct-deep-silver": "55 8 * * *",
+        "srct-deep-silver": "5 8 * * *",
         "player-impact-remat": "5 8 * * *",
         "polymarket-shadow": "*/15 * * * *",
         "fotmob-sync": "25 11,17,21 * * *",

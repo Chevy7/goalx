@@ -232,7 +232,9 @@ def fastlane_candidates(
     (a) 0 < (sale_stop_ms(kickoff_ms) - now_ms) <= window_ms (default 60m);
     (b) latest official Jingcai sale state as-of ``now`` is ``"on_sale"``;
     (c) ``SourceMatchLink`` (source='srct') is ``confirmed`` (skip candidate/unlinked);
-    (d) last sharp decision capture (``received``) is absent or ``>= min_age`` old.
+    (d) at least one full-time sharp decision market (``1x2``, ``ah``, ``ou``) is
+        missing a receipt for ``target.sid`` or the oldest of the three receipts
+        is ``>= min_age`` old.
     """
     now = now.astimezone(UTC)
     now_iso = now.isoformat()
@@ -274,10 +276,14 @@ def fastlane_candidates(
         fixture_receipts = receipts.get(fid, {})
         matching_times = [
             page.received
-            for market, page in fixture_receipts.items()
-            if market in MARKETS and page.target.sid == target.sid
+            for market in MARKETS
+            if (page := fixture_receipts.get(market)) is not None
+            and page.target.sid == target.sid
         ]
-        if matching_times and (now - max(matching_times)) < min_age:
+        if (
+            len(matching_times) == len(MARKETS)
+            and (now - min(matching_times)) < min_age
+        ):
             continue
         selected.append(target)
     return sorted(selected, key=lambda t: (t.cutoff, t.kickoff, t.fid))

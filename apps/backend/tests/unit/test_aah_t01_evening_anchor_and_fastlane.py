@@ -346,6 +346,7 @@ def _seed_prior_receipt(
     ko_utc: datetime,
     confirmed_at: datetime,
     received_at: datetime,
+    markets: tuple[ds.Market, ...] = ("1x2",),
 ) -> None:
     target = ds.Target(
         fid=fid,
@@ -355,30 +356,63 @@ def _seed_prior_receipt(
         cutoff=datetime(2026, 12, 31, 14, 0, tzinfo=UTC),  # 22:00 CST SaleStop
         teams=(home, away, "英超"),
     )
-    page = ds.Page(
-        target=target,
-        market="1x2",
-        requested=received_at - timedelta(seconds=1),
-        received=received_at,
-        published=received_at,
-        digest="a" * 64,
-        ref=f"srct/odds_1x2d/{sid}@decision.js",
-        prices=(ds.Price(bookmaker="srct:1x2:177", values=(2.0, 3.4, 3.6)),),
-    )
-    ok = ds.publish(db, page, lambda: received_at)
-    assert ok is True
+    ref_by_market: dict[ds.Market, str] = {
+        "1x2": f"srct/odds_1x2d/{sid}@decision.js",
+        "ah": f"srct/odds_ah/{sid}@decision.xml",
+        "ou": f"srct/odds_ou/{sid}@decision.xml",
+        "ht_ah": f"srct/odds_ht_ah/{sid}@decision.xml",
+        "ht_ou": f"srct/odds_ht_ou/{sid}@decision.xml",
+    }
+    book_by_market: dict[ds.Market, str] = {
+        "1x2": "srct:1x2:177",
+        "ah": "srct:ah:23",
+        "ou": "srct:ou:23",
+        "ht_ah": "srct:ht_ah:23",
+        "ht_ou": "srct:ht_ou:23",
+    }
+    for market in markets:
+        page = ds.Page(
+            target=target,
+            market=market,
+            requested=received_at - timedelta(seconds=1),
+            received=received_at,
+            published=received_at,
+            digest="a" * 64,
+            ref=ref_by_market[market],
+            prices=(
+                ds.Price(bookmaker=book_by_market[market], values=(2.0, 3.4, 3.6)),
+            ),
+        )
+        ok = ds.publish(db, page, lambda: received_at)
+        assert ok is True
 
 
 def test_fastlane_dataset_registered_in_process_no_catchup() -> None:
+    from apscheduler.triggers.cron import CronTrigger
+
     jobs = schedules.build_jobs()
     assert "srct-pre-salestop-fastlane" in jobs
     job = jobs["srct-pre-salestop-fastlane"]
-    assert job.cron == "*/5 * * * *"
+    assert job.cron == "5,10,20,25,35,40,50,55 * * * *"
     assert job.timezone == "Asia/Shanghai"
     assert job.catchup is False
     assert job.heavy is False
     assert "srct-pre-salestop-fastlane" in datasets._NO_CATCHUP_DATASETS
     assert "srct-pre-salestop-fastlane" in schedules.RESUME_DEPLOYMENTS
+
+    # Verify non-quarter-hour stagger: zero overlap with srct-shift (*/15)
+    trigger = CronTrigger.from_crontab(job.cron, timezone=BEIJING)
+    cursor = datetime(2026, 12, 31, 21, 0, 0, tzinfo=BEIJING) - timedelta(seconds=1)
+    prev: datetime | None = None
+    fired_minutes: list[int] = []
+    for _ in range(8):
+        nxt = trigger.get_next_fire_time(prev, cursor)
+        assert nxt is not None
+        fired_minutes.append(nxt.minute)
+        prev = nxt
+        cursor = nxt + timedelta(seconds=1)
+    assert fired_minutes == [5, 10, 20, 25, 35, 40, 50, 55]
+    assert set(fired_minutes).isdisjoint({0, 15, 30, 45})
 
 
 def _seed_fastlane_board(
@@ -437,6 +471,7 @@ def _seed_fastlane_board(
         ko_utc=ko_tonight,
         confirmed_at=receipt_old - timedelta(hours=2),
         received_at=receipt_fresh,
+        markets=ds.MARKETS,
     )
 
     # 1 extra in-window confirmed fixture with stopped sale_state -> skip
@@ -663,3 +698,150 @@ def test_fastlane_priority_live_preempts_backfill_under_30pm_ceiling(
         rate_limit.PRIORITY_LIVE: 4,
         rate_limit.PRIORITY_BACKFILL: 1,
     }
+
+
+def test_fastlane_refetches_partial_or_mixed_age_markets_skips_when_all_three_fresh(
+    tmp_path: Path,
+) -> None:
+    """Ex-R1 Seam 2: 残缺或任一市场超龄时保留补抓；三市均 <4m 时 0 请求跳过。"""
+    settings = _fastlane_settings(tmp_path)
+    from goalx_backend.db import connect as db_connect
+    from goalx_backend.db import migrate
+
+    conn = db_connect(settings.db_path)
+    migrate(conn)
+    now_utc = datetime(2026, 12, 31, 13, 20, 0, tzinfo=UTC)  # 21:20 CST
+    ko_utc = datetime(2026, 12, 31, 19, 0, 0, tzinfo=UTC)
+    fresh_at = now_utc - timedelta(seconds=90)  # 21:18:30 CST (< 4m)
+    stale_at = now_utc - timedelta(minutes=5)  # 21:15:00 CST (>= 4m)
+    confirmed_at = stale_at - timedelta(hours=2)
+
+    # Case 1: only 1x2 fresh (ah & ou missing after transient timeout) -> MUST select
+    fid_partial, h1, a1 = _seed_fastlane_fixture(
+        conn,
+        tag="PARTIAL",
+        business_date="2026-12-31",
+        code="周四101",
+        ko_utc=ko_utc,
+        sid="891001",
+        confirmed=True,
+        sale_state="on_sale",
+        obs_at=stale_at,
+    )
+    _seed_prior_receipt(
+        conn,
+        fid=fid_partial,
+        sid="891001",
+        home=h1,
+        away=a1,
+        ko_utc=ko_utc,
+        confirmed_at=confirmed_at,
+        received_at=fresh_at,
+        markets=("1x2",),
+    )
+
+    # Case 2: 1x2 & ah fresh, but ou is 5m old -> MUST select (min age = 5m >= 4m)
+    fid_mixed, h2, a2 = _seed_fastlane_fixture(
+        conn,
+        tag="MIXED",
+        business_date="2026-12-31",
+        code="周四102",
+        ko_utc=ko_utc,
+        sid="891002",
+        confirmed=True,
+        sale_state="on_sale",
+        obs_at=stale_at,
+    )
+    _seed_prior_receipt(
+        conn,
+        fid=fid_mixed,
+        sid="891002",
+        home=h2,
+        away=a2,
+        ko_utc=ko_utc,
+        confirmed_at=confirmed_at,
+        received_at=stale_at,
+        markets=("ou",),
+    )
+    _seed_prior_receipt(
+        conn,
+        fid=fid_mixed,
+        sid="891002",
+        home=h2,
+        away=a2,
+        ko_utc=ko_utc,
+        confirmed_at=confirmed_at,
+        received_at=fresh_at,
+        markets=("1x2", "ah"),
+    )
+
+    # Case 3 (adjacent boundary): all three (1x2, ah, ou) fresh at 90s -> MUST skip
+    fid_all_fresh, h3, a3 = _seed_fastlane_fixture(
+        conn,
+        tag="ALLFRESH",
+        business_date="2026-12-31",
+        code="周四103",
+        ko_utc=ko_utc,
+        sid="891003",
+        confirmed=True,
+        sale_state="on_sale",
+        obs_at=stale_at,
+    )
+    _seed_prior_receipt(
+        conn,
+        fid=fid_all_fresh,
+        sid="891003",
+        home=h3,
+        away=a3,
+        ko_utc=ko_utc,
+        confirmed_at=confirmed_at,
+        received_at=fresh_at,
+        markets=ds.MARKETS,
+    )
+
+    candidates = ds.fastlane_candidates(conn, now_utc)
+    assert [t.sid for t in candidates] == ["891001", "891002"]
+
+    # Fulfill remaining markets so all 3 fixtures have all 3 fresh -> 0 HTTP requests
+    _seed_prior_receipt(
+        conn,
+        fid=fid_partial,
+        sid="891001",
+        home=h1,
+        away=a1,
+        ko_utc=ko_utc,
+        confirmed_at=confirmed_at,
+        received_at=fresh_at,
+        markets=("ah", "ou"),
+    )
+    _seed_prior_receipt(
+        conn,
+        fid=fid_mixed,
+        sid="891002",
+        home=h2,
+        away=a2,
+        ko_utc=ko_utc,
+        confirmed_at=confirmed_at,
+        received_at=fresh_at,
+        markets=("ou",),
+    )
+    conn.commit()
+    conn.close()
+
+    http_calls = 0
+
+    def _forbid_http(_req: httpx.Request) -> httpx.Response:
+        nonlocal http_calls
+        http_calls += 1
+        return httpx.Response(500)
+
+    with httpx.Client(transport=httpx.MockTransport(_forbid_http)) as client:
+        summary = tasks.srct_pre_salestop_fastlane(
+            settings=settings,
+            client=client,
+            now_fn=lambda: now_utc,
+            sleeper=lambda _s: None,
+        )
+    assert summary["candidates"] == 0
+    assert summary["requests"] == 0
+    assert http_calls == 0
