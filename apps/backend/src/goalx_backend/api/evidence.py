@@ -489,15 +489,21 @@ async def ask_analyst(fixture_id: int, request: Request, db: DbDep) -> Response:
     if intels:
         try:
             model_name = await anyio.to_thread.run_sync(resolve_ask_model, db, settings)
-        except LlmBudgetExceeded as exc:
+        except LlmBudgetExceeded:
             return JSONResponse(
                 status_code=429,
-                content={"detail": str(exc), "error_code": "BUDGET_EXCEEDED"},
+                content={
+                    "detail": "本月 LLM 预算已达上限，追问暂不可用",
+                    "error_code": "BUDGET_EXCEEDED",
+                },
             )
-        except LlmKeyMissing as exc:
+        except LlmKeyMissing:
             return JSONResponse(
                 status_code=503,
-                content={"detail": str(exc), "error_code": "LLM_KEY_MISSING"},
+                content={
+                    "detail": "未配置 LLM API 密钥，追问暂不可用",
+                    "error_code": "LLM_KEY_MISSING",
+                },
             )
     return StreamingResponse(
         ask_analyst_events(
