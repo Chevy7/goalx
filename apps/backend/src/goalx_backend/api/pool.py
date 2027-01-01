@@ -40,9 +40,8 @@ from goalx_backend.betting.pool_strategy import (
 )
 from goalx_backend.data import pool as pool_store
 from goalx_backend.data.ingest import zucai_official
-from goalx_backend.data.pool import PoolMatchView
+from goalx_backend.data.pool import PoolMatchView, evaluate_pool_regime
 from goalx_backend.db import utc_now_iso
-from goalx_backend.evaluation.pricing_confirmation import evaluate_pool_regime
 from goalx_backend.models import IsoTimestamp
 
 router = APIRouter(tags=["pool"])

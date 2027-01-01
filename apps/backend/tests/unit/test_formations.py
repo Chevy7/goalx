@@ -1312,14 +1312,27 @@ def test_e2e_bronze_silver_derive_s7_one_beat(tmp_path: Path) -> None:
         ],
     )
     # S7 锚：hist E0 一场（窗内，英文名与源T 枚举一致 → 教练面可解析）
-    conn.execute(
-        """
-        INSERT INTO hist_matches
-            (competition, season, match_date, home_team, away_team, fthg, ftag,
-             ftr, psc_home, psc_draw, psc_away, referee)
-        VALUES ('E0', '1617', '2016-08-11', 'Jia FC', 'Yi FC', 2, 1, 'H',
-                2.0, 3.5, 4.0, 'Ref A')
-        """
+    from goalx_backend.data import results as rs_store
+
+    rs_store.upsert_hist_matches(
+        conn,
+        [
+            {
+                **dict.fromkeys(rs_store._HIST_REQUIRED),
+                "competition": "E0",
+                "season": "1617",
+                "match_date": "2016-08-11",
+                "home_team": "Jia FC",
+                "away_team": "Yi FC",
+                "fthg": 2,
+                "ftag": 1,
+                "ftr": "H",
+                "psc_home": 2.0,
+                "psc_draw": 3.5,
+                "psc_away": 4.0,
+                "referee": "Ref A",
+            }
+        ],
     )
     conn.commit()
     duck_con = corpus_duckdb.connect(

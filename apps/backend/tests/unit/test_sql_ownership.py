@@ -16,7 +16,7 @@ INFRA = {
     "migrations.py",
     "export_schema_doc.py",
     "storage_schemas.py",
-    "storage_migration_v2.py",
+    "storage_cutover.py",
     "storage_backup.py",
 }
 TABLE = re.compile(

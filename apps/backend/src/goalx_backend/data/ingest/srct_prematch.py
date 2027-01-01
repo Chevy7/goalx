@@ -349,6 +349,7 @@ def run_prematch_beats(  # noqa: PLR0913 接缝集与当期班拍同构（防封
                         "payload": payload,
                     }
                 ],
+                shard_monthly=True,
             )
             stats.parsed_ok += 1
             stats.beats += 1

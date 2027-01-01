@@ -720,10 +720,22 @@ class TestPersistBridge:
     """落库：链接/队列/账三表 + runs append-only（研究库 v3）。"""
 
     def test_persist_writes_tables(self, tmp_path: Path) -> None:
+        from apps.backend.tests.conftest import seed_retired_archive_tables
+
         from goalx_backend.db import connect_research
 
         result = bridge.build_bridge(_fixture_pair(), _snap_pair(), {}, {})
         conn = connect_research(tmp_path / "research.db")
+        seed_retired_archive_tables(
+            conn,
+            (
+                "tm_club_links",
+                "tm_club_bridge_queue",
+                "tm_player_links",
+                "tm_player_bridge_queue",
+                "tm_player_bridge_runs",
+            ),
+        )
         bridge.persist_bridge(conn, result, parse_version="test_v1")
         n_links = conn.execute("SELECT COUNT(*) AS n FROM tm_player_links").fetchone()
         assert n_links is not None

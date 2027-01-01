@@ -43,6 +43,11 @@ class RateSpec:
             raise ValueError("window_seconds must be > 0")
 
     @property
+    def amount(self) -> int:
+        """Backward-compatible alias for ``limit`` (legacy ``limits`` API)."""
+        return self.limit
+
+    @property
     def interval_ms(self) -> int:
         """Window duration in integer milliseconds (>= 1)."""
         return max(1, round(self.window_seconds * 1000.0))
@@ -87,6 +92,11 @@ class SlidingWindowLimiter:
             wait_ms = bucket.waiting(item)
             ms = int(wait_ms) if isinstance(wait_ms, int) else 5
             return False, max(float(ms) / 1000.0, 0.005)
+
+    def hit(self, spec: RateSpec) -> bool:
+        """Backward-compatible single-shot check returning ``True`` if allowed."""
+        allowed, _ = self.try_hit(spec)
+        return allowed
 
 
 def default_limiter(

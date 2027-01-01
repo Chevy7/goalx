@@ -212,7 +212,7 @@ def test_lockfree_reader_succeeds_under_cross_process_duckdb_write_lock(
                 f"SELECT count(*) FROM {srct_silver.FIXTURE_DATASET}"
             ).fetchone()
             assert row == (2,)
-            assert corpus_duckdb.hist_matches_count(con) == 0
+            assert corpus_duckdb.hist_matches_count(con) is None
             with pytest.raises(duckdb.Error, match=r"(?i)read[- ]?only"):
                 con.execute("CREATE TABLE goalx._should_fail (id INT)")
         # tasks.corpus_anchor (used by POST /api/v1/draw-sync/run) is also lock-free.

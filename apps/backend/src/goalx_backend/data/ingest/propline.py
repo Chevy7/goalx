@@ -45,6 +45,7 @@ from goalx_backend.data.ingest.oddsapi import (
 )
 from goalx_backend.data.leagues import LEAGUE_TO_FD
 from goalx_backend.db import atomic, utc_now_iso
+from goalx_backend.errors import GoalxError
 from goalx_backend.models import (
     ObservationInput,
     ObservationPurpose,
@@ -65,8 +66,10 @@ _HTTP_NOT_FOUND = 404
 _HTTP_TOO_MANY_REQUESTS = 429
 
 
-class ProplineBudgetExceeded(RuntimeError):
+class ProplineBudgetExceeded(GoalxError, RuntimeError):
     """Raised when the PropLine daily request guard would blow the budget."""
+
+    default_http_status = 429
 
 
 def parse_events(

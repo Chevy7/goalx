@@ -239,7 +239,8 @@ def test_anchor_run_places_flat_singles_and_idempotent_rerun(
     assert stats["bets"] == 3
     assert stats["gate_rejected"] == 0
     rows = db.execute(
-        "SELECT stake, strategy_version, price_source, market_code, locked_odds"
+        "SELECT ROUND(stake_cents / 100.0, 2) AS stake, strategy_version,"
+        " price_source, market_code, locked_odds"
         " FROM bets b JOIN bet_legs l ON l.bet_id = b.id"
         " WHERE b.strategy_version = 'auto-v2'"
     ).fetchall()
@@ -338,8 +339,8 @@ def test_migration_v43_idempotent(db: sqlite3.Connection) -> None:
     from goalx_backend.db import migrate
 
     version = migrate(db)
-    assert version == 80
-    assert migrate(db) == 80  # 同版本重跑零效果
+    assert version == 2
+    assert migrate(db) == 2  # 同版本重跑零效果
     assert db.execute("SELECT COUNT(*) c FROM auto_paper_runs").fetchone()["c"] == 0
 
 
@@ -391,7 +392,9 @@ def test_retired_v1_history_still_settles_and_ledgers(db: sqlite3.Connection) ->
     settled = run_settlement(db)
     assert settled["won"] >= 1  # 主胜 2:0 → had h 中
     row = db.execute(
-        "SELECT status, payout, profit, strategy_version FROM bets WHERE id = ?",
+        "SELECT status, ROUND(payout_cents / 100.0, 2) AS payout,"
+        " ROUND(profit_cents / 100.0, 2) AS profit, strategy_version"
+        " FROM bets WHERE id = ?",
         (bet_id,),
     ).fetchone()
     assert row["status"] == "won"
@@ -572,7 +575,8 @@ def test_live_paper_singles_walk_tax_free_sizing(db: sqlite3.Connection) -> None
     stats = probes.run_auto_v2(db, run_at=RUN_AT, anchor_label=ANCHOR)
     assert stats["bets"] == 1
     row = db.execute(
-        "SELECT stake FROM bets WHERE strategy_version = 'auto-v2'"
+        "SELECT ROUND(stake_cents / 100.0, 2) AS stake FROM bets "
+        "WHERE strategy_version = 'auto-v2'"
     ).fetchone()
     assert row["stake"] == pytest.approx(min(2.0, tax_free_stake_cap(odds)))
     assert row["stake"] == pytest.approx(2.0)  # 今日口径：守卫 no-op

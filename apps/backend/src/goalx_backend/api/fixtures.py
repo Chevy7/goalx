@@ -8,6 +8,7 @@ import sqlite3
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from datetime import date as date_
+from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -21,7 +22,14 @@ from goalx_backend.api.polymarket import (
     build_fixture_synthesis_view,
     build_shadow_market_views,
 )
-from goalx_backend.betting import decision, parlay_optimizer, pool_strategy, saleable
+from goalx_backend.betting import (
+    bucket_face,
+    decision,
+    live_pricing,
+    parlay_optimizer,
+    pool_strategy,
+    saleable,
+)
 from goalx_backend.betting import store as bt_store
 from goalx_backend.config import Settings, get_settings
 from goalx_backend.data import (
@@ -34,6 +42,7 @@ from goalx_backend.data import (
     today,
 )
 from goalx_backend.data import fixtures as fx_store
+from goalx_backend.data import polymarket_replay as pmr
 from goalx_backend.data import pool as pool_store
 from goalx_backend.data.ingest import polymarket as pm
 from goalx_backend.data.leagues import (
@@ -62,8 +71,6 @@ from goalx_backend.data.today import (
 )
 from goalx_backend.db import atomic
 from goalx_backend.db import connect as db_connect
-from goalx_backend.evaluation import bucket_face, live_pricing
-from goalx_backend.evaluation import polymarket_replay as pmr
 from goalx_backend.markets import SELECTIONS
 from goalx_backend.modelling import calibrated, team_align
 from goalx_backend.modelling.forecast import (
@@ -259,6 +266,18 @@ def _filter_rows_by_venue(
     ]
 
 
+def _db_file_sig(path: Path) -> str:
+    """Cheap stat signature covering main SQLite file and its WAL sidecar."""
+    parts: list[str] = []
+    for candidate in (path, path.with_name(f"{path.name}-wal")):
+        try:
+            st = candidate.stat()
+            parts.append(f"{st.st_mtime_ns}:{st.st_size}")
+        except OSError:
+            parts.append("x")
+    return "/".join(parts)
+
+
 def _live_today_cache_key(
     db: sqlite3.Connection,
     settings: Settings,
@@ -269,9 +288,17 @@ def _live_today_cache_key(
     normalized_leagues: tuple[str, ...],
     include_all_markets: bool,
 ) -> today.LiveTodayCacheKey:
+    data_version = int(db.execute("PRAGMA data_version").fetchone()[0])
     namespace = (
         f"{settings.db_path.resolve(strict=False)}|"
-        f"{settings.corpus_root.resolve(strict=False)}"
+        f"{settings.research_db_path.resolve(strict=False)}|"
+        f"{settings.corpus_root.resolve(strict=False)}|"
+        f"{settings.calibration_artifact_path or ''}"
+    )
+    wm_cache_key = (
+        f"{namespace}|dv={data_version}|tc={db.total_changes}"
+        f"|ws={_db_file_sig(settings.db_path)}"
+        f"|rs={_db_file_sig(settings.research_db_path)}"
     )
 
     def _probe_watermarks() -> tuple[str, ...]:
@@ -296,7 +323,7 @@ def _live_today_cache_key(
         )
 
     sporttery_wm, srct_wm, pub_gen, id_wm, val_ver = today.cached_today_watermarks(
-        namespace, _probe_watermarks
+        wm_cache_key, _probe_watermarks
     )
     return today.LiveTodayCacheKey(
         namespace=namespace,
@@ -729,6 +756,7 @@ def set_manual_join(
         db, fixture_id, payload.event_id, payload.sport_key, "manual"
     )
     db.commit()
+    today.invalidate_today_watermarks()
     return {"status": "joined", "method": "manual"}
 
 

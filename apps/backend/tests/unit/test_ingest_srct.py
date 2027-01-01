@@ -1541,7 +1541,10 @@ def test_bronze_repair_after_loss_zero_refetch(tmp_path: Path) -> None:
     """kill 落在 raw 落盘后、bronze 追加前：次跑本地重解析回补，零重抓。"""
     _collect(tmp_path, *_transport_spy(), jitter=None)
     store = CorpusStore(_settings(tmp_path).corpus_root)
-    store.bronze_path("srct", "odds_1x2d").unlink()  # 模拟 bronze 丢失
+    for shard in store.bronze_path("srct", "odds_1x2d").parent.glob(
+        "odds_1x2d*.ndjson.gz"
+    ):
+        shard.unlink()  # 模拟 bronze 丢失
 
     def no_network(_: httpx.Request) -> httpx.Response:
         raise AssertionError("回补不应重抓")
@@ -1957,9 +1960,15 @@ def test_backfill_detail_lineups_batches_appends(
     orig_append = store.append_bronze
     batch_sizes: list[int] = []
 
-    def _record(provider: str, dataset: str, rows: list[dict[str, object]]) -> int:
+    def _record(
+        provider: str,
+        dataset: str,
+        rows: list[dict[str, object]],
+        *,
+        shard_monthly: bool = False,
+    ) -> int:
         batch_sizes.append(len(rows))
-        return orig_append(provider, dataset, rows)
+        return orig_append(provider, dataset, rows, shard_monthly=shard_monthly)
 
     monkeypatch.setattr(store, "append_bronze", _record)
     try:
@@ -1985,11 +1994,17 @@ def test_backfill_detail_lineups_crash_midway_idempotent(
     orig_append = store.append_bronze
     calls = {"n": 0}
 
-    def _flaky(provider: str, dataset: str, rows: list[dict[str, object]]) -> int:
+    def _flaky(
+        provider: str,
+        dataset: str,
+        rows: list[dict[str, object]],
+        *,
+        shard_monthly: bool = False,
+    ) -> int:
         calls["n"] += 1
         if calls["n"] == 2:
             raise OSError("gzip member truncated (simulated crash window)")
-        return orig_append(provider, dataset, rows)
+        return orig_append(provider, dataset, rows, shard_monthly=shard_monthly)
 
     monkeypatch.setattr(store, "append_bronze", _flaky)
     with pytest.raises(OSError, match="truncated"):
@@ -2751,7 +2766,10 @@ def test_cached_raw_bronze_repair_uses_ledger_fetch_time(
     fresh = store.read_bronze("srct", "odds_1x2d")
     assert len(fresh) == 4
     assert all(r["fetched_at"] != seen_at for r in fresh)  # 新抓=当拍真实时钟
-    store.bronze_path("srct", "odds_1x2d").unlink()  # 模拟 bronze 丢失
+    for shard in store.bronze_path("srct", "odds_1x2d").parent.glob(
+        "odds_1x2d*.ndjson.gz"
+    ):
+        shard.unlink()  # 模拟 bronze 丢失
     store.close()
 
     def no_network(_: httpx.Request) -> httpx.Response:

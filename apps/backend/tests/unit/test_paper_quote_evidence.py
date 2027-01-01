@@ -357,9 +357,9 @@ def test_settled_denominator_gates_manual_research(tmp_path: Path) -> None:
         ]
         for bet_id, mode, source in rows:
             conn.execute(
-                "INSERT INTO bets (id, mode, market_kind, purchased, stake,"
-                " created_at, status, profit, settled_at, price_source)"
-                " VALUES (?, ?, 'fixed', 1, 2, ?, 'won', 1, ?, ?)",
+                "INSERT INTO bets (id, mode, market_kind, purchased, stake_cents,"
+                " created_at, status, profit_cents, settled_at, price_source)"
+                " VALUES (?, ?, 'fixed', 1, 200, ?, 'won', 100, ?, ?)",
                 (bet_id, mode, now, now, source),
             )
             conn.execute(

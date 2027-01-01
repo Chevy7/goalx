@@ -37,13 +37,24 @@ def _hist(
 def _seed_hist(
     conn: sqlite3.Connection, rows: list[tuple[str, str, str, str, str, int, int, str]]
 ) -> None:
-    conn.executemany(
-        """
-        INSERT INTO hist_matches
-            (competition, season, match_date, home_team, away_team, fthg, ftag, ftr)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        rows,
+    from goalx_backend.data import results as rs_store
+
+    rs_store.upsert_hist_matches(
+        conn,
+        [
+            {
+                **dict.fromkeys(rs_store._HIST_REQUIRED),
+                "competition": comp,
+                "season": season,
+                "match_date": day,
+                "home_team": home,
+                "away_team": away,
+                "fthg": hg,
+                "ftag": ag,
+                "ftr": ftr,
+            }
+            for comp, season, day, home, away, hg, ag, ftr in rows
+        ],
     )
     conn.commit()
 

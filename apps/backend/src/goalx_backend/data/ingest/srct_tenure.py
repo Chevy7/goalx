@@ -366,6 +366,7 @@ def _archive(  # noqa: PLR0913 一实体接缝集（raw/bronze 双写一路传�
         srct.SRCT_PROVIDER,
         dataset,
         [_bronze_envelope(dataset, key, ref.sha256, payload)],
+        shard_monthly=True,
     )
     setattr(stats, counter, getattr(stats, counter) + 1)
 
@@ -436,6 +437,7 @@ def _reparse_bronze(
                 payload,
             )
         ],
+        shard_monthly=True,
     )
     return True
 

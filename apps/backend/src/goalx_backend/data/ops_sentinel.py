@@ -38,10 +38,11 @@ from goalx_backend.data import (
     propline_proof,
     results,
 )
+from goalx_backend.data import team_aliases as team_align
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.publications import latest_publications
 from goalx_backend.db import table_exists, utc_now_iso
-from goalx_backend.modelling import calibrated, team_align
+from goalx_backend.modelling import calibrated
 from goalx_backend.storage_backup import check_backup_volume_isolation
 from goalx_backend.storage_layout import StorageLayout
 

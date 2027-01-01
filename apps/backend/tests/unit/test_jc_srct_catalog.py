@@ -3187,7 +3187,7 @@ def test_research_v12_adds_orientation_kind_preserving_the_ledger() -> None:
         ).fetchone()[0]
         == "jc_identity_adjudications"
     )
-    assert db.migrate_research(conn) == db.RESEARCH_MIGRATIONS[-1][0]  # 幂等重跑
+    assert db.migrate_research(conn) == 2  # 幂等重跑
     assert conn.execute("SELECT count(*) FROM jc_identity_adjudications").fetchone()[
         0
     ] == (3 + len(ib.ADJUDICATION_KINDS))

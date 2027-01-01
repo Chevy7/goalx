@@ -590,6 +590,7 @@ def _append_beat_bronze(  # noqa: PLR0913
             }
         ],
         attested_repair_key=attested_repair_key,
+        shard_monthly=True,
     )
     stats.parsed_ok += 1
 
@@ -803,6 +804,7 @@ def collect_sharp_ah_detail(  # noqa: PLR0913
                 "payload": {"cid": cid, "half_quotes": half_quotes},
             }
         ],
+        shard_monthly=True,
     )
     stats.parsed_ok += 1
     return True

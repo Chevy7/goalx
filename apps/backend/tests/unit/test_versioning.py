@@ -66,8 +66,8 @@ def test_migration_v50_idempotent(db: sqlite3.Connection) -> None:
     """v50 幂等：两表就位、重跑零效果（同版本重跑=不重复施用）。"""
     from goalx_backend.db import migrate
 
-    assert migrate(db) == 80
-    assert migrate(db) == 80  # 同版本重跑零效果
+    assert migrate(db) == 2
+    assert migrate(db) == 2  # 同版本重跑零效果
     for table in ("strategy_versions", "version_transitions"):
         assert (
             db.execute(
@@ -205,11 +205,12 @@ def _seed_settled_bet(
 ) -> None:
     db.execute(
         """
-        INSERT INTO bets (mode, market_kind, stake, created_at, status, payout,
-                          profit, settled_at, strategy_version, clv)
-        VALUES ('paper', 'fixed', 2.0, ?, 'won', 0.0, ?, ?, ?, ?)
+        INSERT INTO bets (mode, market_kind, stake_cents, created_at, status,
+                          payout_cents, profit_cents, settled_at,
+                          strategy_version, clv)
+        VALUES ('paper', 'fixed', 200, ?, 'won', 0, ?, ?, ?, ?)
         """,
-        (settled_at, profit, settled_at, strategy, clv),
+        (settled_at, round(profit * 100), settled_at, strategy, clv),
     )
 
 
@@ -227,24 +228,24 @@ def test_rolling_clv_window_reads_last_settled_auto_bets(
     # 干扰行不进窗：非 auto（无 strategy_version）、未结算（clv NULL）、live 模式
     db.execute(
         """
-        INSERT INTO bets (mode, market_kind, stake, created_at, status, profit,
-                          settled_at, strategy_version, clv)
-        VALUES ('paper', 'fixed', 2.0, '2026-11-04', 'won', 1.0,
+        INSERT INTO bets (mode, market_kind, stake_cents, created_at, status,
+                          profit_cents, settled_at, strategy_version, clv)
+        VALUES ('paper', 'fixed', 200, '2026-11-04', 'won', 100,
                 '2026-11-04T00:00:00+00:00', NULL, -0.5)
         """
     )
     db.execute(
         """
-        INSERT INTO bets (mode, market_kind, stake, created_at, status, profit,
-                          settled_at, strategy_version, clv)
-        VALUES ('paper', 'fixed', 2.0, '2026-11-05', 'won', 1.0,
+        INSERT INTO bets (mode, market_kind, stake_cents, created_at, status,
+                          profit_cents, settled_at, strategy_version, clv)
+        VALUES ('paper', 'fixed', 200, '2026-11-05', 'won', 100,
                 '2026-11-05T00:00:00+00:00', 'manual', NULL)
         """
     )
     db.execute(
         """
-        INSERT INTO bets (mode, market_kind, stake, created_at, status)
-        VALUES ('live', 'fixed', 2.0, '2026-11-06', 'open')
+        INSERT INTO bets (mode, market_kind, stake_cents, created_at, status)
+        VALUES ('live', 'fixed', 200, '2026-11-06', 'open')
         """
     )
     window = versioning.rolling_clv_window(db)
@@ -269,8 +270,8 @@ def test_bankroll_history_tracks_high_water(db: sqlite3.Connection) -> None:
     _seed_settled_bet(db, clv=0.0, profit=-50.0, settled_at="2026-11-02T00:00:00+00:00")
     # 未结算 profit 行不计入
     db.execute(
-        "INSERT INTO bets (mode, market_kind, stake, created_at, status)"
-        " VALUES ('paper', 'fixed', 2.0, '2026-11-03', 'open')"
+        "INSERT INTO bets (mode, market_kind, stake_cents, created_at, status)"
+        " VALUES ('paper', 'fixed', 200, '2026-11-03', 'open')"
     )
     history = versioning.bankroll_history(db, initial_bankroll=1000.0)
     assert history == pytest.approx([1000.0, 1100.0, 1050.0])
@@ -770,11 +771,11 @@ def test_manual_quote_never_joins_formal_strategy_or_breakers(db):
         away = fixtures.upsert_team(db, "away" + str(n))
         fid = fixtures.upsert_fixture(db, league, t, home, away)
         oid = db.execute(
-            """INSERT INTO bets(mode,market_kind,stake,created_at,
-            placed_at,status,profit,settled_at,strategy_version,clv,price_source,
-            purchased,decision_stage) VALUES ('paper','fixed',2,?,?,'won',?,?,
+            """INSERT INTO bets(mode,market_kind,stake_cents,created_at,
+            placed_at,status,profit_cents,settled_at,strategy_version,clv,price_source,
+            purchased,decision_stage) VALUES ('paper','fixed',200,?,?,'won',?,?,
             'auto-v1',?,?,1,'locked_paper')""",
-            (t, t, profit, t, clv, kind),
+            (t, t, round(profit * 100), t, clv, kind),
         ).lastrowid
         db.execute(
             """INSERT INTO bet_legs

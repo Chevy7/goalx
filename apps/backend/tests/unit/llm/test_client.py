@@ -183,7 +183,8 @@ def test_glm_chat_records_cost(
         estimate_cost_cny("glm-5.3-flash", 17, 73)
     )
     row = db.execute(
-        "SELECT units, amount_cny, note, meta FROM cost_ledger WHERE category = ?",
+        "SELECT units, ROUND(amount_cents / 100.0, 2) AS amount_cny, note, meta "
+        "FROM cost_ledger WHERE category = ?",
         (COST_CATEGORY,),
     ).fetchone()
     assert row["units"] == 90.0
@@ -220,13 +221,14 @@ def test_glm_chat_cost_committed_across_connections(
     conn.close()
     reopened = connect(str(db_path))
     row = reopened.execute(
-        "SELECT amount_cny FROM cost_ledger WHERE category = ?",
+        "SELECT ROUND(amount_cents / 100.0, 2) AS amount_cny "
+        "FROM cost_ledger WHERE category = ?",
         (COST_CATEGORY,),
     ).fetchone()
     reopened.close()
     assert row is not None
     assert row["amount_cny"] == pytest.approx(
-        estimate_cost_cny("glm-5.3-flash", 17, 73)
+        round(estimate_cost_cny("glm-5.3-flash", 17, 73), 2)
     )
 
 

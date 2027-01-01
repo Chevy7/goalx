@@ -35,14 +35,15 @@ from loguru import logger
 from goalx_backend.config import Settings
 from goalx_backend.data.reconcile import upsert_source_coverage
 from goalx_backend.data.results import UNDERSTAT_DEFAULT_LEAGUES as DEFAULT_LEAGUES
+from goalx_backend.data.team_aliases import NameIndex
 from goalx_backend.db import utc_now_iso
-from goalx_backend.modelling.team_align import NameIndex
+from goalx_backend.errors import GoalxError
 
 SOURCE = "understat"
 PARSE_VERSION = "understat_v1"
 
 
-class UnderstatSourceOffline(ValueError):
+class UnderstatSourceOffline(GoalxError, ValueError):
     """
     源站离线/维护页（HTTP 200 HTML 非载荷）——外部缺档，非客户端故障。
 
@@ -51,6 +52,8 @@ class UnderstatSourceOffline(ValueError):
     全部此形态。与网络/解析失败分立记账（source_offline），每日定拍
     自愈重试，源站恢复即自动续采。
     """
+
+    default_http_status = 503
 
 
 _HEADERS = {
@@ -563,7 +566,11 @@ def record_sync_run(conn: sqlite3.Connection, stats: UnderstatSyncStats) -> int:
 
 
 def latest_sync_run(conn: sqlite3.Connection) -> sqlite3.Row | None:
-    """最近一次同步（无历史返回 None）。"""
+    """最近一次同步（表退役或无历史返回 None）。"""
+    from goalx_backend.db import table_exists  # noqa: PLC0415
+
+    if not table_exists(conn, "understat_sync_runs"):
+        return None
     return conn.execute(
         "SELECT * FROM understat_sync_runs ORDER BY id DESC LIMIT 1"
     ).fetchone()

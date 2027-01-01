@@ -13,8 +13,10 @@ from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 from goalx_backend.api.deps import ReadOnlyDbDep, get_db
 from goalx_backend.betting import account, approval, decision, summary, ticket
+from goalx_backend.betting import clv as clv_mod
 from goalx_backend.betting import settle as settle_mod
 from goalx_backend.betting import store as bt_store
+from goalx_backend.betting.bet_review import BetReviewView, review_views
 from goalx_backend.betting.bets import (
     ActualTerms,
     BetDraft,
@@ -56,8 +58,7 @@ from goalx_backend.data.quote_evidence import bind_quote_reads
 from goalx_backend.data.selection import CanonicalSelectionValuation as Priced
 from goalx_backend.data.selection import LegRef
 from goalx_backend.db import atomic
-from goalx_backend.evaluation import clv as clv_mod
-from goalx_backend.evaluation.bet_review import BetReviewView, review_views
+from goalx_backend.errors import GoalxError
 from goalx_backend.markets import (
     BASE_TICKET_YUAN,
     LEG_MARKETS,
@@ -917,6 +918,8 @@ def create_bet(request: Request, payload: BetCreate, db: DbDep) -> BetView:
         ) from exc
     except BetEligibilityError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except GoalxError:
+        raise
     except (ValueError, sqlite3.IntegrityError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     row = bt_store.get_bet(db, bet_id)
@@ -1070,6 +1073,8 @@ def create_execution_receipt(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ReceiptConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except GoalxError:
+        raise
     except (ValueError, sqlite3.IntegrityError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     bet_row = bt_store.get_bet(db, bet_id)
@@ -1347,6 +1352,8 @@ def create_slip(request: Request, payload: SlipCreate, db: DbDep) -> SlipView:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except BetEligibilityError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except GoalxError:
+        raise
     except (ValueError, sqlite3.IntegrityError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     row = bt_store.get_slip(db, slip_id)

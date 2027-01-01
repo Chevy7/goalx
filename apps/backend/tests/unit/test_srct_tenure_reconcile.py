@@ -842,11 +842,34 @@ def test_coach_mapping_replay_report_shell(tmp_path) -> None:  # type: ignore[no
     db_path, store, _duck = _seed_synthetic_world(tmp_path)
     _duck.close()
     conn = db.connect(db_path)
-    conn.execute(
-        "INSERT INTO hist_matches (competition, season, match_date, home_team,"
-        " away_team, fthg, ftag, ftr) VALUES"
-        " ('E0', '2122', '2022-01-11', 'Arsenal', 'Man United', 2, 0, 'H'),"
-        " ('E0', '2122', '2022-01-18', 'Arsenal', 'Leeds', 2, 1, 'H')"
+    from goalx_backend.data import results as rs_store
+
+    rs_store.upsert_hist_matches(
+        conn,
+        [
+            {
+                **dict.fromkeys(rs_store._HIST_REQUIRED),
+                "competition": "E0",
+                "season": "2122",
+                "match_date": "2022-01-11",
+                "home_team": "Arsenal",
+                "away_team": "Man United",
+                "fthg": 2,
+                "ftag": 0,
+                "ftr": "H",
+            },
+            {
+                **dict.fromkeys(rs_store._HIST_REQUIRED),
+                "competition": "E0",
+                "season": "2122",
+                "match_date": "2022-01-18",
+                "home_team": "Arsenal",
+                "away_team": "Leeds",
+                "fthg": 2,
+                "ftag": 1,
+                "ftr": "H",
+            },
+        ],
     )
     conn.commit()
     conn.close()

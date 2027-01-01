@@ -8,11 +8,20 @@ from __future__ import annotations
 import sqlite3
 
 import httpx
+import pytest
 
 from goalx_backend.config import Settings
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data.ingest import srcb
 from goalx_backend.models import MatchCodeInput
+
+
+@pytest.fixture(autouse=True)
+def _seed_retired_srcb_tables(db: sqlite3.Connection) -> None:
+    from apps.backend.tests.conftest import seed_retired_archive_tables
+
+    seed_retired_archive_tables(db, ("srcb_change_rows", "srcb_change_runs"))
+
 
 SAMPLE_CHANGE = """
 <html><head><meta charset="GBK"><title>欧指-数据变化列表</title></head><body>

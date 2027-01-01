@@ -154,6 +154,8 @@ _SILVER_VIEWS: tuple[tuple[str, str, str], ...] = (
         endogenous_features.PROVIDER,
         endogenous_features.DATASET,
     ),
+    # v4 Ticket 05: reference.hist_matches -> lake/silver/fdhist/hist_matches/
+    ("hist_matches", "fdhist", "hist_matches"),
 )
 # gold 层视图清单（B 相特征面；路径经 gold_path，视图随首建落地）
 _GOLD_VIEWS: tuple[tuple[str, str, str], ...] = (
@@ -364,6 +366,13 @@ def _inspect_corpus_views(
             else CorpusStore.silver_dir(root, provider, dataset)
         )
         has_pq, sig = _scan_dataset_generation(dataset_dir)
+        if not has_pq and view == "hist_matches":
+            sibling = root.parent / "silver" / provider / dataset
+            if sibling != dataset_dir:
+                sib_has_pq, sib_sig = _scan_dataset_generation(sibling)
+                if sib_has_pq:
+                    dataset_dir = sibling
+                    has_pq, sig = sib_has_pq, sib_sig
         fp_parts.append((view, has_pq, sig))
         if has_pq:
             glob = _escape_glob(dataset_dir.as_posix()) + "/**/*.parquet"
@@ -743,9 +752,15 @@ def reader(
 
 
 def hist_matches_count(con: duckdb.DuckDBPyConnection) -> int | None:
-    """运行面 hist_matches 行数（跨面冒烟；表缺席/库缺席返回 None）。"""
-    try:
-        row = con.execute("SELECT count(*) FROM goalx.hist_matches").fetchone()
-    except duckdb.Error:
-        return None
-    return int(row[0]) if row is not None else None
+    """运行面/Parquet 银层 hist_matches 行数（跨面冒烟；缺席返回 None）。"""
+    for sql in (
+        "SELECT count(*) FROM hist_matches",
+        "SELECT count(*) FROM goalx.hist_matches",
+    ):
+        try:
+            row = con.execute(sql).fetchone()
+            if row is not None:
+                return int(row[0])
+        except duckdb.Error:
+            continue
+    return None

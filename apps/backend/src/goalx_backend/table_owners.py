@@ -6,6 +6,7 @@ OWNERS: dict[str, set[str]] = {
     "data": {
         "fixtures",
         "teams",
+        "team_aliases",
         "competitions",
         "match_codes",
         # 票 77：跨源场次映射物化（data/mapping.py）
@@ -215,7 +216,7 @@ OWNERS: dict[str, set[str]] = {
         "decade_team_schedule",
         "decade_derive_state",
     },
-    "modelling": {"forecasts", "team_aliases", "forecast_coverage"},
+    "modelling": {"forecasts", "forecast_coverage"},
     "evaluation": {
         "backtest_runs",
         "backtest_predictions",
@@ -224,7 +225,6 @@ OWNERS: dict[str, set[str]] = {
         # qdr2 折留痕：walk-forward 训练折账（evaluation/backtest.py 写口；
         # 研究库 RESEARCH_MIGRATIONS v13，append-only）
         "backtest_folds",
-        "clv_records",
         "haircut_calibrations",
         # auto-paper 票 01：决策锚基准冻结（evaluation/baseline_freeze.py）
         "market_baseline_snapshots",
@@ -265,6 +265,7 @@ OWNERS: dict[str, set[str]] = {
     "betting": {
         "bets",
         "bet_legs",
+        "clv_records",
         # Ticket 11: 线下体彩店执行回执与跌破红线弃单账（append-only, STRICT）
         "bet_execution_receipts",
         # MD-03: 单场人工研判笔记（RPO=0, append-only, STRICT, workstation.sqlite）

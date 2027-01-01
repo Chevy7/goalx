@@ -68,6 +68,9 @@ def _synthetic_season(rng, season: str, weeks: int, start: date) -> list[dict]:
 
 
 def _insert(db, rows: list[dict]) -> None:
+    from apps.backend.tests.conftest import seed_retired_archive_tables
+
+    seed_retired_archive_tables(db, ("understat_matches",))
     for r in rows:
         db.execute(
             """

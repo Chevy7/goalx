@@ -8,6 +8,8 @@ from pathlib import Path
 import duckdb
 import pytest
 
+pytest.importorskip("lightgbm")
+
 from goalx_backend.data.jc_hhad_gold import JC_HHAD_GOLD_SCHEMA
 from goalx_backend.data.silver import write_partition
 from goalx_backend.evaluation import hhad_replay

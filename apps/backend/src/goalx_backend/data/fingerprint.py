@@ -35,8 +35,12 @@ _TABLE_SQL: dict[str, str] = {
 
 def table_fingerprints(conn: sqlite3.Connection) -> dict[str, dict[str, object]]:
     """Data 域表指纹面：{表: {"rows": n, "content_sha256": ...}}。"""
+    from goalx_backend.db import table_exists  # noqa: PLC0415
+
     faces: dict[str, dict[str, object]] = {}
     for table, sql in _TABLE_SQL.items():
+        if not table_exists(conn, table):
+            continue
         digest = hashlib.sha256()
         cursor = conn.execute(sql)
         columns = tuple(d[0] for d in cursor.description)

@@ -21,8 +21,8 @@ from goalx_backend.evaluation import weekly_agent
 
 def test_migration_v54_idempotent(db: sqlite3.Connection) -> None:
     """v54 幂等：三表就位、花费/锚账 append-only、重跑零效果。"""
-    assert migrate(db) == 80
-    assert migrate(db) == 80  # 同版本重跑零效果
+    assert migrate(db) == 2
+    assert migrate(db) == 2  # 同版本重跑零效果
     for table in (
         "llm_proposal_costs",
         "weekly_agent_state",
@@ -39,13 +39,14 @@ def test_migration_v54_idempotent(db: sqlite3.Connection) -> None:
     db.execute(
         """
         INSERT INTO llm_proposal_costs
-            (proposal_id, phase, model, prompt_tokens, completion_tokens, cost_cny, ts)
-        VALUES ('B-20261116', 'generate', 'glm-5.3', 100, 50, 0.0022,
+            (proposal_id, phase, model, prompt_tokens, completion_tokens,
+             cost_cents, ts)
+        VALUES ('B-20261116', 'generate', 'glm-5.3', 100, 50, 0,
                 '2026-11-16T06:00:00+00:00')
         """
     )
     with pytest.raises(sqlite3.DatabaseError):
-        db.execute("UPDATE llm_proposal_costs SET cost_cny = 0")
+        db.execute("UPDATE llm_proposal_costs SET cost_cents = 0")
     with pytest.raises(sqlite3.DatabaseError):
         db.execute("DELETE FROM llm_proposal_costs")
     # 锚账 append-only 且单行（id=1 约束拒绝第二行）
@@ -332,7 +333,8 @@ def test_full_pass_validate_critique_files_costs(
     assert _CRITIQUE_TEXT in md_text
     # 花费账：generate 批次行 + critique 逐条行（append-only）
     rows = db.execute(
-        "SELECT proposal_id, phase, model, cost_cny FROM llm_proposal_costs ORDER BY id"
+        "SELECT proposal_id, phase, model, ROUND(cost_cents / 100.0, 2) AS cost_cny "
+        "FROM llm_proposal_costs ORDER BY id"
     ).fetchall()
     assert [(str(r["proposal_id"]), str(r["phase"])) for r in rows] == [
         ("B-20261116", "generate"),

@@ -23,8 +23,7 @@ from goalx_backend.data import identity_audit, mapping, quote_evidence
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import uniform
 from goalx_backend.data.ingest.results import import_draw_results
-from goalx_backend.db import _apply_chain, connect
-from goalx_backend.migrations import MIGRATIONS
+from goalx_backend.db import connect, migrate
 from goalx_backend.modelling import team_align
 from goalx_backend.models import DrawResultInput, Tier
 
@@ -105,7 +104,7 @@ def state(db, fid: int) -> tuple[str, str | None]:
 def test_source_match_link_events_append_only_on_baseline() -> None:
     """扁平化基线确认：链接确认列与 append-only 事件账就位。"""
     conn = connect(":memory:")
-    _apply_chain(conn, MIGRATIONS)
+    migrate(conn)
     fid = seed(conn, "手工队", "对手一", "900001")
     cols = {r[1] for r in conn.execute("PRAGMA table_info(source_match_links)")}
     assert {"confirmed_at", "evidence"} <= cols

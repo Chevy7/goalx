@@ -19,6 +19,26 @@ import pytest
 from goalx_backend.data.ingest import tm_snapshot
 
 
+@pytest.fixture(autouse=True)
+def _seed_retired_tm_snap_tables(db: sqlite3.Connection) -> None:
+    from apps.backend.tests.conftest import seed_retired_archive_tables
+
+    seed_retired_archive_tables(
+        db,
+        (
+            "tm_snap_players",
+            "tm_snap_player_valuations",
+            "tm_snap_competitions",
+            "tm_snap_clubs",
+            "tm_snap_games",
+            "tm_snap_appearances",
+            "tm_snap_transfers",
+            "tm_snap_game_lineups",
+            "tm_snap_runs",
+        ),
+    )
+
+
 def _write_csv_gz(path: Path, header: str, rows: list[str]) -> Path:
     payload = header + "\n" + "".join(r + "\n" for r in rows)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -216,9 +236,26 @@ class TestRequireValidatedBronze:
     """F1：bronze 面一致性闸——混合面/缺台账 fail-loud。"""
 
     def _conn(self, tmp_path: Path) -> sqlite3.Connection:
+        from apps.backend.tests.conftest import seed_retired_archive_tables
+
         from goalx_backend.db import connect_research
 
-        return connect_research(tmp_path / "research.db")
+        conn = connect_research(tmp_path / "research.db")
+        seed_retired_archive_tables(
+            conn,
+            (
+                "tm_snap_players",
+                "tm_snap_player_valuations",
+                "tm_snap_competitions",
+                "tm_snap_clubs",
+                "tm_snap_games",
+                "tm_snap_appearances",
+                "tm_snap_transfers",
+                "tm_snap_game_lineups",
+                "tm_snap_runs",
+            ),
+        )
+        return conn
 
     def test_full_face_passes_gate(self, tmp_path: Path) -> None:
         conn = self._conn(tmp_path)
@@ -300,9 +337,25 @@ class TestDownloadRobustness:
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, content=body)
 
+        from apps.backend.tests.conftest import seed_retired_archive_tables
+
         from goalx_backend.db import connect_research
 
         conn = connect_research(tmp_path / "research.db")
+        seed_retired_archive_tables(
+            conn,
+            (
+                "tm_snap_players",
+                "tm_snap_player_valuations",
+                "tm_snap_competitions",
+                "tm_snap_clubs",
+                "tm_snap_games",
+                "tm_snap_appearances",
+                "tm_snap_transfers",
+                "tm_snap_game_lineups",
+                "tm_snap_runs",
+            ),
+        )
         with httpx.Client(transport=httpx.MockTransport(handler)) as client:
             summary = tm_snapshot.sync_snapshot(
                 conn,
@@ -359,9 +412,26 @@ class TestLoadBronze:
     """load_bronze：研究库全量替换 + run 台账。"""
 
     def _research_conn(self, tmp_path: Path) -> sqlite3.Connection:
+        from apps.backend.tests.conftest import seed_retired_archive_tables
+
         from goalx_backend.db import connect_research
 
-        return connect_research(tmp_path / "research.db")
+        conn = connect_research(tmp_path / "research.db")
+        seed_retired_archive_tables(
+            conn,
+            (
+                "tm_snap_players",
+                "tm_snap_player_valuations",
+                "tm_snap_competitions",
+                "tm_snap_clubs",
+                "tm_snap_games",
+                "tm_snap_appearances",
+                "tm_snap_transfers",
+                "tm_snap_game_lineups",
+                "tm_snap_runs",
+            ),
+        )
+        return conn
 
     def test_load_players_and_valuations_with_ledger(self, tmp_path: Path) -> None:
         conn = self._research_conn(tmp_path)

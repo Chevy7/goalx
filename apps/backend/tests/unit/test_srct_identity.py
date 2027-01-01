@@ -252,6 +252,9 @@ def test_hist_name_index_subset_tier_gated_to_covered_domain(
         """
     )
     # hist 实证：Rangers 只在 SC0（域外）、QPR 在 E1（覆盖域内）
+    from apps.backend.tests.conftest import ensure_temp_hist_matches
+
+    ensure_temp_hist_matches(identity_db)
     identity_db.executemany(
         """
         INSERT INTO hist_matches
@@ -368,7 +371,7 @@ def test_formation_facet_srct_keys_and_index_on_baseline(tmp_path: object) -> No
 
     conn = db_mod.connect(pathlib.Path(str(tmp_path)) / "goalx.db")
     try:
-        assert db_mod.migrate(conn) == 80
+        assert db_mod.migrate(conn) == 2
         cols = {
             row["name"]
             for row in conn.execute("PRAGMA table_info(formation_family_facet)")
@@ -401,7 +404,7 @@ def test_formation_facet_srct_keys_and_index_on_baseline(tmp_path: object) -> No
 
 def test_v62_migration_idempotent_via_runner(identity_db: sqlite3.Connection) -> None:
     """迁移幂等：runner 记账跳过（db.migrate 重跑同版本）。"""
-    assert db.migrate(identity_db) >= 62
+    assert db.migrate(identity_db) >= 2
     assert db.migrate(identity_db) == db.current_version(identity_db)
     cols = {
         row["name"]

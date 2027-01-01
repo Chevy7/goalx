@@ -30,7 +30,8 @@ _MARKER = re.compile(
 
 def _tables(conn: sqlite3.Connection) -> list[str]:
     query = (
-        "SELECT name FROM sqlite_master WHERE type = 'table'"
+        "SELECT name FROM pragma_table_list"
+        " WHERE schema = 'main' AND type = 'table'"
         " AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations'"
         " ORDER BY name"
     )

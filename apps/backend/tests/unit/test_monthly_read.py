@@ -197,10 +197,11 @@ def _seed_anchored_leg(
     """一条已结算 auto 纸面注 + had/h 腿 + srct Pinnacle 主锚对账行。"""
     fid = _seed_fixture(db, tag=tag, kickoff="2026-11-05T18:00:00+00:00")
     cur = db.execute(
-        "INSERT INTO bets (mode, market_kind, purchased, stake, placed_at,"
-        " created_at, status, payout, profit, settled_at, strategy_version)"
-        " VALUES ('paper', 'fixed', 1, 10.0, '2026-11-05T10:00:00+00:00',"
-        " '2026-11-05T10:00:00+00:00', 'won', 19.0, 9.0, ?, 'auto-v1')",
+        "INSERT INTO bets (mode, market_kind, purchased, stake_cents, placed_at,"
+        " created_at, status, payout_cents, profit_cents, settled_at,"
+        " strategy_version) VALUES ('paper', 'fixed', 1, 1000,"
+        " '2026-11-05T10:00:00+00:00', '2026-11-05T10:00:00+00:00',"
+        " 'won', 1900, 900, ?, 'auto-v1')",
         (settled_at,),
     )
     bet_id = int(cur.lastrowid)
@@ -489,10 +490,10 @@ def test_forced_failure_view_aggregates(db: sqlite3.Connection, tmp_path: Path) 
     )
     db.execute(
         "INSERT INTO llm_proposal_costs (proposal_id, phase, model,"
-        " prompt_tokens, completion_tokens, cost_cny, ts) VALUES"
-        " ('B-20261116', 'generate', 'glm-5.3', 100, 50, 0.0022, ?),"
-        " ('P-20261116-01', 'critique', 'glm-5.3', 80, 40, 0.0011, ?),"
-        " ('B-20261109', 'generate', 'glm-5.3', 100, 50, 0.0022, ?)",
+        " prompt_tokens, completion_tokens, cost_cents, ts) VALUES"
+        " ('B-20261116', 'generate', 'glm-5.3', 100, 50, 22, ?),"
+        " ('P-20261116-01', 'critique', 'glm-5.3', 80, 40, 11, ?),"
+        " ('B-20261109', 'generate', 'glm-5.3', 100, 50, 22, ?)",
         (
             "2026-11-16T06:00:10+00:00",
             "2026-11-16T06:00:20+00:00",
@@ -512,8 +513,8 @@ def test_forced_failure_view_aggregates(db: sqlite3.Connection, tmp_path: Path) 
     assert section["rejections"]["share"] == pytest.approx(3 / 4)
     costs = section["llm_costs"]
     assert costs["n_calls"] == 3
-    assert costs["total_cny"] == pytest.approx(0.0055)
-    assert costs["by_phase"] == {"generate": 0.0044, "critique": 0.0011}
+    assert costs["total_cny"] == pytest.approx(0.55)
+    assert costs["by_phase"] == {"generate": 0.44, "critique": 0.11}
     # 影子重训触发面（票 07 落账→⑤消费）：窗内按 reason×outcome 计数
     assert section["shadow_retrains"] == {"total": 0}  # 本测试未种触发账
 

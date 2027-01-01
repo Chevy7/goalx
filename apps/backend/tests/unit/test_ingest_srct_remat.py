@@ -1469,7 +1469,7 @@ def test_incremental_post_heal_guard_honors_allow_full_and_disk_breaker(
                 }
             ],
         )
-        path = store.bronze_path(srct.SRCT_PROVIDER, srct.ODDS_DATASET)
+        path = store._bronze_files(srct.SRCT_PROVIDER, srct.ODDS_DATASET)[-1]
         with path.open("ab") as stream:
             stream.write(
                 bytes.fromhex("1f8b08080000000002ff") + path.name.encode() + b"\0"

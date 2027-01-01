@@ -9,7 +9,8 @@ import polars as pl
 import pytest
 from fastapi.testclient import TestClient
 
-from goalx_backend import db, storage_migration_v2, storage_schemas, tasks
+from goalx_backend import db, storage_schemas, tasks
+from goalx_backend import storage_cutover as storage_migration_v2
 from goalx_backend.betting.ledger_audit import audit_ledger
 from goalx_backend.config import Settings
 from goalx_backend.data import corpus_duckdb, corpus_store
@@ -31,8 +32,10 @@ def _build_v2_fixture(tmp_path: Path) -> tuple[StorageLayout, Settings]:
     corpus_root = tmp_path / "lake"
     state_root = tmp_path / "state"
 
+    from apps.backend.tests.conftest import apply_legacy_v80_for_cutover_test
+
     ops_conn = db.connect(legacy_ops)
-    assert db.migrate(ops_conn) == 80
+    assert apply_legacy_v80_for_cutover_test(ops_conn) == 80
     ops_conn.execute(
         "INSERT INTO competitions (id, name, tier, odds_api_sport_key, created_at) "
         "VALUES (1, '英超', 'tier1', 'soccer_epl', '2026-12-25T00:00:00+00:00')"
@@ -96,7 +99,11 @@ def _build_v2_fixture(tmp_path: Path) -> tuple[StorageLayout, Settings]:
     ops_conn.commit()
     ops_conn.close()
 
-    res_conn = db.connect_research(legacy_res)
+    from apps.backend.tests.conftest import apply_legacy_research_for_cutover_test
+
+    res_conn = sqlite3.connect(legacy_res)
+    res_conn.row_factory = sqlite3.Row
+    apply_legacy_research_for_cutover_test(res_conn)
     res_conn.execute(
         "INSERT INTO jc_srct_catalog (jc_match_id, sid, league_jc, league_srct, "
         "season, home_jc, away_jc, home_srct, away_srct, last_change_date, "
@@ -191,7 +198,7 @@ def _assert_workstation_default_ro_and_writable_peers(layout: StorageLayout) -> 
                 "WHERE face = 'prematch_standings'"
             )
         audit = audit_ledger(conn)
-        assert audit["schema_version"] == 1
+        assert audit["schema_version"] == 2
         assert len(audit["revision_history"]["settlement_revisions"]) == 1
     finally:
         conn.close()
@@ -262,11 +269,11 @@ def test_v2_fastapi_probes_and_endpoints(tmp_path: Path) -> None:
     with TestClient(app) as client:
         hz = client.get("/healthz")
         assert hz.status_code == 200
-        assert hz.json()["schema_version"] == "1"
+        assert hz.json()["schema_version"] == "2"
 
         rz = client.get("/readyz")
         assert rz.status_code == 200
-        assert rz.json() == {"status": "ready", "schema_version": "1"}
+        assert rz.json() == {"status": "ready", "schema_version": "2"}
 
         sent = client.get("/api/v1/ops/sentinel")
         assert sent.status_code == 200
@@ -319,16 +326,15 @@ def test_v2_corpus_store_duckdb_and_core_backup(
         corpus_duckdb.connect_lockfree(settings, attach_sqlite=True),
     ):
         try:
-            assert (
-                con.execute("SELECT COUNT(*) FROM goalx.hist_matches").fetchone()[0]
-                == 1
-            )
+            assert con.execute("SELECT COUNT(*) FROM hist_matches").fetchone()[0] == 1
             assert con.execute("SELECT COUNT(*) FROM goalx.fixtures").fetchone()[0] == 1
             assert (
                 con.execute(
-                    "SELECT COUNT(*) FROM goalx_catalog.understat_matches"
+                    "SELECT COUNT(*) FROM information_schema.tables "
+                    "WHERE table_catalog = 'goalx_catalog' "
+                    "AND table_name = 'understat_matches'"
                 ).fetchone()[0]
-                == 1
+                == 0
             )
             assert (
                 con.execute(
@@ -338,9 +344,11 @@ def test_v2_corpus_store_duckdb_and_core_backup(
             )
             assert (
                 con.execute(
-                    "SELECT COUNT(*) FROM goalx_catalog.rag_embeddings"
+                    "SELECT COUNT(*) FROM information_schema.tables "
+                    "WHERE table_catalog = 'goalx_catalog' "
+                    "AND table_name = 'rag_embeddings'"
                 ).fetchone()[0]
-                == 1
+                == 0
             )
         finally:
             con.close()
@@ -349,12 +357,6 @@ def test_v2_corpus_store_duckdb_and_core_backup(
 
     cat_conn = db.connect_domain("catalog", layout.catalog_db_path)
     try:
-        assert (
-            cat_conn.execute(
-                "SELECT item_id FROM rag_embeddings WHERE namespace = 'lesson'"
-            ).fetchone()[0]
-            == "L-01"
-        )
         rag.index_pending(
             cat_conn,
             namespace=rag.NAMESPACE_LESSON,
@@ -414,7 +416,7 @@ def test_v2_lockfree_reader_and_scheduler_do_not_poison_wal_across_subprocesses(
                 assert duck_con.execute(
                     f"SELECT count(*) FROM {srct_silver.FIXTURE_DATASET}"
                 ).fetchone() == (1,)
-                assert corpus_duckdb.hist_matches_count(duck_con) is None
+                assert corpus_duckdb.hist_matches_count(duck_con) == 1
 
             # Simulate an external CLI process writing and closing catalog.sqlite.
             cat_path = layout.catalog_db_path.resolve().as_posix()
@@ -468,7 +470,9 @@ def test_v2_lockfree_reader_and_scheduler_do_not_poison_wal_across_subprocesses(
         store.close()
 
 
-def _assert_rag_only_in_catalog(layout: StorageLayout) -> None:
+def _assert_rag_only_in_catalog(
+    layout: StorageLayout, *, expect_legacy_embeddings: bool = False
+) -> None:
     ws_check = db.connect_domain(
         "workstation", layout.workstation_db_path, readonly=True
     )
@@ -487,7 +491,10 @@ def _assert_rag_only_in_catalog(layout: StorageLayout) -> None:
             ).fetchall()
         }
         assert "rag_embeddings" not in ws_tbls
-        assert "rag_embeddings" in cat_tbls
+        if expect_legacy_embeddings:
+            assert "rag_embeddings" in cat_tbls
+        else:
+            assert "rag_fts" in cat_tbls
     finally:
         ws_check.close()
         cat_check.close()
@@ -521,8 +528,8 @@ def _seed_pre_relocation_workstation(
             "ON rag_embeddings (namespace, model_id)"
         )
         ws_conn.execute(
-            "INSERT INTO bets (id, mode, market_kind, stake, created_at) "
-            "VALUES (42, 'paper', 'fixed', 10.0, '2026-12-29T00:00:00+00:00')"
+            "INSERT INTO bets (id, mode, market_kind, stake_cents, created_at) "
+            "VALUES (42, 'paper', 'fixed', 1000, '2026-12-29T00:00:00+00:00')"
         )
         ws_conn.execute(
             "INSERT INTO anchor_sentinel_weekly "
@@ -561,7 +568,7 @@ def _seed_pre_relocation_workstation(
 
     cat_conn = db.connect_domain("catalog", layout.catalog_db_path)
     try:
-        cat_conn.execute("DROP TABLE rag_embeddings")
+        cat_conn.execute("DROP TABLE IF EXISTS rag_embeddings")
         cat_conn.commit()
     finally:
         cat_conn.close()
@@ -666,6 +673,15 @@ def test_relocate_rag_embeddings_resumes_from_verified_spool(
     )
     layout = StorageLayout(state_root=tmp_path / "state", lake_root=tmp_path / "lake")
     storage_schemas.init_storage_v2(layout)
+    with sqlite3.connect(layout.catalog_db_path) as cat_init:
+        cat_init.execute(
+            "CREATE TABLE IF NOT EXISTS rag_embeddings ("
+            "namespace TEXT NOT NULL, item_id TEXT NOT NULL, model_id TEXT NOT NULL, "
+            "dim INTEGER NOT NULL, vec TEXT NOT NULL, content_hash TEXT NOT NULL, "
+            "embedded_at TEXT NOT NULL, PRIMARY KEY (namespace, item_id, model_id)"
+            ") STRICT"
+        )
+        cat_init.commit()
     spool = layout.catalog_dir / ".rag_embeddings_spool.jsonl.gz"
     meta = layout.catalog_dir / ".rag_embeddings_spool.meta.json"
     line = (
@@ -740,16 +756,16 @@ def test_relocate_rag_embeddings_guards_and_cli(
 
     # Future user_version fails closed without modifying workstation.sqlite.
     with sqlite3.connect(layout.workstation_db_path) as conn:
-        conn.execute("PRAGMA user_version = 2")
+        conn.execute("PRAGMA user_version = 99")
         conn.commit()
     with pytest.raises(
-        storage_migration_v2.StorageMigrationError, match="user_version=2"
+        storage_migration_v2.StorageMigrationError, match="user_version=99"
     ):
         storage_migration_v2.relocate_rag_embeddings(
             layout, dry_run=False, disk_usage_fn=big_disk
         )
     with sqlite3.connect(layout.workstation_db_path) as conn:
-        conn.execute("PRAGMA user_version = 1")
+        conn.execute("PRAGMA user_version = 2")
         conn.execute("ALTER TABLE bets ADD COLUMN extra_unmapped TEXT")
         conn.commit()
 

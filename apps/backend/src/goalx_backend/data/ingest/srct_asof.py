@@ -172,6 +172,8 @@ def _books_from_event_rows(
 def _utc_from_duck(value: object) -> datetime | None:
     if value is None:
         return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return datetime.fromtimestamp(float(value) / 1000.0, tz=UTC)
     dt = cast("datetime", value)
     return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
@@ -196,8 +198,8 @@ def asof_rows(
     cutoff = qe.parse_ts(as_of)
     try:
         top = duck_con.execute(
-            "SELECT MAX(observed_at) AT TIME ZONE 'UTC', "
-            "MAX(kickoff) AT TIME ZONE 'UTC' FROM odds_change_event WHERE sid=?",
+            "SELECT epoch_ms(MAX(observed_at)), "
+            "epoch_ms(MAX(kickoff)) FROM odds_change_event WHERE sid=?",
             [sid],
         ).fetchone()
     except duckdb.Error as exc:
@@ -328,8 +330,8 @@ def _silver_max_probe_batch(
             chunk = sids[i : i + _SID_IN_CHUNK]
             ph = ", ".join("?" for _ in chunk)
             sql = (
-                "SELECT sid, MAX(observed_at) AT TIME ZONE 'UTC', "  # noqa: S608
-                "MAX(kickoff) AT TIME ZONE 'UTC' FROM odds_change_event"
+                "SELECT sid, epoch_ms(MAX(observed_at)), "  # noqa: S608
+                "epoch_ms(MAX(kickoff)) FROM odds_change_event"
                 f" WHERE sid IN ({ph}) GROUP BY sid"
             )
             rows = duck_con.execute(sql, chunk).fetchall()

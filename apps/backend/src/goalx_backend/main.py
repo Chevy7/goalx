@@ -8,8 +8,10 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
 from pydantic import BaseModel
@@ -31,10 +33,8 @@ from goalx_backend.config import Environment, Settings, get_settings
 from goalx_backend.data import today as today_mod
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.db import connect as db_connect
-from goalx_backend.db import (
-    ensure_v2_workstation_additive_schema,
-    verify_storage_ready,
-)
+from goalx_backend.db import verify_storage_ready
+from goalx_backend.errors import GoalxError
 from goalx_backend.run_fingerprint import process_face
 from goalx_backend.schedules import (
     EmbeddedScheduler,
@@ -250,7 +250,6 @@ async def _run_lifespan(app: FastAPI, resolved: Settings) -> AsyncGenerator[None
                     "stop existing scheduler before starting single-process server"
                 )
             lock_acquired = True
-            ensure_v2_workstation_additive_schema(resolved.db_path)
             store = CorpusStore(resolved.corpus_root)
             selected = select_jobs(resolved.scheduler_only)
             scheduler = EmbeddedScheduler(selected, store)
@@ -293,6 +292,49 @@ def _readyz_payload(app: FastAPI, version: int) -> dict[str, str]:
                 payload["heartbeat_at"] = heartbeat_at
             payload["scheduler_running"] = "true" if snap.get("running") else "false"
     return payload
+
+
+def _register_error_handlers(app: FastAPI) -> None:
+    @app.exception_handler(GoalxError)
+    async def _goalx_error_handler(_request: Request, exc: GoalxError) -> JSONResponse:
+        detail_fn = getattr(exc, "detail", None)
+        detail = detail_fn() if callable(detail_fn) else str(exc)
+        return JSONResponse(
+            status_code=exc.http_status,
+            content={
+                "type": f"urn:goalx:error:{exc.error_code.lower()}",
+                "title": type(exc).__name__,
+                "status": exc.http_status,
+                "detail": detail,
+                "error_code": exc.error_code,
+                "details": exc.details,
+            },
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error_handler(
+        _request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        raw_errors = jsonable_encoder(exc.errors())
+        pointers = [
+            {
+                "pointer": "/" + "/".join(str(p) for p in err.get("loc", ())),
+                "detail": str(err.get("msg", "")),
+                "type": str(err.get("type", "")),
+            }
+            for err in raw_errors
+        ]
+        return JSONResponse(
+            status_code=422,
+            content={
+                "type": "urn:goalx:error:validation_error",
+                "title": "RequestValidationError",
+                "status": 422,
+                "detail": raw_errors,
+                "error_code": "VALIDATION_ERROR",
+                "errors": pointers,
+            },
+        )
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -362,6 +404,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = resolved
     app.state.runtime_face = runtime_face
     app.add_middleware(_SSEExemptGZipMiddleware, minimum_size=1024)
+    _register_error_handlers(app)
 
     @app.get("/healthz", tags=["system"], summary="Liveness probe")
     async def health_check() -> dict[str, str]:

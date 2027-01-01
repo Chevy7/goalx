@@ -232,7 +232,7 @@ def test_c3_forecasts_table_accepts_canonical_on_v1_upgrade(tmp_path: Path) -> N
         )
         conn.execute("PRAGMA user_version = 1")
         conn.commit()
-        assert storage_schemas.migrate_workstation(conn) == 1
+        assert storage_schemas.migrate_workstation(conn) == 2
         conn.execute(
             "INSERT INTO forecasts (fixture_id, track, model_version, issued_at, "
             "content_hash, payload) "

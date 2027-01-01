@@ -648,8 +648,8 @@ def test_plist_env_activates_settings_and_lifespan_starts_resume_only(
     assert jobs["srct-night"].heavy is False
     assert jobs["srct-remat"].heavy is True
     assert jobs["fotmob-sync"].heavy is True
-    assert jobs["polymarket-shadow"].heavy is True
-    assert jobs["weather-sync"].heavy is True
+    assert jobs["polymarket-shadow"].heavy is False
+    assert jobs["weather-sync"].heavy is False
 
     all_jobs = schedules.build_jobs()
     assert all_jobs["daily-wrap"].heavy is True

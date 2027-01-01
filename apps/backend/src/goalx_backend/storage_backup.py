@@ -33,6 +33,7 @@ from typing import Any, Final, Literal
 
 from loguru import logger
 
+from goalx_backend.errors import GoalxError
 from goalx_backend.storage_layout import (
     ALL_STORAGE_DOMAINS,
     CORE_BACKUP_DOMAINS,
@@ -73,8 +74,10 @@ _ARCHIVE_RE: Final[re.Pattern[str]] = re.compile(
 _SHA256_RE: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{64}$")
 
 
-class BackupError(RuntimeError):
+class BackupError(GoalxError, RuntimeError):
     """Base fail-closed error for GoalX SQLite backup/restore operations."""
+
+    default_http_status = 500
 
 
 class BackupConfigError(BackupError):

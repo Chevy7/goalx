@@ -108,6 +108,7 @@ from goalx_backend.data.leagues import (
 # 本模块只读复用，不另立一份（两处口径分叉=身份判定的隐性裂缝）
 from goalx_backend.data.srct_identity import ZH_NAME_MARKER_SUFFIX, canonical_zh_name
 from goalx_backend.db import atomic, table_exists, utc_now_iso
+from goalx_backend.errors import GoalxError
 
 DuckCon = duckdb.DuckDBPyConnection
 
@@ -1769,6 +1770,8 @@ def _first_reason(*guards: tuple[bool, str]) -> str | None:
 
 def _face_has_rows(rconn: sqlite3.Connection, face_table: str) -> bool:
     """旧面是否已有行（读的是调用方连接此刻可见的快照）。"""
+    if not table_exists(rconn, face_table):
+        return False
     return bool(rconn.execute(_FACE_HAS_ROWS_SQL[face_table]).fetchone()["has_rows"])
 
 
@@ -1782,8 +1785,10 @@ def _degraded(face_version: str, reason: str, built_at: str) -> dict[str, Any]:
     }
 
 
-class _FirstRunOvertaken(Exception):
+class _FirstRunOvertaken(GoalxError):
     """写事务内的首跑资格复查不成立：``atomic`` 回滚，调用方按 degraded 返回。"""
+
+    default_http_status = 409
 
 
 def _assert_first_run(
@@ -2322,8 +2327,10 @@ MATERIALIZED_ADJUDICATION_KINDS: tuple[str, ...] = (
 ORIENTATION_CONTRADICTION_MSG = "行自身名字与非对称比分均否认换向，禁止施加矛盾方向裁决"
 
 
-class OrientationContradictionError(ValueError):
+class OrientationContradictionError(GoalxError, ValueError):
     """Raised when catalog_orientation=confirm contradicts row evidence."""
+
+    default_http_status = 409
 
 
 _SCORE_PAIR_RE = re.compile(r"^\s*(\d+)\s*[:\-]\s*(\d+)")

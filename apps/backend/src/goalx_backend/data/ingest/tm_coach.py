@@ -48,6 +48,7 @@ from goalx_backend.data.leagues import (
 )
 from goalx_backend.data.reconcile import upsert_source_coverage
 from goalx_backend.db import utc_now_iso
+from goalx_backend.errors import GoalxError
 from goalx_backend.rate_limit import (
     RateSpec,
     SlidingWindowLimiter,
@@ -318,8 +319,10 @@ def _retrying(sleeper: Callable[[float], None]) -> Retrying:
     )
 
 
-class _TmNotFound(Exception):
+class _TmNotFound(GoalxError):
     """TM 404（联赛/俱乐部页不存在）——非错误，按无覆盖处理。"""
+
+    default_http_status = 404
 
 
 @dataclass

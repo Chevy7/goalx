@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
@@ -32,6 +32,13 @@ from goalx_backend.data.ingest import srct, srct_odds
 # （duckdb 无 stub，同 srct_odds/srct_silver 先例）
 
 _BJ = ZoneInfo("Asia/Shanghai")
+
+
+def _naive_utc_from_ms(ms: int | float | None) -> datetime | None:
+    """Convert DuckDB ``epoch_ms`` into naive UTC datetime (AT TIME ZONE parity)."""
+    if ms is None:
+        return None
+    return datetime.fromtimestamp(float(ms) / 1000.0, tz=UTC).replace(tzinfo=None)
 
 
 def _beijing(ts: datetime | None) -> datetime | None:
@@ -93,14 +100,15 @@ def load_price_clock(duck_con: duckdb.DuckDBPyConnection) -> dict[str, PriceCloc
     """每场 1X2 的最早完整三价（两口径时刻）。"""
     return {
         str(sid): PriceClock(
-            first_published=_beijing(published), first_visible=_beijing(visible)
+            first_published=_beijing(_naive_utc_from_ms(published)),
+            first_visible=_beijing(_naive_utc_from_ms(visible)),
         )
         for sid, published, visible in _rows(
             duck_con,
             """
-            SELECT sid, min(published_at) AT TIME ZONE 'UTC',
-                   min(greatest(published_at, observed_at)) AT TIME ZONE 'UTC'
-                   FILTER (WHERE observed_at IS NOT NULL)
+            SELECT sid, epoch_ms(min(published_at)),
+                   epoch_ms(min(greatest(published_at, observed_at))
+                   FILTER (WHERE observed_at IS NOT NULL))
             FROM odds_change_event
             WHERE market = '1x2' AND published_at IS NOT NULL
               AND odds_home > 1 AND odds_draw > 1 AND odds_away > 1
@@ -176,9 +184,9 @@ def silver_outliers(
         f"""
         SELECT sid, market, coalesce(any_value(competition), '') AS competition,
                count(*) AS far_rows,
-               min(published_at) AT TIME ZONE 'UTC' AS first_far,
-               max(published_at) AT TIME ZONE 'UTC' AS last_far,
-               any_value(kickoff) AT TIME ZONE 'UTC' AS kickoff
+               epoch_ms(min(published_at)) AS first_far,
+               epoch_ms(max(published_at)) AS last_far,
+               epoch_ms(any_value(kickoff)) AS kickoff
         FROM odds_change_event
         WHERE {far}
         GROUP BY sid, market
@@ -191,9 +199,9 @@ def silver_outliers(
             market=str(market),
             competition=str(competition),
             far_rows=int(far_rows),
-            first_far=first_far,
-            last_far=last_far,
-            kickoff=kickoff,
+            first_far=cast("datetime", _naive_utc_from_ms(first_far)),
+            last_far=cast("datetime", _naive_utc_from_ms(last_far)),
+            kickoff=_naive_utc_from_ms(kickoff),
         )
         for sid, market, competition, far_rows, first_far, last_far, kickoff in rows
     ]
@@ -204,14 +212,14 @@ def silver_kickoff_ms_by_sid(
 ) -> dict[str, int]:
     """这些 sid 在 Silver 里的开球（北京钟面毫秒）；无开球行不入。"""
     sql = (
-        "SELECT sid, any_value(kickoff) AT TIME ZONE 'UTC' FROM odds_change_event"
+        "SELECT sid, epoch_ms(any_value(kickoff)) FROM odds_change_event"
         " WHERE sid IN (SELECT unnest(?)) GROUP BY sid"
     )
     rows = duck_con.execute(sql, [sorted(sids)]).fetchall()
     return {
-        str(sid): srct_odds.beijing_ms(kickoff)
-        for sid, kickoff in cast("list[tuple[object, datetime | None]]", rows)
-        if kickoff is not None
+        str(sid): srct_odds.beijing_ms(cast("datetime", _naive_utc_from_ms(kickoff_ms)))
+        for sid, kickoff_ms in rows
+        if kickoff_ms is not None
     }
 
 

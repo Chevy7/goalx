@@ -542,7 +542,17 @@ def _fetch_hists(con: duckdb.DuckDBPyConnection, settled: set[str]) -> list[Hist
     max_day = max(settled) if settled else _WINDOW_START.isoformat()
     cover_end = (date.fromisoformat(max_day) + timedelta(days=1)).isoformat()
     window_start = _WINDOW_START.isoformat()
-    rows = con.execute(
+    rows = []
+    for sql in (
+        f"""
+        SELECT competition, match_date, home_team, away_team, fthg, ftag,
+               psc_home, psc_draw, psc_away
+        FROM hist_matches
+        WHERE competition IN ({codes})
+          AND match_date >= '{window_start}'
+          AND match_date <= '{cover_end}'
+        ORDER BY match_date, competition, home_team, away_team
+        """,  # noqa: S608
         f"""
         SELECT competition, match_date, home_team, away_team, fthg, ftag,
                psc_home, psc_draw, psc_away
@@ -551,8 +561,13 @@ def _fetch_hists(con: duckdb.DuckDBPyConnection, settled: set[str]) -> list[Hist
           AND match_date >= '{window_start}'
           AND match_date <= '{cover_end}'
         ORDER BY match_date, competition, home_team, away_team
-        """  # noqa: S608 联赛码/窗口=常量与已判定日期集
-    ).fetchall()
+        """,  # noqa: S608
+    ):
+        try:
+            rows = con.execute(sql).fetchall()
+            break
+        except duckdb.CatalogException:
+            continue
     hists = [
         HistRow(
             league_key=str(r[0]),
@@ -1025,15 +1040,10 @@ def _scan_template_pages(
 
 
 def _count_bronze_sids(store: CorpusStore, dataset: str) -> set[str]:
-    """Bronze 去重 sid 集（流式逐行 json 只取 sid，不整载 payload）。"""
-    path = store.bronze_path(srct.SRCT_PROVIDER, dataset)
+    """Bronze 去重 sid 集（流式串联存量单文件与月度分片，只取 sid）。"""
     keys: set[str] = set()
-    if not path.exists():
-        return keys
-    with gzip.open(path, "rt", encoding="utf-8") as handle:
-        for line in handle:
-            if line.strip():
-                keys.add(str(json.loads(line)["sid"]))
+    for line in store.iter_bronze_lines(srct.SRCT_PROVIDER, dataset):
+        keys.add(str(json.loads(line)["sid"]))
     return keys
 
 

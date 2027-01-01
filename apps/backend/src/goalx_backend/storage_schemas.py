@@ -2,7 +2,7 @@
 """
 Three pure STRICT SQLite domain baseline schemas (D-6 / Ditto ADR 0024).
 
-Partitions all 155 unique GoalX domain tables cleanly by RPO:
+Partitions all 130 active GoalX v2 domain tables cleanly by RPO:
 - ``workstation.sqlite`` (RPO=0, ``synchronous=FULL``)
 - ``reference.sqlite`` (RPO=0, ``synchronous=FULL``; includes migrated
   ``jc_identity_adjudications`` and ``jc_srct_manual_variants``)
@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Final
 
+from goalx_backend import storage_backup
 from goalx_backend.storage_layout import (
     ALL_STORAGE_DOMAINS,
     StorageDomain,
@@ -26,9 +28,44 @@ from goalx_backend.storage_layout import (
 )
 from goalx_backend.storage_layout import open_domain_sqlite as connect_domain
 
-WORKSTATION_SCHEMA_VERSION: Final[int] = 1
-REFERENCE_SCHEMA_VERSION: Final[int] = 1
-CATALOG_SCHEMA_VERSION: Final[int] = 1
+RETIRED_ZOMBIE_TABLES: Final[tuple[str, ...]] = (
+    "rag_embeddings",
+    "srcb_change_rows",
+    "srcb_change_runs",
+    "understat_matches",
+    "understat_sync_runs",
+    "elo_ratings",
+    "jc_srct_identity",
+    "jc_srct_name_variants",
+    "jc_srct_identity_state",
+    "tm_snap_players",
+    "tm_snap_player_valuations",
+    "tm_snap_competitions",
+    "tm_snap_clubs",
+    "tm_snap_games",
+    "tm_snap_appearances",
+    "tm_snap_transfers",
+    "tm_snap_game_lineups",
+    "tm_snap_runs",
+    "tm_club_links",
+    "tm_club_bridge_queue",
+    "tm_player_links",
+    "tm_player_bridge_queue",
+    "tm_player_bridge_runs",
+    "book_close_alignment",
+    "book_close_state",
+)
+
+RELOCATED_TO_CATALOG_TABLES: Final[tuple[str, ...]] = (
+    "forecast_coverage",
+    "edge_observations",
+    "funnel_days",
+    "funnel_fixture_days",
+)
+
+WORKSTATION_SCHEMA_VERSION: Final[int] = 2
+REFERENCE_SCHEMA_VERSION: Final[int] = 2
+CATALOG_SCHEMA_VERSION: Final[int] = 2
 
 DOMAIN_SCHEMA_VERSIONS: Final[dict[StorageDomain, int]] = {
     "workstation": WORKSTATION_SCHEMA_VERSION,
@@ -173,16 +210,12 @@ _WORKSTATION_TABLES_SET: frozenset[str] = frozenset(
         "cost_ledger",
         "divergences",
         "edge_findings",
-        "edge_observations",
         "exploration_clock_anchor",
         "fixture_notes",
-        "forecast_coverage",
         "forecast_scores",
         "forecasts",
         "frozen_decision_divergences",
         "frozen_decisions",
-        "funnel_days",
-        "funnel_fixture_days",
         "haircut_calibrations",
         "hypothesis_attempts",
         "hypothesis_registry",
@@ -212,7 +245,6 @@ _REFERENCE_TABLES_SET: frozenset[str] = frozenset(
         "draw_result_revisions",
         "draw_results",
         "fixtures",
-        "hist_matches",
         "identity_exclusions",
         "jc_identity_adjudications",
         "jc_srct_manual_variants",
@@ -229,11 +261,6 @@ _REFERENCE_TABLES_SET: frozenset[str] = frozenset(
         "team_alias_freeze",
         "team_aliases",
         "teams",
-        "tm_club_bridge_queue",
-        "tm_club_links",
-        "tm_player_bridge_queue",
-        "tm_player_bridge_runs",
-        "tm_player_links",
         "uniform_result_observations",
     }
 )
@@ -245,8 +272,6 @@ _CATALOG_TABLES_SET: frozenset[str] = frozenset(
         "backtest_metrics",
         "backtest_predictions",
         "backtest_runs",
-        "book_close_alignment",
-        "book_close_state",
         "bronze_sid_backfill",
         "bronze_sids",
         "build_publications",
@@ -259,10 +284,13 @@ _CATALOG_TABLES_SET: frozenset[str] = frozenset(
         "decade_match_context",
         "decade_team_schedule",
         "draw_sync_runs",
-        "elo_ratings",
+        "edge_observations",
         "face_derive_state",
+        "forecast_coverage",
         "formation_family_facet",
         "freshness_shadow",
+        "funnel_days",
+        "funnel_fixture_days",
         "guardian_request_days",
         "guardian_sync_state",
         "had_quote_confirmations",
@@ -271,9 +299,6 @@ _CATALOG_TABLES_SET: frozenset[str] = frozenset(
         "jc_srct_catalog",
         "jc_srct_catalog_state",
         "jc_srct_catalog_variants",
-        "jc_srct_identity",
-        "jc_srct_identity_state",
-        "jc_srct_name_variants",
         "lottery_gov_beats",
         "lottery_gov_entries",
         "news_pit_beats",
@@ -289,13 +314,10 @@ _CATALOG_TABLES_SET: frozenset[str] = frozenset(
         "public_shares",
         "quote_confirmations",
         "quote_observations",
-        "rag_embeddings",
         "rag_fts",
         "raw_artifacts",
         "sale_statuses",
         "source_coverage",
-        "srcb_change_rows",
-        "srcb_change_runs",
         "srct_club_seasons",
         "srct_coach_tenures",
         "srct_day_status",
@@ -312,17 +334,6 @@ _CATALOG_TABLES_SET: frozenset[str] = frozenset(
         "tm_club_seasons",
         "tm_coach_sync_runs",
         "tm_coach_tenures",
-        "tm_snap_appearances",
-        "tm_snap_clubs",
-        "tm_snap_competitions",
-        "tm_snap_game_lineups",
-        "tm_snap_games",
-        "tm_snap_player_valuations",
-        "tm_snap_players",
-        "tm_snap_runs",
-        "tm_snap_transfers",
-        "understat_matches",
-        "understat_sync_runs",
     }
 )
 
@@ -400,37 +411,33 @@ DOMAIN_TABLES: Final[dict[StorageDomain, frozenset[str]]] = {
 }
 
 _WORKSTATION_TABLE_DDL: tuple[str, ...] = (
-    "CREATE TABLE IF NOT EXISTS anchor_sentinel_weekly (\n            id INTEGER PRIMARY KEY AUTOINCREMENT,\n            iso_year INTEGER NOT NULL,\n            iso_week INTEGER NOT NULL,\n            axis TEXT NOT NULL,\n            status TEXT NOT NULL\n                CHECK (status IN ('ok', 'warn', 'alert', 'insufficient')),\n            n_fixtures INTEGER NOT NULL,\n            metrics_json TEXT NOT NULL,\n            note TEXT,\n            computed_at TEXT NOT NULL\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS \"auto_paper_runs\" (\n                business_date TEXT NOT NULL,\n                anchor_label TEXT NOT NULL,\n                strategy TEXT NOT NULL DEFAULT 'auto-v1',\n                ran_at TEXT NOT NULL,\n                candidates INTEGER NOT NULL DEFAULT 0,\n                bets INTEGER NOT NULL DEFAULT 0,\n                slips INTEGER NOT NULL DEFAULT 0,\n                zero_note TEXT,\n                detail_json TEXT,\n                PRIMARY KEY (business_date, anchor_label, strategy)\n            ) STRICT",
-    "CREATE TABLE IF NOT EXISTS bankroll_events (\n        id INTEGER PRIMARY KEY,\n        occurred_at TEXT NOT NULL,\n        kind TEXT NOT NULL\n            CHECK (kind IN ('deposit', 'withdraw', 'bet_stake', 'bet_payout', 'cost')),\n        amount_cny REAL NOT NULL,\n        balance_after REAL NOT NULL,\n        bet_id INTEGER REFERENCES bets(id),\n        slip_id INTEGER REFERENCES bet_slips(id),\n        note TEXT\n    ) STRICT",
-    "CREATE TABLE IF NOT EXISTS bet_execution_receipts (\n        id INTEGER PRIMARY KEY,\n        bet_id INTEGER NOT NULL UNIQUE REFERENCES bets(id),\n        slip_id INTEGER REFERENCES bet_slips(id),\n        outcome TEXT NOT NULL CHECK (outcome IN ('purchased', 'aborted_below_floor')),\n        decision_joint_odds REAL NOT NULL CHECK (decision_joint_odds > 1),\n        walk_away_floor REAL,\n        terminal_odds REAL NOT NULL CHECK (terminal_odds > 1),\n        slippage_odds REAL NOT NULL,\n        slippage_ev_delta REAL,\n        printed_stake REAL CHECK (printed_stake IS NULL OR printed_stake >= 2),\n        printed_at TEXT,\n        bankroll_delta REAL NOT NULL DEFAULT 0,\n        note TEXT,\n        recorded_at TEXT NOT NULL\n    ) STRICT",
+    "CREATE TABLE IF NOT EXISTS anchor_sentinel_weekly (\n            id INTEGER PRIMARY KEY AUTOINCREMENT,\n            iso_year INTEGER NOT NULL,\n            iso_week INTEGER NOT NULL,\n            axis TEXT NOT NULL,\n            status TEXT NOT NULL\n                CHECK (status IN ('ok', 'warn', 'alert', 'insufficient')),\n            n_fixtures INTEGER NOT NULL,\n            metrics_json TEXT NOT NULL CHECK (json_valid(metrics_json)),\n            note TEXT,\n            computed_at TEXT NOT NULL\n        ) STRICT",
+    "CREATE TABLE IF NOT EXISTS \"auto_paper_runs\" (\n                business_date TEXT NOT NULL,\n                anchor_label TEXT NOT NULL,\n                strategy TEXT NOT NULL DEFAULT 'auto-v1',\n                ran_at TEXT NOT NULL,\n                candidates INTEGER NOT NULL DEFAULT 0,\n                bets INTEGER NOT NULL DEFAULT 0,\n                slips INTEGER NOT NULL DEFAULT 0,\n                zero_note TEXT,\n                detail_json TEXT CHECK (detail_json IS NULL OR json_valid(detail_json)),\n                PRIMARY KEY (business_date, anchor_label, strategy)\n            ) STRICT",
+    "CREATE TABLE IF NOT EXISTS bankroll_events (\n        id INTEGER PRIMARY KEY,\n        occurred_at TEXT NOT NULL,\n        kind TEXT NOT NULL\n            CHECK (kind IN ('deposit', 'withdraw', 'bet_stake', 'bet_payout', 'cost')),\n        amount_cents INTEGER NOT NULL,\n        balance_after_cents INTEGER NOT NULL,\n        bet_id INTEGER REFERENCES bets(id),\n        slip_id INTEGER REFERENCES bet_slips(id),\n        note TEXT\n    ) STRICT",
+    "CREATE TABLE IF NOT EXISTS bet_execution_receipts (\n        id INTEGER PRIMARY KEY,\n        bet_id INTEGER NOT NULL UNIQUE REFERENCES bets(id),\n        slip_id INTEGER REFERENCES bet_slips(id),\n        outcome TEXT NOT NULL CHECK (outcome IN ('purchased', 'aborted_below_floor')),\n        decision_joint_odds REAL NOT NULL CHECK (decision_joint_odds > 1),\n        walk_away_floor REAL,\n        terminal_odds REAL NOT NULL CHECK (terminal_odds > 1),\n        slippage_odds REAL NOT NULL,\n        slippage_ev_delta REAL,\n        printed_stake_cents INTEGER CHECK (printed_stake_cents IS NULL OR printed_stake_cents >= 200),\n        printed_at TEXT,\n        bankroll_delta_cents INTEGER NOT NULL DEFAULT 0,\n        note TEXT,\n        recorded_at TEXT NOT NULL\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS bet_legs (\n        id INTEGER PRIMARY KEY,\n        bet_id INTEGER NOT NULL REFERENCES bets(id),\n        fixture_id INTEGER NOT NULL,\n        market_code TEXT NOT NULL,\n        selection_code TEXT NOT NULL,\n        locked_odds REAL NOT NULL CHECK (locked_odds > 0),\n        snapshot_id INTEGER,\n        meta TEXT, actual_odds REAL,\n        observation_sha256 TEXT,\n        quote_source TEXT,\n        quote_observed_at TEXT\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS bet_price_timeline (\n            id INTEGER PRIMARY KEY,\n            bet_id INTEGER NOT NULL REFERENCES bets(id),\n            fixture_id INTEGER NOT NULL,\n            selection_code TEXT NOT NULL,\n            stage TEXT NOT NULL\n                CHECK (stage IN ('discovery', 'decision', 'confirm', 'ticket')),\n            odds REAL,\n            snapshot_id INTEGER,\n            recorded_at TEXT NOT NULL,\n            observation_sha256 TEXT,\n            quote_source TEXT,\n            quote_observed_at TEXT,\n            UNIQUE (bet_id, fixture_id, stage)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS bet_slips (\n        id INTEGER PRIMARY KEY,\n        mode TEXT NOT NULL CHECK (mode IN ('paper', 'live')),\n        source TEXT NOT NULL DEFAULT 'manual',\n        pool_period_id INTEGER,\n        pool_market_code TEXT,\n        placed_at TEXT,\n        note TEXT,\n        created_at TEXT NOT NULL\n    ) STRICT",
-    "CREATE TABLE IF NOT EXISTS bets (\n        id INTEGER PRIMARY KEY,\n        slip_id INTEGER REFERENCES bet_slips(id),\n        mode TEXT NOT NULL CHECK (mode IN ('paper', 'live')),\n        market_kind TEXT NOT NULL CHECK (market_kind IN ('fixed', 'pool')),\n        purchased INTEGER NOT NULL DEFAULT 0,\n        stake REAL NOT NULL CHECK (stake >= 0),\n        placed_at TEXT,\n        created_at TEXT NOT NULL,\n        status TEXT NOT NULL DEFAULT 'open'\n            CHECK (status IN ('open', 'won', 'lost', 'void', 'partial')),\n        payout REAL,\n        profit REAL,\n        settled_at TEXT\n    , strategy_version TEXT, actual_stake REAL, snap_prob_consensus REAL, snap_prob_model REAL, snap_ev_consensus REAL, snap_ev_model REAL, price_source TEXT, client_request_id TEXT, intent_fingerprint TEXT, edge_source TEXT, clv REAL, decision_stage TEXT NOT NULL DEFAULT 'draft'\n                CHECK (decision_stage IN ('draft', 'locked_paper', 'purchased_live')), cancelled_at TEXT, cancel_reason TEXT) STRICT",
+    "CREATE TABLE IF NOT EXISTS bets (\n        id INTEGER PRIMARY KEY,\n        slip_id INTEGER REFERENCES bet_slips(id),\n        mode TEXT NOT NULL CHECK (mode IN ('paper', 'live')),\n        market_kind TEXT NOT NULL CHECK (market_kind IN ('fixed', 'pool')),\n        purchased INTEGER NOT NULL DEFAULT 0,\n        stake_cents INTEGER NOT NULL CHECK (stake_cents >= 0),\n        placed_at TEXT,\n        created_at TEXT NOT NULL,\n        status TEXT NOT NULL DEFAULT 'open'\n            CHECK (status IN ('open', 'won', 'lost', 'void', 'partial')),\n        payout_cents INTEGER,\n        profit_cents INTEGER,\n        settled_at TEXT,\n        strategy_version TEXT,\n        actual_stake_cents INTEGER,\n        snap_prob_consensus REAL,\n        snap_prob_model REAL,\n        snap_ev_consensus REAL,\n        snap_ev_model REAL,\n        price_source TEXT,\n        client_request_id TEXT,\n        intent_fingerprint TEXT,\n        edge_source TEXT,\n        clv REAL,\n        decision_stage TEXT NOT NULL DEFAULT 'draft'\n            CHECK (decision_stage IN ('draft', 'locked_paper', 'purchased_live')),\n        cancelled_at TEXT,\n        cancel_reason TEXT\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS blind_reviews (\n            id INTEGER PRIMARY KEY,\n            cycle TEXT NOT NULL,\n            fixture_id INTEGER NOT NULL,\n            choice TEXT NOT NULL CHECK (choice IN ('ml', 'llm')),\n            note TEXT,\n            created_at TEXT NOT NULL,\n            UNIQUE (cycle, fixture_id)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS \"clv_records\" (\n            id INTEGER PRIMARY KEY,\n            bet_id INTEGER NOT NULL REFERENCES bets(id),\n            fixture_id INTEGER NOT NULL,\n            market_code TEXT NOT NULL,\n            selection_code TEXT NOT NULL,\n            taken_odds REAL NOT NULL,\n            close_prob REAL NOT NULL,\n            clv_prob REAL NOT NULL,\n            close_source TEXT NOT NULL\n                CHECK (close_source IN ('odds_api_closing', 'fd_psc',\n                                        'srct_1x2_closing')),\n            minutes_to_kickoff REAL,\n            computed_at TEXT NOT NULL,\n            close_basis TEXT,\n            UNIQUE (bet_id, fixture_id)\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS combinations (\n        id INTEGER PRIMARY KEY,\n        slip_id INTEGER NOT NULL REFERENCES bet_slips(id),\n        seq INTEGER NOT NULL,\n        stake REAL NOT NULL,\n        selections TEXT NOT NULL,\n        hit INTEGER,\n        payout REAL, quarantine_reason TEXT,\n        UNIQUE (slip_id, seq)\n    ) STRICT",
+    "CREATE TABLE IF NOT EXISTS combinations (\n        id INTEGER PRIMARY KEY,\n        slip_id INTEGER NOT NULL REFERENCES bet_slips(id),\n        seq INTEGER NOT NULL,\n        stake_cents INTEGER NOT NULL,\n        selections TEXT NOT NULL CHECK (json_valid(selections)),\n        hit INTEGER,\n        payout_cents INTEGER,\n        quarantine_reason TEXT,\n        UNIQUE (slip_id, seq)\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS contraction_clock_readings (\n            id INTEGER PRIMARY KEY,\n            clock TEXT NOT NULL CHECK (clock IN ('clv_main', 'exploration')),\n            window_start TEXT NOT NULL,\n            window_end TEXT NOT NULL,\n            n INTEGER NOT NULL,\n            value REAL NOT NULL,\n            se REAL,\n            fired INTEGER NOT NULL CHECK (fired IN (0, 1)),\n            detail TEXT,\n            ts TEXT NOT NULL,\n            UNIQUE (clock, window_end)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS contraction_transitions (\n            id INTEGER PRIMARY KEY,\n            level TEXT NOT NULL CHECK (level IN ('L0', 'L1', 'L2', 'L3', 'L4')),\n            actor TEXT NOT NULL,\n            reason TEXT NOT NULL,\n            ts TEXT NOT NULL\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS cost_ledger (\n        id INTEGER PRIMARY KEY,\n        occurred_at TEXT NOT NULL,\n        category TEXT NOT NULL,\n        units REAL NOT NULL DEFAULT 1,\n        amount_cny REAL NOT NULL DEFAULT 0,\n        note TEXT,\n        meta TEXT\n    ) STRICT",
+    "CREATE TABLE IF NOT EXISTS cost_ledger (\n        id INTEGER PRIMARY KEY,\n        occurred_at TEXT NOT NULL,\n        category TEXT NOT NULL,\n        units REAL NOT NULL DEFAULT 1,\n        amount_cents INTEGER NOT NULL DEFAULT 0,\n        note TEXT,\n        meta TEXT CHECK (meta IS NULL OR json_valid(meta))\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS divergences (\n        id INTEGER PRIMARY KEY,\n        fixture_id INTEGER NOT NULL,\n        metric TEXT NOT NULL,\n        reference TEXT NOT NULL,\n        value REAL NOT NULL,\n        computed_at TEXT NOT NULL\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS edge_findings (\n            id INTEGER PRIMARY KEY AUTOINCREMENT,\n            scanner TEXT NOT NULL,\n            segment_key TEXT NOT NULL,\n            metric_value REAL NOT NULL,\n            n INTEGER NOT NULL,\n            se REAL NOT NULL,\n            window TEXT NOT NULL,\n            status TEXT NOT NULL DEFAULT 'new'\n                CHECK (status IN ('new', 'promoted', 'dead')),\n            found_at TEXT NOT NULL,\n            notes TEXT,\n            UNIQUE (scanner, segment_key, window)\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS edge_observations (\n            scanner TEXT NOT NULL,\n            window_key TEXT NOT NULL,\n            payload TEXT NOT NULL,\n            created_at TEXT NOT NULL,\n            PRIMARY KEY (scanner, window_key)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS exploration_clock_anchor (\n            id INTEGER PRIMARY KEY CHECK (id = 1),\n            anchor_date TEXT NOT NULL,\n            actor TEXT NOT NULL,\n            ts TEXT NOT NULL\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS fixture_notes (\n        id INTEGER PRIMARY KEY,\n        fixture_id INTEGER NOT NULL,\n        note_kind TEXT NOT NULL CHECK (note_kind IN ('prematch', 'postmatch')),\n        body TEXT NOT NULL CHECK (length(trim(body)) > 0),\n        created_at TEXT NOT NULL\n    ) STRICT",
-    "CREATE TABLE IF NOT EXISTS forecast_coverage (\n            business_date TEXT NOT NULL,\n            fixture_id INTEGER NOT NULL,\n            covered INTEGER NOT NULL,\n            reason TEXT,\n            detail TEXT,\n            recorded_at TEXT NOT NULL,\n            PRIMARY KEY (business_date, fixture_id)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS forecast_scores (\n            id INTEGER PRIMARY KEY AUTOINCREMENT,\n            fixture_id INTEGER NOT NULL,\n            market TEXT NOT NULL CHECK (market IN ('had','hhad','ttg','crs','hafu')),\n            month_key TEXT NOT NULL,\n            kickoff_utc TEXT NOT NULL,\n            competition TEXT NOT NULL,\n            score_version TEXT NOT NULL,\n            forecast_id INTEGER NOT NULL,\n            model_metric REAL,\n            model_logloss REAL,\n            jc_baseline_metric REAL,\n            eu_baseline_metric REAL,\n            diff_jc REAL,\n            diff_eu REAL,\n            pred_prob_outcome REAL,\n            outcome TEXT NOT NULL,\n            hhad_goal_line REAL,\n            skip_reason TEXT,\n            result_fingerprint TEXT NOT NULL,\n            scored_at TEXT NOT NULL,\n            UNIQUE (fixture_id, market, score_version)\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS \"forecasts\" (\n                id INTEGER PRIMARY KEY,\n                fixture_id INTEGER NOT NULL,\n                track TEXT NOT NULL CHECK (track IN ('ml', 'llm', 'fused', 'shadow', 'canonical')),\n                model_version TEXT NOT NULL,\n                issued_at TEXT NOT NULL,\n                content_hash TEXT NOT NULL,\n                payload TEXT NOT NULL,\n                strategy_version_id INTEGER REFERENCES strategy_versions(id),\n                UNIQUE (fixture_id, track, content_hash)\n            ) STRICT",
+    "CREATE TABLE IF NOT EXISTS \"forecasts\" (\n                id INTEGER PRIMARY KEY,\n                fixture_id INTEGER NOT NULL,\n                track TEXT NOT NULL CHECK (track IN ('ml', 'llm', 'fused', 'shadow', 'canonical')),\n                model_version TEXT NOT NULL,\n                issued_at TEXT NOT NULL,\n                content_hash TEXT NOT NULL,\n                payload TEXT NOT NULL CHECK (json_valid(payload)),\n                strategy_version_id INTEGER REFERENCES strategy_versions(id),\n                UNIQUE (fixture_id, track, content_hash)\n            ) STRICT",
     "CREATE TABLE IF NOT EXISTS frozen_decision_divergences (\n            id INTEGER PRIMARY KEY,\n            business_date TEXT NOT NULL,\n            fixture_id INTEGER NOT NULL,\n            selection_code TEXT NOT NULL,\n            stored_decision TEXT NOT NULL,\n            stored_reason TEXT NOT NULL,\n            stored_rule_version TEXT NOT NULL,\n            recomputed_decision TEXT NOT NULL,\n            recomputed_reason TEXT NOT NULL,\n            rule_version TEXT NOT NULL,\n            detected_at TEXT NOT NULL,\n            UNIQUE (business_date, fixture_id, selection_code,\n                    stored_decision, recomputed_decision)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS frozen_decisions (\n            id INTEGER PRIMARY KEY,\n            business_date TEXT NOT NULL,\n            fixture_id INTEGER NOT NULL,\n            selection_code TEXT NOT NULL,\n            decision TEXT NOT NULL CHECK (decision IN ('would_bet', 'not')),\n            reason_code TEXT NOT NULL,\n            rule_version TEXT NOT NULL,\n            as_of TEXT NOT NULL,\n            odds REAL,\n            p_sharp REAL,\n            value_proxy REAL,\n            drift_after_lock REAL,\n            p_sharp_close REAL,\n            settled_outcome TEXT,\n            settled_profit REAL,\n            reconciled_at TEXT, anchor_ref TEXT, close_ref TEXT, close_reconciled_at TEXT,\n            UNIQUE (business_date, fixture_id, selection_code)\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS funnel_days (\n            id INTEGER PRIMARY KEY,\n            business_date TEXT NOT NULL UNIQUE,\n            as_of TEXT NOT NULL,\n            n_on_sale INTEGER NOT NULL,\n            n_quote_matched INTEGER NOT NULL,\n            n_fresh INTEGER NOT NULL,\n            n_valuation INTEGER NOT NULL,\n            n_eligible INTEGER NOT NULL,\n            loss_reasons TEXT NOT NULL DEFAULT '{}',\n            value_proxy_stats TEXT NOT NULL DEFAULT '{}',\n            track2_json TEXT,\n            created_at TEXT NOT NULL\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS funnel_fixture_days (\n            id INTEGER PRIMARY KEY,\n            business_date TEXT NOT NULL,\n            fixture_id INTEGER NOT NULL,\n            as_of TEXT NOT NULL,\n            level_reached INTEGER NOT NULL CHECK (level_reached BETWEEN 1 AND 5),\n            loss_reason TEXT,\n            kickoff_utc TEXT,\n            jc_odds_h REAL, jc_odds_d REAL, jc_odds_a REAL,\n            jc_age_seconds REAL,\n            anchor_ref TEXT,\n            p_sharp_h REAL, p_sharp_d REAL, p_sharp_a REAL,\n            value_proxy_h REAL, value_proxy_d REAL, value_proxy_a REAL,\n            p_sharp_close_h REAL, p_sharp_close_d REAL, p_sharp_close_a REAL,\n            close_backfilled_at TEXT,\n            track2_json TEXT,\n            UNIQUE (business_date, fixture_id)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS haircut_calibrations (\n        id INTEGER PRIMARY KEY,\n        scope TEXT NOT NULL,\n        market_code TEXT NOT NULL,\n        source_era TEXT NOT NULL DEFAULT 'odds_api'\n            CHECK (source_era IN ('odds_api', 'srct', 'jc_sp')),\n        haircut REAL NOT NULL,\n        n_samples INTEGER NOT NULL,\n        quartiles TEXT NOT NULL,\n        source TEXT NOT NULL CHECK (source IN ('calibrated', 'default')),\n        computed_at TEXT NOT NULL, n_fixtures INTEGER\n            NOT NULL DEFAULT 0, method_version TEXT\n            NOT NULL DEFAULT 'shin_mean_v0',\n        UNIQUE (scope, market_code, source_era)\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS hypothesis_attempts (\n            id INTEGER PRIMARY KEY,\n            h_id TEXT NOT NULL REFERENCES hypothesis_registry(h_id),\n            window_key TEXT NOT NULL,\n            scanner TEXT,\n            note TEXT,\n            ts TEXT NOT NULL,\n            UNIQUE (h_id, window_key)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS hypothesis_registry (\n            id INTEGER PRIMARY KEY,\n            h_id TEXT NOT NULL UNIQUE,\n            family TEXT NOT NULL,\n            statement TEXT NOT NULL,\n            judgement TEXT NOT NULL,\n            data_face TEXT NOT NULL,\n            expected_n TEXT NOT NULL,\n            ledger_ref TEXT NOT NULL,\n            attempt_count INTEGER NOT NULL DEFAULT 0,\n            first_registered_at TEXT NOT NULL,\n            frozen_at TEXT NOT NULL,\n            status TEXT NOT NULL CHECK (\n                status IN ('registered', 'running', 'supported', 'refuted')),\n            status_actor TEXT NOT NULL,\n            status_reason TEXT NOT NULL,\n            status_changed_at TEXT NOT NULL\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS intel_observations (\n            id INTEGER PRIMARY KEY,\n            fixture_id INTEGER NOT NULL,\n            kind TEXT NOT NULL,\n            text TEXT NOT NULL,\n            source TEXT NOT NULL,\n            collected_at TEXT NOT NULL,\n            collector TEXT NOT NULL,\n            raw_payload TEXT NOT NULL,\n            raw_hash TEXT NOT NULL,\n            created_at TEXT NOT NULL,\n            UNIQUE (fixture_id, collector, raw_hash)\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS llm_proposal_costs (\n            id INTEGER PRIMARY KEY,\n            proposal_id TEXT NOT NULL,\n            phase TEXT NOT NULL CHECK (phase IN ('generate', 'critique')),\n            model TEXT NOT NULL,\n            prompt_tokens INTEGER NOT NULL,\n            completion_tokens INTEGER NOT NULL,\n            cost_cny REAL NOT NULL,\n            ts TEXT NOT NULL\n        ) STRICT",
+    "CREATE TABLE IF NOT EXISTS llm_proposal_costs (\n        id INTEGER PRIMARY KEY,\n        proposal_id TEXT NOT NULL,\n        phase TEXT NOT NULL CHECK (phase IN ('generate', 'critique')),\n        model TEXT NOT NULL,\n        prompt_tokens INTEGER NOT NULL,\n        completion_tokens INTEGER NOT NULL,\n        cost_cents INTEGER NOT NULL,\n        ts TEXT NOT NULL\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS market_baseline_snapshots (\n            id INTEGER PRIMARY KEY AUTOINCREMENT,\n            business_date TEXT NOT NULL,\n            fixture_id INTEGER NOT NULL,\n            anchor_label TEXT NOT NULL,\n            cutoff_at TEXT NOT NULL,\n            source TEXT NOT NULL,\n            market TEXT NOT NULL,\n            prices TEXT NOT NULL,\n            observed_at TEXT,\n            sale_state TEXT,\n            created_at TEXT NOT NULL, evidence TEXT,\n            UNIQUE (business_date, fixture_id, anchor_label, source, market)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS pool_picks (\n        id INTEGER PRIMARY KEY,\n        slip_id INTEGER NOT NULL REFERENCES bet_slips(id),\n        match_seq INTEGER NOT NULL,\n        fixture_id INTEGER,\n        selection_code TEXT NOT NULL,\n        is_banker INTEGER NOT NULL DEFAULT 0 CHECK (is_banker IN (0, 1)),\n        UNIQUE (slip_id, match_seq, selection_code)\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS quality_gate_events (\n            id INTEGER PRIMARY KEY,\n            challenger_version_id INTEGER NOT NULL REFERENCES strategy_versions(id),\n            champion_version_id INTEGER REFERENCES strategy_versions(id),\n            metric_name TEXT NOT NULL,\n            champion_run_id INTEGER NOT NULL,\n            challenger_run_id INTEGER NOT NULL,\n            window_era TEXT NOT NULL,\n            n_paired INTEGER NOT NULL,\n            metric_champion REAL,\n            metric_challenger REAL,\n            diff REAL,\n            dm_stat REAL,\n            p_one_sided REAL,\n            passed INTEGER NOT NULL CHECK (passed IN (0, 1)),\n            hang_reason TEXT NOT NULL,\n            detail TEXT NOT NULL,\n            ts TEXT NOT NULL, n_champion_window INTEGER, n_challenger_window INTEGER, paired_ratio REAL,\n            UNIQUE (challenger_version_id, champion_run_id, challenger_run_id)\n        ) STRICT",
@@ -438,7 +445,7 @@ _WORKSTATION_TABLE_DDL: tuple[str, ...] = (
     "CREATE TABLE IF NOT EXISTS rescan_signal_events (\n            id INTEGER PRIMARY KEY,\n            signal TEXT NOT NULL CHECK (\n                signal IN ('odds_psi', 'jc_rules', 'league_mix', 'quarterly_sweep')),\n            period TEXT NOT NULL,\n            status TEXT NOT NULL CHECK (\n                status IN ('ok', 'fired', 'insufficient', 'unwired')),\n            detail TEXT NOT NULL,\n            evaluated_at TEXT NOT NULL,\n            UNIQUE (signal, period)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS review_items (\n            id INTEGER PRIMARY KEY,\n            fixture_id INTEGER NOT NULL,\n            route TEXT NOT NULL CHECK (route IN ('pre_match', 'post_settle')),\n            js_value REAL,\n            status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done')),\n            verdict TEXT\n                CHECK (verdict IN ('key_contribution', 'irrelevant', 'misleading')\n                       OR verdict IS NULL),\n            note TEXT,\n            created_at TEXT NOT NULL,\n            decided_at TEXT,\n            UNIQUE (fixture_id, route)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS settlement_revisions (\n            id INTEGER PRIMARY KEY,\n            settlement_id INTEGER NOT NULL REFERENCES settlements(id),\n            previous TEXT,\n            replacement TEXT NOT NULL,\n            reason TEXT NOT NULL,\n            recorded_at TEXT NOT NULL\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS settlements (\n        id INTEGER PRIMARY KEY,\n        bet_id INTEGER UNIQUE REFERENCES bets(id),\n        slip_id INTEGER UNIQUE REFERENCES bet_slips(id),\n        status TEXT NOT NULL CHECK (status IN ('won', 'lost', 'void', 'partial')),\n        stake REAL NOT NULL,\n        payout REAL NOT NULL,\n        profit REAL NOT NULL,\n        detail TEXT NOT NULL,\n        computed_at TEXT NOT NULL,\n        CHECK ((bet_id IS NULL) <> (slip_id IS NULL))\n    ) STRICT",
+    "CREATE TABLE IF NOT EXISTS settlements (\n        id INTEGER PRIMARY KEY,\n        bet_id INTEGER UNIQUE REFERENCES bets(id),\n        slip_id INTEGER UNIQUE REFERENCES bet_slips(id),\n        status TEXT NOT NULL CHECK (status IN ('won', 'lost', 'void', 'partial')),\n        stake_cents INTEGER NOT NULL,\n        payout_cents INTEGER NOT NULL,\n        profit_cents INTEGER NOT NULL,\n        detail TEXT NOT NULL CHECK (json_valid(detail)),\n        computed_at TEXT NOT NULL,\n        CHECK ((bet_id IS NULL) <> (slip_id IS NULL))\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS shadow_retrain_events (\n            id INTEGER PRIMARY KEY,\n            period TEXT NOT NULL,\n            reason TEXT NOT NULL CHECK (reason IN ('drift', 'monthly')),\n            outcome TEXT NOT NULL CHECK (outcome IN (\n                'registered', 'no_change', 'no_live_champion', 'no_traffic',\n                'skipped_contraction')),\n            challenger_version_id INTEGER REFERENCES strategy_versions(id),\n            drift_detail TEXT,\n            detail TEXT NOT NULL,\n            ts TEXT NOT NULL,\n            UNIQUE (period, reason, challenger_version_id)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS strategy_versions (\n            id INTEGER PRIMARY KEY,\n            estimator_version TEXT NOT NULL,\n            calibration_version TEXT NOT NULL,\n            params_version TEXT NOT NULL,\n            label TEXT NOT NULL,\n            created_at TEXT NOT NULL,\n            UNIQUE (estimator_version, calibration_version, params_version)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS track2_snapshots (\n            id INTEGER PRIMARY KEY,\n            fixture_id INTEGER NOT NULL,\n            snap_type TEXT NOT NULL CHECK (snap_type IN ('24h', '12h')),\n            target_instant TEXT NOT NULL,\n            captured_at TEXT NOT NULL,\n            late_flag INTEGER NOT NULL DEFAULT 0,\n            purchasable INTEGER NOT NULL,\n            purchasable_reason TEXT,\n            jc_odds_h REAL, jc_odds_d REAL, jc_odds_a REAL,\n            jc_age_seconds REAL,\n            anchor_ref TEXT,\n            p_sharp_h REAL, p_sharp_d REAL, p_sharp_a REAL,\n            value_proxy_h REAL, value_proxy_d REAL, value_proxy_a REAL,\n            UNIQUE (fixture_id, snap_type)\n        ) STRICT",
@@ -452,7 +459,6 @@ _WORKSTATION_INDEX_DDL: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_fixture_notes_fixture_created ON fixture_notes(fixture_id, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_frozen_decisions_date ON frozen_decisions (business_date)",
     "CREATE INDEX IF NOT EXISTS idx_frozen_divergences_date ON frozen_decision_divergences (business_date)",
-    "CREATE INDEX IF NOT EXISTS idx_funnel_fixture_days_date ON funnel_fixture_days (business_date)",
     "CREATE INDEX IF NOT EXISTS idx_intel_fixture ON intel_observations(fixture_id)",
     "CREATE INDEX IF NOT EXISTS idx_review_open ON review_items(status, route)",
     "CREATE INDEX IF NOT EXISTS idx_track2_snapshots_fixture ON track2_snapshots (fixture_id)",
@@ -462,6 +468,15 @@ _WORKSTATION_INDEX_DDL: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS ix_quality_gate_events_ts\n            ON quality_gate_events (ts)",
     "CREATE UNIQUE INDEX IF NOT EXISTS ix_shadow_retrain_skip_absorb\n            ON shadow_retrain_events (period, reason, outcome)\n            WHERE challenger_version_id IS NULL",
     "CREATE INDEX IF NOT EXISTS ix_version_transitions\n            ON version_transitions (version_id, id)",
+    "CREATE INDEX IF NOT EXISTS idx_bankroll_events_bet_id ON bankroll_events(bet_id)",
+    "CREATE INDEX IF NOT EXISTS idx_bankroll_events_slip_id ON bankroll_events(slip_id)",
+    "CREATE INDEX IF NOT EXISTS idx_bet_execution_receipts_slip_id ON bet_execution_receipts(slip_id)",
+    "CREATE INDEX IF NOT EXISTS idx_bet_legs_bet_id ON bet_legs(bet_id)",
+    "CREATE INDEX IF NOT EXISTS idx_bets_slip_id ON bets(slip_id)",
+    "CREATE INDEX IF NOT EXISTS idx_forecasts_strategy_version_id ON forecasts(strategy_version_id)",
+    "CREATE INDEX IF NOT EXISTS idx_quality_gate_events_champion_version_id ON quality_gate_events(champion_version_id)",
+    "CREATE INDEX IF NOT EXISTS idx_settlement_revisions_settlement_id ON settlement_revisions(settlement_id)",
+    "CREATE INDEX IF NOT EXISTS idx_shadow_retrain_events_challenger_version_id ON shadow_retrain_events(challenger_version_id)",
 )
 _WORKSTATION_TRIGGER_DDL: tuple[str, ...] = (
     "CREATE TRIGGER IF NOT EXISTS bet_execution_receipts_no_delete\n            BEFORE DELETE ON bet_execution_receipts\n            BEGIN SELECT RAISE(ABORT, 'bet_execution_receipts is append-only'); END",
@@ -507,28 +522,22 @@ _REFERENCE_TABLE_DDL: tuple[str, ...] = (
     "CREATE TABLE IF NOT EXISTS draw_result_revisions (\n            id INTEGER PRIMARY KEY,\n            fixture_id INTEGER NOT NULL REFERENCES fixtures(id),\n            previous TEXT NOT NULL,\n            replacement TEXT NOT NULL,\n            reason TEXT NOT NULL CHECK(length(trim(reason)) > 0),\n            recorded_at TEXT NOT NULL\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS draw_results (\n        id INTEGER PRIMARY KEY,\n        fixture_id INTEGER NOT NULL UNIQUE REFERENCES fixtures(id),\n        home_goals INTEGER NOT NULL CHECK (home_goals >= 0),\n        away_goals INTEGER NOT NULL CHECK (away_goals >= 0),\n        half_home_goals INTEGER,\n        half_away_goals INTEGER,\n        void INTEGER NOT NULL DEFAULT 0,\n        void_reason TEXT,\n        source TEXT NOT NULL,\n        published_at TEXT,\n        created_at TEXT NOT NULL\n    , first_seen_at TEXT, published_precision TEXT, publish_evidence TEXT) STRICT",
     "CREATE TABLE IF NOT EXISTS fixtures (\n        id INTEGER PRIMARY KEY,\n        competition_id INTEGER NOT NULL REFERENCES competitions(id),\n        kickoff_utc TEXT NOT NULL,\n        home_team_id INTEGER NOT NULL REFERENCES teams(id),\n        away_team_id INTEGER NOT NULL REFERENCES teams(id),\n        stage TEXT,\n        odds_api_event_id TEXT,\n        odds_api_sport_key TEXT,\n        join_method TEXT\n            CHECK (join_method IN ('time_window', 'manual') OR join_method IS NULL),\n        joined_at TEXT, propline_event_id TEXT, propline_sport_key TEXT,\n        UNIQUE (competition_id, kickoff_utc, home_team_id, away_team_id)\n    ) STRICT",
-    "CREATE TABLE IF NOT EXISTS hist_matches (\n        id INTEGER PRIMARY KEY,\n        competition TEXT NOT NULL,\n        season TEXT NOT NULL,\n        match_date TEXT NOT NULL,\n        home_team TEXT NOT NULL,\n        away_team TEXT NOT NULL,\n        fthg INTEGER NOT NULL,\n        ftag INTEGER NOT NULL,\n        ftr TEXT NOT NULL CHECK (ftr IN ('H', 'D', 'A')),\n        psc_home REAL,\n        psc_draw REAL,\n        psc_away REAL,\n        avgc_home REAL,\n        avgc_draw REAL,\n        avgc_away REAL, psh_home REAL, psh_draw REAL, psh_away REAL, avg_ou_over REAL, avg_ou_under REAL, avgc_ou_over REAL, avgc_ou_under REAL, ah_line REAL, avg_ah_home REAL, avg_ah_away REAL, ahc_line REAL, avgc_ah_home REAL, avgc_ah_away REAL, hthg INTEGER, htag INTEGER, htr TEXT, referee TEXT, shots_home INTEGER, shots_away INTEGER, shots_on_target_home INTEGER, shots_on_target_away INTEGER, corners_home INTEGER, corners_away INTEGER, fouls_home INTEGER, fouls_away INTEGER, yellow_home INTEGER, yellow_away INTEGER, red_home INTEGER, red_away INTEGER, pinn_ah_home REAL, pinn_ah_away REAL, pinn_ahc_home REAL, pinn_ahc_away REAL, b365_ah_home REAL, b365_ah_away REAL, b365_ahc_home REAL, b365_ahc_away REAL, max_ah_home REAL, max_ah_away REAL, max_ahc_home REAL, max_ahc_away REAL, bfe_ah_home REAL, bfe_ah_away REAL, bfe_ahc_home REAL, bfe_ahc_away REAL,\n        UNIQUE (competition, season, match_date, home_team, away_team)\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS identity_exclusions (\n            id INTEGER PRIMARY KEY,\n            created_at TEXT NOT NULL,\n            kind TEXT NOT NULL\n                CHECK (kind IN ('propline_binding', 'alias', 'quote_source')),\n            fixture_id INTEGER NOT NULL DEFAULT 0,\n            event_id TEXT NOT NULL DEFAULT '',\n            team_id INTEGER NOT NULL DEFAULT 0,\n            alias TEXT NOT NULL DEFAULT '',\n            source TEXT NOT NULL DEFAULT '',\n            reason TEXT NOT NULL,\n            evidence_ref TEXT NOT NULL,\n            UNIQUE (kind, fixture_id, event_id, team_id, alias, source)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS \"jc_identity_adjudications\" (\n            id INTEGER PRIMARY KEY,\n            subject TEXT NOT NULL,\n            kind TEXT NOT NULL CHECK (\n                kind IN ('catalog_link', 'settlement_conflict', 'dual_claim',\n                         'xg_pending', 'admin_flag', 'catalog_orientation')\n            ),\n            decision TEXT NOT NULL CHECK (\n                decision IN ('confirm', 'withdraw', 'force_link', 'defer')\n            ),\n            sid TEXT,\n            reason TEXT NOT NULL,\n            evidence_ref TEXT NOT NULL,\n            decided_by TEXT NOT NULL,\n            decided_at TEXT NOT NULL,\n            supersedes INTEGER REFERENCES \"jc_identity_adjudications\"(id)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS jc_srct_manual_variants (\n            id INTEGER PRIMARY KEY,\n            jc_name TEXT NOT NULL,\n            srct_name TEXT NOT NULL,\n            evidence_ref TEXT NOT NULL,\n            decided_by TEXT NOT NULL,\n            decided_at TEXT NOT NULL,\n            note TEXT,\n            UNIQUE (jc_name, srct_name)\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS markets (\n        code TEXT PRIMARY KEY,\n        name TEXT NOT NULL,\n        kind TEXT NOT NULL CHECK (kind IN ('fixed', 'pool'))\n    ) STRICT",
+    "CREATE TABLE IF NOT EXISTS markets (\n        code TEXT PRIMARY KEY,\n        name TEXT NOT NULL,\n        kind TEXT NOT NULL CHECK (kind IN ('fixed', 'pool'))\n    ) STRICT, WITHOUT ROWID",
     "CREATE TABLE IF NOT EXISTS match_codes (\n        id INTEGER PRIMARY KEY,\n        fixture_id INTEGER NOT NULL REFERENCES fixtures(id),\n        kind TEXT NOT NULL CHECK (kind IN ('jingcai', 'pool')),\n        business_date TEXT NOT NULL,\n        code TEXT NOT NULL,\n        source_match_id TEXT,\n        is_single INTEGER,\n        UNIQUE (kind, business_date, code)\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS parlay_formula_tables (\n            formulas_sha256 TEXT PRIMARY KEY,\n            formulas TEXT NOT NULL,\n            first_observation_id INTEGER,\n            created_at TEXT NOT NULL\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS pool_state_quarantine (\n            id INTEGER PRIMARY KEY,\n            market_code TEXT NOT NULL,\n            period_no TEXT NOT NULL,\n            reason TEXT NOT NULL,\n            detail TEXT NOT NULL DEFAULT '',\n            created_at TEXT NOT NULL,\n            resolved_at TEXT,\n            UNIQUE (market_code, period_no)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS propline_verified_binds (\n            id INTEGER PRIMARY KEY,\n            fixture_id INTEGER NOT NULL REFERENCES fixtures(id),\n            event_id TEXT NOT NULL,\n            sport_key TEXT NOT NULL,\n            verified_at TEXT NOT NULL,\n            evidence TEXT NOT NULL,\n            UNIQUE (fixture_id, event_id)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS quote_snapshot_exclusions (\n            id INTEGER PRIMARY KEY,\n            snapshot_id INTEGER NOT NULL,\n            fixture_id INTEGER NOT NULL,\n            source TEXT NOT NULL,\n            reason TEXT NOT NULL,\n            evidence_ref TEXT NOT NULL DEFAULT '',\n            created_at TEXT NOT NULL,\n            UNIQUE (snapshot_id)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS quote_source_rescinds (\n            id INTEGER PRIMARY KEY,\n            fixture_id INTEGER NOT NULL,\n            source TEXT NOT NULL,\n            reason TEXT NOT NULL,\n            evidence_ref TEXT NOT NULL DEFAULT '',\n            created_at TEXT NOT NULL,\n            UNIQUE (fixture_id, source)\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS selections (\n        id INTEGER PRIMARY KEY,\n        market_code TEXT NOT NULL REFERENCES markets(code),\n        code TEXT NOT NULL,\n        label TEXT NOT NULL,\n        UNIQUE (market_code, code)\n    ) STRICT",
+    "CREATE TABLE IF NOT EXISTS selections (\n        market_code TEXT NOT NULL REFERENCES markets(code),\n        code TEXT NOT NULL,\n        label TEXT NOT NULL,\n        PRIMARY KEY (market_code, code)\n    ) STRICT, WITHOUT ROWID",
     "CREATE TABLE IF NOT EXISTS source_match_link_events (\n            id INTEGER PRIMARY KEY,\n            fixture_id INTEGER NOT NULL REFERENCES fixtures(id),\n            source TEXT NOT NULL,\n            recorded_at TEXT NOT NULL,\n            source_match_id TEXT,\n            method TEXT,\n            status TEXT NOT NULL,\n            confirmed_at TEXT,\n            evidence TEXT,\n            reason TEXT NOT NULL\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS source_match_links (\n            id INTEGER PRIMARY KEY,\n            fixture_id INTEGER NOT NULL REFERENCES fixtures(id),\n            source TEXT NOT NULL,\n            source_match_id TEXT,\n            method TEXT\n                CHECK (method IN ('primary_key', 'kickoff_exact', 'manual')),\n            status TEXT NOT NULL CHECK (status IN ('linked', 'ambiguous')),\n            meta TEXT,\n            mapped_at TEXT NOT NULL, confirmed_at TEXT, evidence TEXT,\n            contract_semantics TEXT,\n            UNIQUE (fixture_id, source),\n            CHECK (\n                (status = 'linked')\n                = (source_match_id IS NOT NULL AND method IS NOT NULL)\n            )\n) STRICT",
     "CREATE TABLE IF NOT EXISTS team_alias_freeze (\n            id INTEGER PRIMARY KEY,\n            tag TEXT NOT NULL,\n            team_id INTEGER NOT NULL,\n            alias TEXT NOT NULL,\n            source TEXT NOT NULL,\n            frozen_at TEXT NOT NULL\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS team_aliases (\n        id INTEGER PRIMARY KEY,\n        team_id INTEGER NOT NULL REFERENCES teams(id),\n        source TEXT NOT NULL,\n        alias TEXT NOT NULL,\n        UNIQUE (source, alias)\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS teams (\n        id INTEGER PRIMARY KEY,\n        canonical_name TEXT NOT NULL UNIQUE,\n        created_at TEXT NOT NULL\n    ) STRICT",
-    "CREATE TABLE IF NOT EXISTS tm_club_bridge_queue (\n            league_cn TEXT NOT NULL,\n            club_cn TEXT NOT NULL,\n            reason TEXT NOT NULL,\n            detail TEXT NOT NULL,\n            PRIMARY KEY (league_cn, club_cn, reason)\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS tm_club_links (\n            league_cn TEXT NOT NULL,\n            club_cn TEXT NOT NULL,\n            club_tm_id INTEGER NOT NULL,\n            club_tm_name TEXT,\n            votes INTEGER NOT NULL,\n            method TEXT NOT NULL\n                CHECK (method IN ('scoreline_unique', 'club_votes', 'manual')),\n            PRIMARY KEY (league_cn, club_cn)\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS tm_player_bridge_queue (\n            srct_pid TEXT NOT NULL,\n            reason TEXT NOT NULL\n                CHECK (reason IN (\n                    'game_unmatched', 'no_lineup', 'number_missing',\n                    'number_ambiguous', 'dob_conflict', 'pid_conflict')),\n            detail TEXT NOT NULL,\n            parse_version TEXT NOT NULL,\n            created_at TEXT NOT NULL,\n            PRIMARY KEY (srct_pid, reason)\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS tm_player_bridge_runs (\n            id INTEGER PRIMARY KEY,\n            observed_at TEXT NOT NULL,\n            parse_version TEXT NOT NULL,\n            anchor_fixtures INTEGER NOT NULL,\n            account TEXT NOT NULL,\n            created_at TEXT NOT NULL\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS tm_player_links (\n            srct_pid TEXT PRIMARY KEY,\n            tm_player_id INTEGER NOT NULL,\n            games INTEGER NOT NULL,\n            dob_verified INTEGER NOT NULL,\n            evidence TEXT NOT NULL,\n            first_seen TEXT,\n            last_seen TEXT,\n            parse_version TEXT NOT NULL,\n            created_at TEXT NOT NULL, first_league_cn TEXT,\n            UNIQUE (tm_player_id)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS uniform_result_observations (\n            id INTEGER PRIMARY KEY,\n            match_id INTEGER NOT NULL,\n            match_num_str TEXT NOT NULL,\n            match_date TEXT NOT NULL,\n            business_date TEXT,\n            fixture_id INTEGER REFERENCES fixtures(id),\n            league_id INTEGER,\n            league_name TEXT,\n            result_status TEXT NOT NULL,\n            pool_status TEXT,\n            full_score_raw TEXT,\n            half_score_raw TEXT,\n            home_goals INTEGER,\n            away_goals INTEGER,\n            half_home_goals INTEGER,\n            half_away_goals INTEGER,\n            win_flag TEXT,\n            odds_h TEXT,\n            odds_d TEXT,\n            odds_a TEXT,\n            goal_line TEXT,\n            betting_single INTEGER,\n            void_flag INTEGER NOT NULL DEFAULT 0,\n            void_reason TEXT,\n            observed_at TEXT NOT NULL,\n            parse_version TEXT NOT NULL,\n            created_at TEXT NOT NULL,\n            UNIQUE (match_id, observed_at)\n        ) STRICT",
 )
 _REFERENCE_INDEX_DDL: tuple[str, ...] = (
@@ -541,14 +550,16 @@ _REFERENCE_INDEX_DDL: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_source_match_links_source_id\n        ON source_match_links (source, source_match_id)",
     "CREATE INDEX IF NOT EXISTS idx_uniform_obs_fixture\n            ON uniform_result_observations(fixture_id)",
     "CREATE INDEX IF NOT EXISTS idx_uniform_obs_match_date\n            ON uniform_result_observations(match_date)",
+    "CREATE INDEX IF NOT EXISTS idx_draw_result_revisions_fixture_id ON draw_result_revisions(fixture_id)",
+    "CREATE INDEX IF NOT EXISTS idx_fixtures_away_team_id ON fixtures(away_team_id)",
+    "CREATE INDEX IF NOT EXISTS idx_fixtures_home_team_id ON fixtures(home_team_id)",
+    "CREATE INDEX IF NOT EXISTS idx_team_aliases_team_id ON team_aliases(team_id)",
 )
 _REFERENCE_TRIGGER_DDL: tuple[str, ...] = (
     "CREATE TRIGGER IF NOT EXISTS jc_identity_adjudications_no_delete\n            BEFORE DELETE ON jc_identity_adjudications\n            BEGIN SELECT RAISE(ABORT, 'jc_identity_adjudications is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS jc_identity_adjudications_no_update\n            BEFORE UPDATE ON jc_identity_adjudications\n            BEGIN SELECT RAISE(ABORT, 'jc_identity_adjudications is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS jc_srct_manual_variants_no_delete\n            BEFORE DELETE ON jc_srct_manual_variants\n            BEGIN SELECT RAISE (ABORT, 'jc_srct_manual_variants is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS jc_srct_manual_variants_no_update\n            BEFORE UPDATE ON jc_srct_manual_variants\n            BEGIN SELECT RAISE (ABORT, 'jc_srct_manual_variants is append-only'); END",
-    "CREATE TRIGGER IF NOT EXISTS tm_player_bridge_runs_no_delete\n                BEFORE DELETE ON tm_player_bridge_runs\n                BEGIN SELECT RAISE(ABORT, 'tm_player_bridge_runs is append-only'); END",
-    "CREATE TRIGGER IF NOT EXISTS tm_player_bridge_runs_no_update\n                BEFORE UPDATE ON tm_player_bridge_runs\n                BEGIN SELECT RAISE(ABORT, 'tm_player_bridge_runs is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS admin_match_exclusions_no_delete\n            BEFORE DELETE ON admin_match_exclusions\n            BEGIN SELECT RAISE(ABORT, 'admin_match_exclusions is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS admin_match_exclusions_no_update\n            BEFORE UPDATE ON admin_match_exclusions\n            BEGIN SELECT RAISE(ABORT, 'admin_match_exclusions is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS draw_reconciliation_runs_no_delete\n            BEFORE DELETE ON draw_reconciliation_runs\n            BEGIN SELECT RAISE(ABORT, 'draw_reconciliation_runs is append-only'); END",
@@ -577,8 +588,6 @@ _CATALOG_TABLE_DDL: tuple[str, ...] = (
     "CREATE TABLE IF NOT EXISTS backtest_metrics (\n            id INTEGER PRIMARY KEY,\n            run_id INTEGER NOT NULL REFERENCES backtest_runs(id),\n            scope TEXT NOT NULL,\n            metrics TEXT NOT NULL,\n            UNIQUE (run_id, scope)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS backtest_predictions (\n            id INTEGER PRIMARY KEY,\n            run_id INTEGER NOT NULL REFERENCES backtest_runs(id),\n            match_key TEXT NOT NULL,\n            competition TEXT NOT NULL,\n            season TEXT NOT NULL,\n            match_date TEXT NOT NULL,\n            home_team TEXT NOT NULL,\n            away_team TEXT NOT NULL,\n            era TEXT,\n            ftr TEXT CHECK (ftr IN ('H', 'D', 'A') OR ftr IS NULL),\n            had_probs TEXT NOT NULL,\n            fair_probs TEXT NOT NULL,\n            fair_source TEXT NOT NULL\n                CHECK (fair_source IN ('psc', 'avgc', 'traj_anchor', 'traj_cons')),\n            model_fingerprint TEXT NOT NULL,\n            train_window_end TEXT NOT NULL,\n            UNIQUE (run_id, match_key)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS backtest_runs (\n            id INTEGER PRIMARY KEY,\n            label TEXT NOT NULL,\n            params TEXT NOT NULL,\n            status TEXT NOT NULL DEFAULT 'running'\n                CHECK (status IN ('running', 'done', 'failed')),\n            created_at TEXT NOT NULL,\n            finished_at TEXT,\n            summary TEXT\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS book_close_alignment (\n            sid TEXT NOT NULL,\n            bookmaker_id TEXT NOT NULL,\n            league TEXT NOT NULL,\n            season TEXT NOT NULL,\n            kickoff_utc TEXT NOT NULL,\n            odds_home REAL NOT NULL,\n            odds_draw REAL NOT NULL,\n            odds_away REAL NOT NULL,\n            published_at TEXT NOT NULL,\n            observed_at TEXT,\n            built_at TEXT NOT NULL,\n            PRIMARY KEY (sid, bookmaker_id)\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS book_close_state (\n            id INTEGER PRIMARY KEY CHECK (id = 1),\n            watermark_observed_at TEXT,\n            last_run_at TEXT NOT NULL,\n            last_full_run_at TEXT NOT NULL,\n            stats TEXT NOT NULL\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS bronze_sid_backfill (\n    provider TEXT NOT NULL,\n    dataset TEXT NOT NULL,\n    sids INTEGER NOT NULL,\n    anchor TEXT NOT NULL,\n    backfilled_at TEXT NOT NULL,\n    PRIMARY KEY (provider, dataset)\n) STRICT",
     "CREATE TABLE IF NOT EXISTS bronze_sids (\n    provider TEXT NOT NULL,\n    dataset TEXT NOT NULL,\n    sid TEXT NOT NULL,\n    parser_version TEXT NOT NULL,\n    PRIMARY KEY (provider, dataset, sid)\n) STRICT",
     "CREATE TABLE IF NOT EXISTS build_publications (\n            id INTEGER PRIMARY KEY,\n            dataset TEXT NOT NULL,\n            status TEXT NOT NULL\n                CHECK (status IN ('built', 'deferred', 'failed')),\n            ran_at TEXT NOT NULL,\n            note TEXT NOT NULL DEFAULT '',\n            inputs TEXT,\n            backlog TEXT\n        ) STRICT",
@@ -591,7 +600,6 @@ _CATALOG_TABLE_DDL: tuple[str, ...] = (
     "CREATE TABLE IF NOT EXISTS decade_match_context (\n            sid TEXT PRIMARY KEY,\n            league TEXT NOT NULL,\n            season TEXT NOT NULL,\n            kickoff TEXT NOT NULL,\n            stage TEXT NOT NULL,\n            home_team TEXT NOT NULL,\n            away_team TEXT NOT NULL,\n            cup_phase TEXT,\n            round_index INTEGER,\n            rounds_in_group INTEGER,\n            n_teams INTEGER,\n            scope_flag TEXT,\n            home_pts_pre INTEGER, home_pts_home_pre INTEGER,\n            home_pts_away_pre INTEGER, home_played_pre INTEGER,\n            home_gf_pre INTEGER, home_ga_pre INTEGER,\n            home_rank_pre INTEGER, home_tie_flag INTEGER,\n            away_pts_pre INTEGER, away_pts_home_pre INTEGER,\n            away_pts_away_pre INTEGER, away_played_pre INTEGER,\n            away_gf_pre INTEGER, away_ga_pre INTEGER,\n            away_rank_pre INTEGER, away_tie_flag INTEGER,\n            home_title_gap INTEGER, home_bottom_gap INTEGER,\n            home_rank_from_bottom INTEGER,\n            home_title_race INTEGER, home_relegation_fight INTEGER,\n            away_title_gap INTEGER, away_bottom_gap INTEGER,\n            away_rank_from_bottom INTEGER,\n            away_title_race INTEGER, away_relegation_fight INTEGER,\n            pit_max_info_kickoff TEXT,\n            rebuilt_at TEXT NOT NULL\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS decade_team_schedule (\n            sid TEXT NOT NULL,\n            side TEXT NOT NULL CHECK (side IN ('home', 'away')),\n            team TEXT NOT NULL,\n            kickoff TEXT NOT NULL,\n            league TEXT NOT NULL,\n            season TEXT NOT NULL,\n            stage TEXT NOT NULL,\n            matches_prev_7d INTEGER NOT NULL,\n            matches_prev_14d INTEGER NOT NULL,\n            matches_prev_21d INTEGER NOT NULL,\n            days_since_prev REAL,\n            next_days_gap REAL,\n            next_league TEXT,\n            next_stage TEXT,\n            next_cup_phase TEXT,\n            next_side TEXT,\n            next_opponent TEXT,\n            next_opponent_elo_now REAL,\n            next_pairing_pit_safe INTEGER,\n            nextlg_days_gap REAL,\n            nextlg_opponent TEXT,\n            nextlg_side TEXT,\n            nextlg_opponent_rank_now INTEGER,\n            nextlg_opponent_elo_now REAL,\n            elo_now REAL,\n            pit_max_info_kickoff TEXT,\n            rebuilt_at TEXT NOT NULL,\n            PRIMARY KEY (sid, side)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS draw_sync_runs (\n            id INTEGER PRIMARY KEY,\n            source TEXT NOT NULL,\n            observed_at TEXT NOT NULL,\n            business_dates TEXT NOT NULL,\n            pages INTEGER NOT NULL,\n            fetched INTEGER NOT NULL,\n            imported INTEGER NOT NULL,\n            unchanged INTEGER NOT NULL,\n            unmatched INTEGER NOT NULL,\n            pending_manual TEXT NOT NULL,\n            parse_version TEXT NOT NULL,\n            created_at TEXT NOT NULL\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS elo_ratings (\n            club TEXT NOT NULL,\n            country TEXT NOT NULL,\n            level INTEGER,\n            elo REAL NOT NULL,\n            valid_from TEXT NOT NULL,\n            valid_to TEXT,\n            UNIQUE (club, valid_from)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS face_derive_state (\n            face TEXT PRIMARY KEY,\n            rebuilt_at TEXT NOT NULL,\n            stats TEXT NOT NULL\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS \"formation_family_facet\" (\n            id INTEGER PRIMARY KEY,\n            season TEXT NOT NULL,\n            league_fd TEXT,\n            league_zh TEXT NOT NULL,\n            team_id INTEGER,\n            club_srct_id INTEGER NOT NULL,\n            club_name TEXT NOT NULL,\n            coach_key TEXT NOT NULL,\n            coach_role TEXT NOT NULL CHECK (coach_role IN ('manager', 'caretaker')),\n            family TEXT NOT NULL CHECK (family IN (\n                '4-4-2', '4-2-3-1', '4-3-3', '4-5-1', '3-5-2', '3-4-3',\n                'back-five', 'other')),\n            n_matches INTEGER NOT NULL,\n            n_known INTEGER NOT NULL,\n            first_match_date TEXT NOT NULL,\n            last_match_date TEXT NOT NULL,\n            rebuilt_at TEXT NOT NULL,\n            UNIQUE (season, league_zh, club_srct_id, coach_key, family)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS freshness_shadow (\n            id INTEGER PRIMARY KEY,\n            fixture_id INTEGER NOT NULL,\n            business_date TEXT NOT NULL,\n            as_of TEXT NOT NULL,\n            rule_stale_source INTEGER NOT NULL,\n            observed_stale INTEGER NOT NULL,\n            price_age_seconds REAL,\n            observed_age_seconds REAL,\n            clock_gap_seconds REAL,\n            sale_age_seconds REAL,\n            eu_age_seconds REAL,\n            pair_gap_seconds REAL,\n            UNIQUE(fixture_id, business_date)\n        ) STRICT",
@@ -603,9 +611,6 @@ _CATALOG_TABLE_DDL: tuple[str, ...] = (
     "CREATE TABLE IF NOT EXISTS jc_srct_catalog (\n            jc_match_id TEXT PRIMARY KEY,\n            sid TEXT,\n            league_jc TEXT NOT NULL,\n            league_srct TEXT NOT NULL,\n            season TEXT NOT NULL,\n            home_jc TEXT NOT NULL,\n            away_jc TEXT NOT NULL,\n            home_srct TEXT,\n            away_srct TEXT,\n            last_change_date TEXT NOT NULL,\n            kickoff_date TEXT,\n            method TEXT,\n            tier TEXT,\n            status TEXT NOT NULL\n                CHECK (status IN ('linked', 'ambiguous', 'miss')),\n            cause TEXT,\n            score_check TEXT,\n            strict INTEGER,\n            meta TEXT NOT NULL,\n            built_at TEXT NOT NULL\n        , confirmed_at TEXT) STRICT",
     "CREATE TABLE IF NOT EXISTS jc_srct_catalog_state (\n            id INTEGER PRIMARY KEY CHECK (id = 1),\n            input_fingerprint TEXT NOT NULL,\n            last_run_at TEXT NOT NULL,\n            last_build_at TEXT NOT NULL,\n            stats TEXT NOT NULL\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS jc_srct_catalog_variants (\n            jc_team_id INTEGER NOT NULL,\n            jc_name TEXT NOT NULL,\n            srct_name TEXT NOT NULL,\n            via_methods TEXT NOT NULL,\n            built_at TEXT NOT NULL,\n            PRIMARY KEY (jc_team_id, jc_name, srct_name)\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS jc_srct_identity (\n            jc_match_id TEXT PRIMARY KEY,\n            sid TEXT,\n            league_jc TEXT NOT NULL,\n            league_srct TEXT NOT NULL,\n            season TEXT NOT NULL,\n            home_jc TEXT NOT NULL,\n            away_jc TEXT NOT NULL,\n            home_srct TEXT,\n            away_srct TEXT,\n            last_change_date TEXT NOT NULL,\n            kickoff_date TEXT,\n            method TEXT,\n            tier TEXT,\n            status TEXT NOT NULL\n                CHECK (status IN ('linked', 'ambiguous', 'miss')),\n            cause TEXT,\n            score_check TEXT,\n            meta TEXT NOT NULL,\n            built_at TEXT NOT NULL\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS jc_srct_identity_state (\n            id INTEGER PRIMARY KEY CHECK (id = 1),\n            input_fingerprint TEXT NOT NULL,\n            last_run_at TEXT NOT NULL,\n            last_build_at TEXT NOT NULL,\n            stats TEXT NOT NULL\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS jc_srct_name_variants (\n            jc_team_id INTEGER NOT NULL,\n            jc_name TEXT NOT NULL,\n            srct_name TEXT NOT NULL,\n            via_methods TEXT NOT NULL,\n            built_at TEXT NOT NULL,\n            PRIMARY KEY (jc_team_id, jc_name, srct_name)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS lottery_gov_beats (\n    beat_date TEXT PRIMARY KEY,\n    observed_at TEXT NOT NULL,\n    requests INTEGER NOT NULL,\n    status TEXT NOT NULL,\n    new_entries INTEGER NOT NULL,\n    total_entries INTEGER NOT NULL,\n    updated_at TEXT NOT NULL\n) STRICT",
     "CREATE TABLE IF NOT EXISTS lottery_gov_entries (\n    entry_key TEXT PRIMARY KEY,\n    title TEXT NOT NULL,\n    publish_date TEXT,\n    first_seen_at TEXT NOT NULL\n) STRICT",
     "CREATE TABLE IF NOT EXISTS news_pit_beats (\n    beat_date TEXT PRIMARY KEY,\n    observed_at TEXT NOT NULL,\n    window_from TEXT NOT NULL,\n    window_to TEXT NOT NULL,\n    pages INTEGER NOT NULL,\n    requests INTEGER NOT NULL,\n    articles INTEGER NOT NULL,\n    status TEXT NOT NULL,\n    updated_at TEXT NOT NULL\n) STRICT",
@@ -621,12 +626,9 @@ _CATALOG_TABLE_DDL: tuple[str, ...] = (
     "CREATE TABLE IF NOT EXISTS public_shares (\n        id INTEGER PRIMARY KEY,\n        pool_period_id INTEGER NOT NULL REFERENCES pool_periods(id),\n        match_seq INTEGER NOT NULL,\n        selection_code TEXT NOT NULL,\n        share REAL NOT NULL,\n        origin TEXT NOT NULL CHECK (origin IN ('estimated', 'published', 'measured')),\n        source TEXT NOT NULL,\n        captured_at TEXT NOT NULL, meta TEXT,\n        UNIQUE (pool_period_id, match_seq, selection_code, origin, source, captured_at)\n    ) STRICT",
     "CREATE TABLE IF NOT EXISTS quote_confirmations (\n            id INTEGER PRIMARY KEY AUTOINCREMENT,\n            observation_id INTEGER NOT NULL REFERENCES quote_observations(id),\n            fixture_id INTEGER NOT NULL,\n            match_id TEXT NOT NULL,\n            business_date TEXT NOT NULL,\n            sale_state TEXT NOT NULL,\n            blocks TEXT NOT NULL,\n            switches TEXT,\n            formulas_sha256 TEXT,\n            created_at TEXT NOT NULL,\n            UNIQUE (observation_id, fixture_id, match_id)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS quote_observations (\n            id INTEGER PRIMARY KEY,\n            source TEXT NOT NULL,\n            purpose TEXT NOT NULL DEFAULT 'live'\n                CHECK (purpose IN ('live', 'historical')),\n            observed_at TEXT NOT NULL,\n            source_updated_at TEXT,\n            snapshot_at TEXT,\n            endpoint TEXT,\n            parse_version TEXT NOT NULL,\n            raw_sha256 TEXT NOT NULL,\n            raw_ref TEXT,\n            summary TEXT,\n            created_at TEXT NOT NULL\n        ) STRICT",
-    _RAG_EMBEDDINGS_TABLE_DDL,
     "CREATE TABLE IF NOT EXISTS raw_artifacts (\n    provider TEXT NOT NULL,\n    dataset TEXT NOT NULL,\n    key TEXT NOT NULL,\n    sha256 TEXT NOT NULL,\n    path TEXT NOT NULL,\n    byte_size INTEGER NOT NULL,\n    fetched_at TEXT NOT NULL,\n    PRIMARY KEY (provider, dataset, key)\n) STRICT",
     "CREATE TABLE IF NOT EXISTS \"sale_statuses\" (\n            id INTEGER PRIMARY KEY,\n            fixture_id INTEGER NOT NULL,\n            market_code TEXT,\n            sale_state TEXT NOT NULL\n                CHECK (sale_state IN ('on_sale', 'not_on_sale', 'stopped', 'unknown')),\n            single_eligible INTEGER,\n            observed_at TEXT NOT NULL,\n            source_updated_at TEXT,\n            observation_id INTEGER REFERENCES quote_observations(id),\n            created_at TEXT NOT NULL\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS \"source_coverage\" (\n            id INTEGER PRIMARY KEY,\n            source TEXT NOT NULL,\n            coverage_date TEXT NOT NULL,\n            league_key TEXT NOT NULL DEFAULT '',\n            league_name TEXT,\n            match_count INTEGER NOT NULL DEFAULT 0,\n            coverage_status TEXT NOT NULL\n                CHECK (\n                    coverage_status IN\n                        ('covered', 'fetched_empty', 'fetch_failed', 'not_covered',\n                         'source_offline')\n                ),\n            observed_at TEXT NOT NULL,\n            created_at TEXT NOT NULL,\n            updated_at TEXT NOT NULL,\n            UNIQUE (source, coverage_date, league_key)\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS srcb_change_rows (\n            id INTEGER PRIMARY KEY,\n            mid TEXT NOT NULL,\n            pid TEXT NOT NULL,\n            odds_h REAL NOT NULL CHECK (odds_h > 1),\n            odds_d REAL NOT NULL CHECK (odds_d > 1),\n            odds_a REAL NOT NULL CHECK (odds_a > 1),\n            minutes_before INTEGER NOT NULL CHECK (minutes_before >= 0),\n            time_label TEXT NOT NULL,\n            observed_at TEXT NOT NULL,\n            first_seen_at TEXT NOT NULL,\n            UNIQUE (mid, pid, minutes_before, odds_h, odds_d, odds_a)\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS srcb_change_runs (\n            id INTEGER PRIMARY KEY,\n            observed_at TEXT NOT NULL,\n            mids TEXT NOT NULL,\n            pids TEXT NOT NULL,\n            requests INTEGER NOT NULL,\n            rows_added INTEGER NOT NULL,\n            rows_absorbed INTEGER NOT NULL,\n            failed TEXT NOT NULL,\n            parse_version TEXT NOT NULL,\n            created_at TEXT NOT NULL\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS srct_club_seasons (\n            league_id INTEGER NOT NULL,\n            season TEXT NOT NULL,\n            team_id INTEGER NOT NULL,\n            team_name_cn TEXT NOT NULL,\n            team_name_tw TEXT NOT NULL,\n            team_name_en TEXT NOT NULL,\n            league_name_cn TEXT NOT NULL,\n            league_name_en TEXT NOT NULL,\n            source_key TEXT NOT NULL,\n            parse_version TEXT NOT NULL,\n            materialized_at TEXT NOT NULL,\n            UNIQUE (league_id, season, team_id)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS srct_coach_tenures (\n            id INTEGER PRIMARY KEY,\n            coach_id INTEGER NOT NULL,\n            coach_key TEXT NOT NULL,\n            coach_name_cn TEXT,\n            coach_name_tw TEXT,\n            coach_name_en TEXT,\n            team_id INTEGER NOT NULL,\n            team_name_cn TEXT NOT NULL,\n            team_name_en TEXT NOT NULL,\n            date_from TEXT NOT NULL,\n            date_to TEXT,\n            role TEXT,\n            games INTEGER,\n            wins INTEGER,\n            draws INTEGER,\n            losses INTEGER,\n            parse_version TEXT NOT NULL,\n            materialized_at TEXT NOT NULL,\n            UNIQUE (coach_id, team_id, date_from)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS srct_day_status (\n    date TEXT PRIMARY KEY,\n    status TEXT NOT NULL,\n    recorded_at TEXT NOT NULL\n) STRICT",
@@ -643,36 +645,21 @@ _CATALOG_TABLE_DDL: tuple[str, ...] = (
     "CREATE TABLE IF NOT EXISTS tm_club_seasons (\n            league_tm_code TEXT NOT NULL,\n            season TEXT NOT NULL,\n            club_tm_id INTEGER NOT NULL,\n            club_name TEXT NOT NULL,\n            first_seen_at TEXT NOT NULL,\n            observed_at TEXT NOT NULL,\n            UNIQUE (league_tm_code, season, club_tm_id)\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS tm_coach_sync_runs (\n            id INTEGER PRIMARY KEY,\n            observed_at TEXT NOT NULL,\n            leagues TEXT NOT NULL,\n            clubs INTEGER NOT NULL,\n            tenure_rows INTEGER NOT NULL,\n            written INTEGER NOT NULL,\n            failed TEXT NOT NULL,\n            parse_version TEXT NOT NULL,\n            created_at TEXT NOT NULL\n        ) STRICT",
     "CREATE TABLE IF NOT EXISTS tm_coach_tenures (\n            id INTEGER PRIMARY KEY,\n            club_tm_id INTEGER NOT NULL,\n            club_name TEXT NOT NULL,\n            role TEXT NOT NULL CHECK (role IN ('manager', 'caretaker')),\n            coach_tm_id INTEGER,\n            coach_name TEXT NOT NULL,\n            date_from TEXT NOT NULL,\n            date_to TEXT,\n            games INTEGER,\n            first_seen_at TEXT NOT NULL,\n            observed_at TEXT NOT NULL,\n            parse_version TEXT NOT NULL,\n            UNIQUE (club_tm_id, role, coach_name, date_from)\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS tm_snap_appearances (\n            appearance_id TEXT PRIMARY KEY,\n            game_id INTEGER NOT NULL,\n            player_id INTEGER NOT NULL,\n            player_club_id INTEGER,\n            player_current_club_id INTEGER,\n            date TEXT,\n            player_name TEXT,\n            competition_id TEXT,\n            yellow_cards INTEGER,\n            red_cards INTEGER,\n            goals INTEGER,\n            assists INTEGER,\n            minutes_played INTEGER\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS tm_snap_clubs (\n            club_id INTEGER PRIMARY KEY,\n            club_code TEXT,\n            name TEXT,\n            domestic_competition_id TEXT,\n            total_market_value REAL,\n            squad_size INTEGER,\n            average_age REAL,\n            foreigners_number INTEGER,\n            foreigners_percentage REAL,\n            national_team_players INTEGER,\n            stadium_name TEXT,\n            stadium_seats INTEGER,\n            net_transfer_record TEXT,\n            coach_name TEXT,\n            last_season INTEGER,\n            filename TEXT,\n            url TEXT\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS tm_snap_competitions (\n            competition_id TEXT PRIMARY KEY,\n            competition_code TEXT,\n            name TEXT,\n            sub_type TEXT,\n            type TEXT,\n            country_id INTEGER,\n            country_name TEXT,\n            domestic_league_code TEXT,\n            confederation TEXT,\n            total_clubs INTEGER,\n            url TEXT\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS tm_snap_game_lineups (\n            game_lineups_id TEXT PRIMARY KEY,\n            date TEXT,\n            game_id INTEGER NOT NULL,\n            player_id INTEGER NOT NULL,\n            club_id INTEGER,\n            player_name TEXT,\n            type TEXT,\n            position TEXT,\n            number INTEGER,\n            team_captain INTEGER\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS tm_snap_games (\n            game_id INTEGER PRIMARY KEY,\n            competition_id TEXT NOT NULL,\n            season TEXT,\n            round TEXT,\n            date TEXT,\n            home_club_id INTEGER,\n            away_club_id INTEGER,\n            home_club_goals INTEGER,\n            away_club_goals INTEGER,\n            home_club_position INTEGER,\n            away_club_position INTEGER,\n            home_club_manager_name TEXT,\n            away_club_manager_name TEXT,\n            stadium TEXT,\n            attendance INTEGER,\n            referee TEXT,\n            url TEXT,\n            home_club_formation TEXT,\n            away_club_formation TEXT,\n            home_club_name TEXT,\n            away_club_name TEXT,\n            aggregate TEXT,\n            competition_type TEXT\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS tm_snap_player_valuations (\n            player_id INTEGER NOT NULL,\n            date TEXT NOT NULL,\n            market_value_in_eur INTEGER,\n            current_club_name TEXT,\n            current_club_id INTEGER,\n            player_club_domestic_competition_id TEXT,\n            PRIMARY KEY (player_id, date)\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS tm_snap_players (\n            player_id INTEGER PRIMARY KEY,\n            first_name TEXT,\n            last_name TEXT,\n            name TEXT NOT NULL,\n            last_season INTEGER,\n            current_club_id INTEGER,\n            player_code TEXT,\n            country_of_birth TEXT,\n            city_of_birth TEXT,\n            country_of_citizenship TEXT,\n            date_of_birth TEXT,\n            sub_position TEXT,\n            position TEXT,\n            foot TEXT,\n            height_in_cm INTEGER,\n            contract_expiration_date TEXT,\n            agent_name TEXT,\n            image_url TEXT,\n            international_caps INTEGER,\n            international_goals INTEGER,\n            current_national_team_id INTEGER,\n            url TEXT,\n            current_club_domestic_competition_id TEXT,\n            current_club_name TEXT,\n            market_value_in_eur INTEGER,\n            highest_market_value_in_eur INTEGER\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS tm_snap_runs (\n            id INTEGER PRIMARY KEY,\n            observed_at TEXT NOT NULL,\n            base_url TEXT NOT NULL,\n            status TEXT NOT NULL\n                CHECK (status IN ('validated', 'failed')),\n            tables TEXT NOT NULL,\n            created_at TEXT NOT NULL\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS tm_snap_transfers (\n            id INTEGER PRIMARY KEY,\n            player_id INTEGER NOT NULL,\n            transfer_date TEXT NOT NULL,\n            transfer_season TEXT,\n            from_club_id INTEGER,\n            to_club_id INTEGER,\n            from_club_name TEXT,\n            to_club_name TEXT,\n            transfer_fee REAL,\n            market_value_in_eur REAL,\n            player_name TEXT,\n            UNIQUE (player_id, transfer_date, from_club_id, to_club_id)\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS understat_matches (\n            id INTEGER PRIMARY KEY,\n            match_id TEXT NOT NULL UNIQUE,\n            league TEXT NOT NULL,\n            season TEXT NOT NULL,\n            datetime_utc TEXT NOT NULL,\n            home_team_id TEXT NOT NULL,\n            home_team TEXT NOT NULL,\n            away_team_id TEXT NOT NULL,\n            away_team TEXT NOT NULL,\n            is_result INTEGER NOT NULL DEFAULT 0,\n            goals_home INTEGER,\n            goals_away INTEGER,\n            xg_home REAL,\n            xg_away REAL,\n            npxg_home REAL,\n            npxg_away REAL,\n            prior_npxg_home REAL,\n            prior_npxga_home REAL,\n            prior_matches_home INTEGER,\n            prior_npxg_away REAL,\n            prior_npxga_away REAL,\n            prior_matches_away INTEGER,\n            forecast_w REAL,\n            forecast_d REAL,\n            forecast_l REAL,\n            fixture_id INTEGER,\n            first_seen_at TEXT NOT NULL,\n            observed_at TEXT NOT NULL\n        ) STRICT",
-    "CREATE TABLE IF NOT EXISTS understat_sync_runs (\n            id INTEGER PRIMARY KEY,\n            source TEXT NOT NULL,\n            observed_at TEXT NOT NULL,\n            seasons TEXT NOT NULL,\n            matches INTEGER NOT NULL,\n            results INTEGER NOT NULL,\n            joined INTEGER NOT NULL,\n            unmatched INTEGER NOT NULL,\n            failed INTEGER NOT NULL,\n            parse_version TEXT NOT NULL,\n            created_at TEXT NOT NULL\n        ) STRICT",
+    "CREATE TABLE IF NOT EXISTS edge_observations (\n            scanner TEXT NOT NULL,\n            window_key TEXT NOT NULL,\n            payload TEXT NOT NULL CHECK (json_valid(payload)),\n            created_at TEXT NOT NULL,\n            PRIMARY KEY (scanner, window_key)\n        ) STRICT",
+    "CREATE TABLE IF NOT EXISTS forecast_coverage (\n            business_date TEXT NOT NULL,\n            fixture_id INTEGER NOT NULL,\n            covered INTEGER NOT NULL,\n            reason TEXT,\n            detail TEXT,\n            recorded_at TEXT NOT NULL,\n            PRIMARY KEY (business_date, fixture_id)\n        ) STRICT",
+    "CREATE TABLE IF NOT EXISTS funnel_days (\n            id INTEGER PRIMARY KEY,\n            business_date TEXT NOT NULL UNIQUE,\n            as_of TEXT NOT NULL,\n            n_on_sale INTEGER NOT NULL,\n            n_quote_matched INTEGER NOT NULL,\n            n_fresh INTEGER NOT NULL,\n            n_valuation INTEGER NOT NULL,\n            n_eligible INTEGER NOT NULL,\n            loss_reasons TEXT NOT NULL DEFAULT '{}',\n            value_proxy_stats TEXT NOT NULL DEFAULT '{}',\n            track2_json TEXT CHECK (track2_json IS NULL OR json_valid(track2_json)),\n            created_at TEXT NOT NULL\n        ) STRICT",
+    "CREATE TABLE IF NOT EXISTS funnel_fixture_days (\n            id INTEGER PRIMARY KEY,\n            business_date TEXT NOT NULL,\n            fixture_id INTEGER NOT NULL,\n            as_of TEXT NOT NULL,\n            level_reached INTEGER NOT NULL CHECK (level_reached BETWEEN 1 AND 5),\n            loss_reason TEXT,\n            kickoff_utc TEXT,\n            jc_odds_h REAL, jc_odds_d REAL, jc_odds_a REAL,\n            jc_age_seconds REAL,\n            anchor_ref TEXT,\n            p_sharp_h REAL, p_sharp_d REAL, p_sharp_a REAL,\n            value_proxy_h REAL, value_proxy_d REAL, value_proxy_a REAL,\n            p_sharp_close_h REAL, p_sharp_close_d REAL, p_sharp_close_a REAL,\n            close_backfilled_at TEXT,\n            track2_json TEXT CHECK (track2_json IS NULL OR json_valid(track2_json)),\n            UNIQUE (business_date, fixture_id)\n        ) STRICT",
 )
 _CATALOG_INDEX_DDL: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_backtest_bets_run ON backtest_bets(run_id)",
     "CREATE INDEX IF NOT EXISTS idx_backtest_predictions_run\n            ON backtest_predictions(run_id)",
-    "CREATE INDEX IF NOT EXISTS idx_book_close_scope\n            ON book_close_alignment(season, league, bookmaker_id)",
     "CREATE INDEX IF NOT EXISTS idx_decade_ctx_cell\n            ON decade_match_context(league, season, kickoff)",
     "CREATE INDEX IF NOT EXISTS idx_decade_sched_team\n            ON decade_team_schedule(team, kickoff)",
     "CREATE INDEX IF NOT EXISTS idx_jc_srct_catalog_scope\n            ON jc_srct_catalog(season, status)",
     "CREATE INDEX IF NOT EXISTS idx_jc_srct_catalog_sid\n            ON jc_srct_catalog(sid)",
-    "CREATE INDEX IF NOT EXISTS idx_jc_srct_identity_scope\n            ON jc_srct_identity(season, status)",
-    "CREATE INDEX IF NOT EXISTS idx_jc_srct_identity_sid\n            ON jc_srct_identity(sid)",
-    "CREATE INDEX IF NOT EXISTS idx_tm_snap_appearances_player ON tm_snap_appearances (player_id)",
-    "CREATE INDEX IF NOT EXISTS idx_tm_snap_game_lineups_game ON tm_snap_game_lineups (game_id, club_id, type)",
-    "CREATE INDEX IF NOT EXISTS idx_tm_snap_games_lookup ON tm_snap_games (competition_id, date)",
-    "CREATE INDEX IF NOT EXISTS idx_tm_snap_players_club ON tm_snap_players (current_club_id)",
     "CREATE INDEX IF NOT EXISTS idx_build_publications_dataset\n        ON build_publications (dataset, ran_at)",
     "CREATE INDEX IF NOT EXISTS idx_coach_change_samples_match\n        ON coach_change_samples (hist_match_id)",
     "CREATE INDEX IF NOT EXISTS idx_draw_sync_runs_time\n            ON draw_sync_runs(observed_at)",
-    "CREATE INDEX IF NOT EXISTS idx_elo_ratings_point_in_time\n        ON elo_ratings (club, valid_from)",
     "CREATE INDEX IF NOT EXISTS idx_formation_facet_coach\n        ON formation_family_facet (coach_key, season)",
     "CREATE INDEX IF NOT EXISTS idx_had_confirmations_lookup\n        ON had_quote_confirmations(fixture_id, observed_at)",
     "CREATE INDEX IF NOT EXISTS idx_observations_source_time\n            ON quote_observations(source, observed_at)",
@@ -689,21 +676,17 @@ _CATALOG_INDEX_DDL: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_sale_statuses_state_observed ON sale_statuses(sale_state, observed_at)",
     "CREATE INDEX IF NOT EXISTS idx_snapshots_lookup\n        ON odds_snapshots(fixture_id, market_code, source, captured_at)",
     "CREATE INDEX IF NOT EXISTS idx_snapshots_observation\n            ON odds_snapshots(observation_id)",
-    "CREATE INDEX IF NOT EXISTS idx_srcb_change_rows_lookup\n            ON srcb_change_rows(mid, pid, minutes_before)",
     "CREATE INDEX IF NOT EXISTS idx_srct_coach_tenures_key\n        ON srct_coach_tenures (coach_key)",
     "CREATE INDEX IF NOT EXISTS idx_srct_coach_tenures_team\n        ON srct_coach_tenures (team_id, date_from)",
     _SRCT_PLAYER_IMPACT_PLAYER_INDEX_DDL,
     _SRCT_PLAYER_IMPACT_TEAM_INDEX_DDL,
     "CREATE INDEX IF NOT EXISTS idx_tm_coach_tenures_club\n        ON tm_coach_tenures (club_tm_id, date_from)",
-    "CREATE INDEX IF NOT EXISTS idx_understat_matches_lookup\n            ON understat_matches(league, season, datetime_utc)",
-    "CREATE INDEX IF NOT EXISTS idx_understat_sync_runs_time\n            ON understat_sync_runs(observed_at)",
-    _RAG_EMBEDDINGS_INDEX_DDL,
+    "CREATE INDEX IF NOT EXISTS idx_funnel_fixture_days_date ON funnel_fixture_days (business_date)",
+    "CREATE INDEX IF NOT EXISTS idx_sale_statuses_observation_id ON sale_statuses(observation_id)",
 )
 _CATALOG_TRIGGER_DDL: tuple[str, ...] = (
     "CREATE TRIGGER IF NOT EXISTS backtest_folds_no_delete\n            BEFORE DELETE ON backtest_folds\n            BEGIN SELECT RAISE(ABORT, 'backtest_folds is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS backtest_folds_no_update\n            BEFORE UPDATE ON backtest_folds\n            BEGIN SELECT RAISE(ABORT, 'backtest_folds is append-only'); END",
-    "CREATE TRIGGER IF NOT EXISTS tm_snap_runs_no_delete\n                BEFORE DELETE ON tm_snap_runs\n                BEGIN SELECT RAISE(ABORT, 'tm_snap_runs is append-only'); END",
-    "CREATE TRIGGER IF NOT EXISTS tm_snap_runs_no_update\n                BEFORE UPDATE ON tm_snap_runs\n                BEGIN SELECT RAISE(ABORT, 'tm_snap_runs is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS build_publications_no_delete\n            BEFORE DELETE ON build_publications\n            BEGIN SELECT RAISE (ABORT, 'build_publications is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS build_publications_no_update\n            BEFORE UPDATE ON build_publications\n            BEGIN SELECT RAISE (ABORT, 'build_publications is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS draw_sync_runs_no_delete\n            BEFORE DELETE ON draw_sync_runs\n            BEGIN SELECT RAISE(ABORT, 'draw_sync_runs is append-only'); END",
@@ -722,15 +705,11 @@ _CATALOG_TRIGGER_DDL: tuple[str, ...] = (
     "CREATE TRIGGER IF NOT EXISTS quote_observations_no_update\n                BEFORE UPDATE ON quote_observations\n                BEGIN SELECT RAISE(ABORT, 'quote_observations is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS sale_statuses_no_delete BEFORE DELETE ON sale_statuses\n        BEGIN SELECT RAISE(ABORT, 'sale_statuses is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS sale_statuses_no_update BEFORE UPDATE ON sale_statuses\n        BEGIN SELECT RAISE(ABORT, 'sale_statuses is append-only'); END",
-    "CREATE TRIGGER IF NOT EXISTS srcb_change_runs_no_delete\n            BEFORE DELETE ON srcb_change_runs\n            BEGIN SELECT RAISE(ABORT, 'srcb_change_runs is append-only'); END",
-    "CREATE TRIGGER IF NOT EXISTS srcb_change_runs_no_update\n            BEFORE UPDATE ON srcb_change_runs\n            BEGIN SELECT RAISE(ABORT, 'srcb_change_runs is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS tm_coach_sync_runs_no_delete\n            BEFORE DELETE ON tm_coach_sync_runs\n            BEGIN SELECT RAISE(ABORT, 'tm_coach_sync_runs is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS tm_coach_sync_runs_no_update\n            BEFORE UPDATE ON tm_coach_sync_runs\n            BEGIN SELECT RAISE(ABORT, 'tm_coach_sync_runs is append-only'); END",
     "CREATE TRIGGER IF NOT EXISTS trg_price_ledger_no_delete BEFORE DELETE ON price_deviation_ledger BEGIN SELECT RAISE(ABORT, '账本追加不可删'); END",
     "CREATE TRIGGER IF NOT EXISTS trg_price_ledger_no_ref_overwrite BEFORE UPDATE OF p_sharp_h, p_sharp_d, p_sharp_a, anchor_ref ON price_deviation_ledger WHEN OLD.p_sharp_h IS NOT NULL BEGIN SELECT RAISE(ABORT, '账本参考列写一次'); END",
     "CREATE TRIGGER IF NOT EXISTS trg_price_ledger_no_struct_update BEFORE UPDATE OF fixture_id, market_code, selection_code, jc_odds, observed_at, source_updated_at, snapshot_id, sale_state, single_eligible, created_at ON price_deviation_ledger BEGIN SELECT RAISE(ABORT, '账本结构列不可改'); END",
-    "CREATE TRIGGER IF NOT EXISTS understat_sync_runs_no_delete\n            BEFORE DELETE ON understat_sync_runs\n            BEGIN SELECT RAISE(ABORT, 'understat_sync_runs is append-only'); END",
-    "CREATE TRIGGER IF NOT EXISTS understat_sync_runs_no_update\n            BEFORE UPDATE ON understat_sync_runs\n            BEGIN SELECT RAISE(ABORT, 'understat_sync_runs is append-only'); END",
 )
 
 _DOMAIN_DDL: Final[
@@ -1087,220 +1066,643 @@ def record_domain_version(conn: sqlite3.Connection, domain: StorageDomain) -> in
     return target
 
 
-def workstation_missing_additive_columns(
+def _table_exists_main(conn: sqlite3.Connection, table: str) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM pragma_table_list "
+            "WHERE schema = 'main' AND type IN ('table', 'virtual') AND name = ?",
+            (table,),
+        ).fetchone()
+        is not None
+    )
+
+
+def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {str(r[1]) for r in conn.execute(f'PRAGMA table_info("{table}")').fetchall()}
+
+
+def _max_schema_migrations_version(conn: sqlite3.Connection) -> int:
+    if not _table_exists_main(conn, "schema_migrations"):
+        return 0
+    row = conn.execute(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations"
+    ).fetchone()
+    return int(row[0]) if row is not None else 0
+
+
+def validate_pre_migration_version(conn: sqlite3.Connection, *, target: int = 2) -> int:
+    """Validate ``user_version`` and reject legacy v80 or unknown future versions."""
+    uv = read_user_version(conn)
+    if uv == 0:
+        sv = _max_schema_migrations_version(conn)
+        if sv != 0:
+            raise UnsupportedHistoricalSchemaVersionError(
+                current_version=sv, required_version=target
+            )
+        return 0
+    if uv not in (1, target):
+        raise UnsupportedHistoricalSchemaVersionError(
+            current_version=uv, required_version=target
+        )
+    return uv
+
+
+def _archive_table_to_parquet(conn: sqlite3.Connection, table: str, dest: Path) -> int:
+    """Export all rows of ``table`` losslessly to Zstd Parquet using Polars."""
+    import polars as pl  # noqa: PLC0415
+
+    cur = conn.execute(f'SELECT * FROM "{table}"')  # noqa: S608
+    rows = cur.fetchall()
+    if not rows:
+        return 0
+    cols = [d[0] for d in cur.description or ()]
+    data = {col: [r[i] for r in rows] for i, col in enumerate(cols)}
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(".parquet.tmp")
+    pl.DataFrame(data, infer_schema_length=None).write_parquet(
+        tmp, compression="zstd", statistics=True
+    )
+    tmp.replace(dest)
+    return len(rows)
+
+
+def _archive_and_drop_retired(
+    conn: sqlite3.Connection, layout: StorageLayout | None
+) -> None:
+    """Archive non-empty retired zombie tables to ``lake/archive/`` and drop them."""
+    for tbl in RETIRED_ZOMBIE_TABLES:
+        if not _table_exists_main(conn, tbl):
+            continue
+        if layout is not None:
+            _archive_table_to_parquet(
+                conn, tbl, layout.lake_dir / "archive" / f"{tbl}.parquet"
+            )
+        conn.execute(f'DROP TABLE IF EXISTS "{tbl}"')
+
+
+def _drop_triggers_for_table(conn: sqlite3.Connection, table: str) -> None:
+    rows = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?",
+        (table,),
+    ).fetchall()
+    for row in rows:
+        name = str(row[0]).replace('"', '""')
+        conn.execute(f'DROP TRIGGER IF EXISTS "{name}"')
+
+
+def _col_or_default(cols: set[str], name: str, default_sql: str) -> str:
+    return name if name in cols else default_sql
+
+
+def _cents_expr(cols: set[str], name: str) -> str:
+    cents_name = f"{name}_cents"
+    if cents_name in cols:
+        return cents_name
+    if name in cols:
+        return f"CAST(ROUND({name} * 100.0) AS INTEGER)"
+    return "NULL"
+
+
+def _rebuild_table(
     conn: sqlite3.Connection,
-) -> list[tuple[str, str, str]]:
-    """Return missing additive columns ``(table, col, ddl)`` on ``workstation``."""
-    specs = (
+    table: str,
+    create_new_sql: str,
+    insert_sql: str,
+) -> None:
+    if not _table_exists_main(conn, table):
+        return
+    _drop_triggers_for_table(conn, table)
+    tmp = f"{table}__v2_new"
+    conn.execute(f'DROP TABLE IF EXISTS "{tmp}"')
+    conn.execute(
+        create_new_sql.replace(
+            f"CREATE TABLE IF NOT EXISTS {table} ", f'CREATE TABLE "{tmp}" ', 1
+        ).replace(f'CREATE TABLE IF NOT EXISTS "{table}" ', f'CREATE TABLE "{tmp}" ', 1)
+    )
+    conn.execute(insert_sql.replace("{tmp}", tmp))
+    conn.execute(f'DROP TABLE "{table}"')
+    conn.execute(f'ALTER TABLE "{tmp}" RENAME TO "{table}"')
+
+
+def _table_ddl_for(domain: StorageDomain, table: str) -> str:
+    table_ddl, _, _ = _DOMAIN_DDL[domain]
+    for stmt in table_ddl:
+        if f"CREATE TABLE IF NOT EXISTS {table} (" in stmt or (
+            f'CREATE TABLE IF NOT EXISTS "{table}" (' in stmt
+        ):
+            return stmt
+    raise KeyError(f"missing v2 DDL for {domain}.{table}")
+
+
+def _workstation_v1_additive_cols(conn: sqlite3.Connection) -> None:
+    for table, col, ddl in (
         ("bet_slips", "pool_market_code", "TEXT"),
         ("pool_picks", "is_banker", "INTEGER NOT NULL DEFAULT 0"),
-        ("bets", "cancelled_at", "TEXT"),
-        ("bets", "cancel_reason", "TEXT"),
         ("bet_legs", "observation_sha256", "TEXT"),
         ("bet_legs", "quote_source", "TEXT"),
         ("bet_legs", "quote_observed_at", "TEXT"),
         ("bet_price_timeline", "observation_sha256", "TEXT"),
         ("bet_price_timeline", "quote_source", "TEXT"),
         ("bet_price_timeline", "quote_observed_at", "TEXT"),
-    )
-    missing: list[tuple[str, str, str]] = []
-    for table, col, ddl in specs:
-        cols = {
-            str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()
-        }
-        if cols and col not in cols:
-            missing.append((table, col, ddl))
-    return missing
+    ):
+        if _table_exists_main(conn, table):
+            cols = _table_columns(conn, table)
+            if col not in cols:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
 
 
-_workstation_missing_additive_columns = workstation_missing_additive_columns
+def _workstation_v1_money_rebuilds(conn: sqlite3.Connection) -> None:
+    if _table_exists_main(conn, "bankroll_events"):
+        c = _table_columns(conn, "bankroll_events")
+        amt = (
+            "amount_cents"
+            if "amount_cents" in c
+            else "CAST(ROUND(amount_cny * 100.0) AS INTEGER)"
+        )
+        bal = (
+            "balance_after_cents"
+            if "balance_after_cents" in c
+            else "CAST(ROUND(balance_after * 100.0) AS INTEGER)"
+        )
+        _rebuild_table(
+            conn,
+            "bankroll_events",
+            _table_ddl_for("workstation", "bankroll_events"),
+            "INSERT INTO {tmp} (id, occurred_at, kind, amount_cents, "  # noqa: S608
+            "balance_after_cents, bet_id, slip_id, note) "
+            f"SELECT id, occurred_at, kind, {amt}, {bal}, bet_id, slip_id, note "
+            "FROM bankroll_events",
+        )
+
+    if _table_exists_main(conn, "bets"):
+        c = _table_columns(conn, "bets")
+        _rebuild_table(
+            conn,
+            "bets",
+            _table_ddl_for("workstation", "bets"),
+            "INSERT INTO {tmp} (id, slip_id, mode, market_kind, purchased, "  # noqa: S608
+            "stake_cents, placed_at, created_at, status, payout_cents, profit_cents, "
+            "settled_at, strategy_version, actual_stake_cents, snap_prob_consensus, "
+            "snap_prob_model, snap_ev_consensus, snap_ev_model, price_source, "
+            "client_request_id, intent_fingerprint, edge_source, clv, decision_stage, "
+            "cancelled_at, cancel_reason) "
+            f"SELECT id, slip_id, mode, market_kind, purchased, "
+            f"{_cents_expr(c, 'stake')}, placed_at, created_at, status, "
+            f"{_cents_expr(c, 'payout')}, {_cents_expr(c, 'profit')}, settled_at, "
+            f"{_col_or_default(c, 'strategy_version', 'NULL')}, "
+            f"{_cents_expr(c, 'actual_stake')}, "
+            f"{_col_or_default(c, 'snap_prob_consensus', 'NULL')}, "
+            f"{_col_or_default(c, 'snap_prob_model', 'NULL')}, "
+            f"{_col_or_default(c, 'snap_ev_consensus', 'NULL')}, "
+            f"{_col_or_default(c, 'snap_ev_model', 'NULL')}, "
+            f"{_col_or_default(c, 'price_source', 'NULL')}, "
+            f"{_col_or_default(c, 'client_request_id', 'NULL')}, "
+            f"{_col_or_default(c, 'intent_fingerprint', 'NULL')}, "
+            f"{_col_or_default(c, 'edge_source', 'NULL')}, "
+            f"{_col_or_default(c, 'clv', 'NULL')}, "
+            f"{_col_or_default(c, 'decision_stage', repr('draft'))}, "
+            f"{_col_or_default(c, 'cancelled_at', 'NULL')}, "
+            f"{_col_or_default(c, 'cancel_reason', 'NULL')} FROM bets",
+        )
+
+    if _table_exists_main(conn, "settlements"):
+        c = _table_columns(conn, "settlements")
+        _rebuild_table(
+            conn,
+            "settlements",
+            _table_ddl_for("workstation", "settlements"),
+            "INSERT INTO {tmp} (id, bet_id, slip_id, status, stake_cents, "  # noqa: S608
+            "payout_cents, profit_cents, detail, computed_at) "
+            f"SELECT id, bet_id, slip_id, status, {_cents_expr(c, 'stake')}, "
+            f"{_cents_expr(c, 'payout')}, {_cents_expr(c, 'profit')}, "
+            "detail, computed_at FROM settlements",
+        )
+
+    if _table_exists_main(conn, "combinations"):
+        c = _table_columns(conn, "combinations")
+        _rebuild_table(
+            conn,
+            "combinations",
+            _table_ddl_for("workstation", "combinations"),
+            "INSERT INTO {tmp} (id, slip_id, seq, stake_cents, selections, hit, "  # noqa: S608
+            "payout_cents, quarantine_reason) "
+            f"SELECT id, slip_id, seq, {_cents_expr(c, 'stake')}, selections, hit, "
+            f"{_cents_expr(c, 'payout')}, "
+            f"{_col_or_default(c, 'quarantine_reason', 'NULL')} FROM combinations",
+        )
+
+    if _table_exists_main(conn, "bet_execution_receipts"):
+        c = _table_columns(conn, "bet_execution_receipts")
+        delta = (
+            "bankroll_delta_cents"
+            if "bankroll_delta_cents" in c
+            else "CAST(ROUND(COALESCE(bankroll_delta, 0) * 100.0) AS INTEGER)"
+        )
+        _rebuild_table(
+            conn,
+            "bet_execution_receipts",
+            _table_ddl_for("workstation", "bet_execution_receipts"),
+            "INSERT INTO {tmp} (id, bet_id, slip_id, outcome, decision_joint_odds, "  # noqa: S608
+            "walk_away_floor, terminal_odds, slippage_odds, slippage_ev_delta, "
+            "printed_stake_cents, printed_at, bankroll_delta_cents, note, recorded_at) "
+            "SELECT id, bet_id, slip_id, outcome, decision_joint_odds, "
+            "walk_away_floor, terminal_odds, slippage_odds, slippage_ev_delta, "
+            f"{_cents_expr(c, 'printed_stake')}, printed_at, {delta}, "
+            "note, recorded_at FROM bet_execution_receipts",
+        )
+
+    if _table_exists_main(conn, "cost_ledger"):
+        c = _table_columns(conn, "cost_ledger")
+        amt = (
+            "amount_cents"
+            if "amount_cents" in c
+            else "CAST(ROUND(COALESCE(amount_cny, 0) * 100.0) AS INTEGER)"
+        )
+        _rebuild_table(
+            conn,
+            "cost_ledger",
+            _table_ddl_for("workstation", "cost_ledger"),
+            "INSERT INTO {tmp} (id, occurred_at, category, units, amount_cents, "  # noqa: S608
+            "note, meta) "
+            f"SELECT id, occurred_at, category, units, {amt}, note, meta "
+            "FROM cost_ledger",
+        )
+
+    if _table_exists_main(conn, "llm_proposal_costs"):
+        c = _table_columns(conn, "llm_proposal_costs")
+        cst = (
+            "cost_cents"
+            if "cost_cents" in c
+            else "CAST(ROUND(cost_cny * 100.0) AS INTEGER)"
+        )
+        _rebuild_table(
+            conn,
+            "llm_proposal_costs",
+            _table_ddl_for("workstation", "llm_proposal_costs"),
+            "INSERT INTO {tmp} (id, proposal_id, phase, model, prompt_tokens, "  # noqa: S608
+            "completion_tokens, cost_cents, ts) "
+            f"SELECT id, proposal_id, phase, model, prompt_tokens, "
+            f"completion_tokens, {cst}, ts FROM llm_proposal_costs",
+        )
 
 
-def _ensure_forecasts_canonical_track(conn: sqlite3.Connection) -> None:
-    """Idempotently widen ``forecasts.track`` CHECK to include ``'canonical'``."""
-    row = conn.execute(
-        "SELECT sql FROM sqlite_master WHERE type='table' AND name='forecasts'"
-    ).fetchone()
-    if row is None or "'canonical'" in str(row[0] or ""):
-        return
-    conn.execute("DROP TABLE IF EXISTS forecasts__new")
-    conn.execute(
-        'CREATE TABLE "forecasts__new" (\n'
-        "    id INTEGER PRIMARY KEY,\n"
-        "    fixture_id INTEGER NOT NULL,\n"
-        "    track TEXT NOT NULL CHECK ("
-        "track IN ('ml', 'llm', 'fused', 'shadow', 'canonical')),\n"
-        "    model_version TEXT NOT NULL,\n"
-        "    issued_at TEXT NOT NULL,\n"
-        "    content_hash TEXT NOT NULL,\n"
-        "    payload TEXT NOT NULL,\n"
-        "    strategy_version_id INTEGER REFERENCES strategy_versions(id),\n"
-        "    UNIQUE (fixture_id, track, content_hash)\n"
-        ") STRICT"
-    )
-    conn.execute(
-        "INSERT INTO forecasts__new"
-        " (id, fixture_id, track, model_version, issued_at, content_hash,"
-        "  payload, strategy_version_id)"
-        " SELECT id, fixture_id, track, model_version, issued_at, content_hash,"
-        "  payload, strategy_version_id FROM forecasts"
-    )
-    conn.execute("DROP TABLE forecasts")
-    conn.execute('ALTER TABLE forecasts__new RENAME TO "forecasts"')
+def _workstation_v1_json_rebuilds(conn: sqlite3.Connection) -> None:
+    if _table_exists_main(conn, "forecasts"):
+        sql_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='forecasts'"
+        ).fetchone()
+        ddl_txt = str(sql_row[0] or "") if sql_row is not None else ""
+        if "'canonical'" not in ddl_txt or "json_valid" not in ddl_txt:
+            _rebuild_table(
+                conn,
+                "forecasts",
+                _table_ddl_for("workstation", "forecasts"),
+                "INSERT INTO {tmp} (id, fixture_id, track, model_version, issued_at, "
+                "content_hash, payload, strategy_version_id) "
+                "SELECT id, fixture_id, track, model_version, issued_at, content_hash, "
+                "payload, strategy_version_id FROM forecasts",
+            )
+
+    for tbl, cols_csv in (
+        (
+            "anchor_sentinel_weekly",
+            "id, iso_year, iso_week, axis, status, n_fixtures, "
+            "metrics_json, note, computed_at",
+        ),
+        (
+            "auto_paper_runs",
+            "business_date, anchor_label, strategy, ran_at, candidates, bets, "
+            "slips, zero_note, detail_json",
+        ),
+    ):
+        if _table_exists_main(conn, tbl):
+            sql_row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (tbl,)
+            ).fetchone()
+            if sql_row is not None and "json_valid" not in str(sql_row[0] or ""):
+                _rebuild_table(
+                    conn,
+                    tbl,
+                    _table_ddl_for("workstation", tbl),
+                    f"INSERT INTO {{tmp}} ({cols_csv}) "  # noqa: S608
+                    f"SELECT {cols_csv} FROM {tbl}",
+                )
 
 
-def _ensure_workstation_v1_additive_columns(conn: sqlite3.Connection) -> None:
-    """Idempotently add additive columns on pre-existing v1 workstation.sqlite DBs."""
-    nested = conn.in_transaction
-    missing = _workstation_missing_additive_columns(conn)
-    row = conn.execute(
-        "SELECT sql FROM sqlite_master WHERE type='table' AND name='forecasts'"
-    ).fetchone()
-    need_canonical = row is not None and "'canonical'" not in str(row[0] or "")
-    if not missing and not need_canonical:
-        return
-    conn.execute("SAVEPOINT workstation_additive" if nested else "BEGIN IMMEDIATE")
-    try:
-        for table, col, ddl in missing:
-            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
-        if need_canonical:
-            _ensure_forecasts_canonical_track(conn)
-    except BaseException:
-        if nested:
-            conn.execute("ROLLBACK TO workstation_additive")
-            conn.execute("RELEASE workstation_additive")
-        else:
-            conn.rollback()
-        raise
-    else:
-        if nested:
-            conn.execute("RELEASE workstation_additive")
-        else:
-            conn.commit()
+def _upgrade_workstation_v1_to_v2(
+    conn: sqlite3.Connection, layout: StorageLayout | None
+) -> None:
+    _workstation_v1_additive_cols(conn)
+    _workstation_v1_money_rebuilds(conn)
+    _workstation_v1_json_rebuilds(conn)
+
+    # Relocate 4 high-churn derived tables to catalog (copy if layout present).
+    if layout is not None and layout.catalog_db_path.is_file():
+        cat_conn = connect_domain("catalog", layout.catalog_db_path, readonly=False)
+        try:
+            for tbl in RELOCATED_TO_CATALOG_TABLES:
+                if not _table_exists_main(conn, tbl):
+                    continue
+                if not _table_exists_main(cat_conn, tbl):
+                    continue
+                cur = conn.execute(f'SELECT * FROM "{tbl}"')  # noqa: S608
+                rows = cur.fetchall()
+                if rows:
+                    col_names = [d[0] for d in cur.description or ()]
+                    cols_sql = ", ".join(f'"{col}"' for col in col_names)
+                    marks = ", ".join("?" for _ in col_names)
+                    cat_conn.executemany(
+                        f'INSERT OR IGNORE INTO "{tbl}" ({cols_sql}) VALUES ({marks})',  # noqa: S608
+                        [tuple(r) for r in rows],
+                    )
+                    cat_conn.commit()
+        finally:
+            cat_conn.close()
+    for tbl in RELOCATED_TO_CATALOG_TABLES:
+        conn.execute(f'DROP TABLE IF EXISTS "{tbl}"')
+
+    _archive_and_drop_retired(conn, layout)
 
 
-def _ensure_public_shares_measured_origin(conn: sqlite3.Connection) -> None:
-    """Idempotently widen ``public_shares.origin`` CHECK to allow ``'measured'``."""
-    row = conn.execute(
-        "SELECT sql FROM sqlite_master WHERE type='table' AND name='public_shares'"
-    ).fetchone()
-    if row is None or "'measured'" in str(row[0] or ""):
-        return
-    conn.execute("DROP TABLE IF EXISTS public_shares__new")
-    conn.execute(
-        "CREATE TABLE public_shares__new (\n"
-        "    id INTEGER PRIMARY KEY,\n"
-        "    pool_period_id INTEGER NOT NULL REFERENCES pool_periods(id),\n"
-        "    match_seq INTEGER NOT NULL,\n"
-        "    selection_code TEXT NOT NULL,\n"
-        "    share REAL NOT NULL,\n"
-        "    origin TEXT NOT NULL CHECK (origin IN ('estimated', 'published', 'measured')),\n"
-        "    source TEXT NOT NULL,\n"
-        "    captured_at TEXT NOT NULL, meta TEXT,\n"
-        "    UNIQUE (pool_period_id, match_seq, selection_code, origin, source, captured_at)\n"
-        ") STRICT"
-    )
-    conn.execute(
-        "INSERT INTO public_shares__new"
-        " (id, pool_period_id, match_seq, selection_code, share, origin,"
-        "  source, captured_at, meta)"
-        " SELECT id, pool_period_id, match_seq, selection_code, share, origin,"
-        "  source, captured_at, meta FROM public_shares"
-    )
-    conn.execute("DROP TABLE public_shares")
-    conn.execute("ALTER TABLE public_shares__new RENAME TO public_shares")
+def _upgrade_reference_v1_to_v2(
+    conn: sqlite3.Connection, layout: StorageLayout | None
+) -> None:
+    # 1. Export reference.hist_matches -> lake/silver/fdhist/hist_matches/compact.parquet
+    if _table_exists_main(conn, "hist_matches"):
+        if layout is not None:
+            dest = (
+                layout.lake_dir
+                / "silver"
+                / "fdhist"
+                / "hist_matches"
+                / "compact.parquet"
+            )
+            _archive_table_to_parquet(conn, "hist_matches", dest)
+        conn.execute("DROP TABLE IF EXISTS hist_matches")
+
+    # 2. Archive & drop retired zombie tables in reference.
+    _archive_and_drop_retired(conn, layout)
+
+    # 3. Rebuild compact dictionary tables as STRICT, WITHOUT ROWID.
+    if _table_exists_main(conn, "markets"):
+        sql_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='markets'"
+        ).fetchone()
+        if sql_row is not None and "WITHOUT ROWID" not in str(sql_row[0] or "").upper():
+            _rebuild_table(
+                conn,
+                "markets",
+                _table_ddl_for("reference", "markets"),
+                "INSERT INTO {tmp} (code, name, kind) SELECT code, name, kind FROM markets",
+            )
+    if _table_exists_main(conn, "selections"):
+        sql_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='selections'"
+        ).fetchone()
+        if sql_row is not None and "WITHOUT ROWID" not in str(sql_row[0] or "").upper():
+            _rebuild_table(
+                conn,
+                "selections",
+                _table_ddl_for("reference", "selections"),
+                "INSERT INTO {tmp} (market_code, code, label) "
+                "SELECT market_code, code, label FROM selections",
+            )
 
 
-def _ensure_catalog_v1_additive_columns(conn: sqlite3.Connection) -> None:
-    """Idempotently add additive columns/tables on pre-existing v1 catalog.sqlite."""
-    specs = (
+def _upgrade_catalog_v1_to_v2(
+    conn: sqlite3.Connection, layout: StorageLayout | None
+) -> None:
+    # Ensure v1 additive catalog pieces are in place.
+    for table, col, ddl in (
         ("srct_remat_state", "pending_repairs", "TEXT NOT NULL DEFAULT '[]'"),
         ("srct_remat_state", "repair_seq", "INTEGER NOT NULL DEFAULT 0"),
-    )
-    for table, col, ddl in specs:
-        cols = {
-            str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()
-        }
-        if cols and col not in cols:
-            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
-    _ensure_public_shares_measured_origin(conn)
-    conn.execute(_RAG_EMBEDDINGS_TABLE_DDL)
-    conn.execute(_RAG_EMBEDDINGS_INDEX_DDL)
+    ):
+        if _table_exists_main(conn, table):
+            cols = _table_columns(conn, table)
+            if col not in cols:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+    # Drop leftover staging table from any interrupted v1 additive migration.
+    conn.execute("DROP TABLE IF EXISTS public_shares__new")
+    if _table_exists_main(conn, "public_shares"):
+        sql_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='public_shares'"
+        ).fetchone()
+        if sql_row is not None and "'measured'" not in str(sql_row[0] or ""):
+            _rebuild_table(
+                conn,
+                "public_shares",
+                _table_ddl_for("catalog", "public_shares"),
+                "INSERT INTO {tmp} (id, pool_period_id, match_seq, selection_code, share, "
+                "origin, source, captured_at, meta) "
+                "SELECT id, pool_period_id, match_seq, selection_code, share, "
+                "origin, source, captured_at, meta FROM public_shares",
+            )
     conn.execute(_RAG_FTS_TABLE_DDL)
     conn.execute(_SRCT_PLAYER_IMPACT_TABLE_DDL)
-    conn.execute(_SRCT_PLAYER_IMPACT_PLAYER_INDEX_DDL)
-    conn.execute(_SRCT_PLAYER_IMPACT_TEAM_INDEX_DDL)
-    for tbl, idx_ddl in (
-        ("pool_matches", _POOL_MATCHES_SOURCE_INDEX_DDL),
-        ("raw_artifacts", _RAW_ARTIFACTS_FETCHED_AT_INDEX_DDL),
-    ):
-        has_tbl = (
-            conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-                (tbl,),
-            ).fetchone()
-            is not None
-        )
-        if has_tbl:
-            conn.execute(idx_ddl)
+    for tbl in RELOCATED_TO_CATALOG_TABLES:
+        conn.execute(_table_ddl_for("catalog", tbl))
+    _archive_and_drop_retired(conn, layout)
 
 
-def _migrate_domain(conn: sqlite3.Connection, domain: StorageDomain) -> int:
-    target = DOMAIN_SCHEMA_VERSIONS[domain]
-    current = read_user_version(conn)
-    if current == target:
+def _backup_before_v2_upgrade(layout: StorageLayout) -> None:
+    """Create and verify a core RPO=0 backup snapshot before any v1 -> v2 mutation."""
+    need_backup = False
+    for domain in ALL_STORAGE_DOMAINS:
+        db_file = layout.db_path(domain)
+        if not db_file.is_file():
+            continue
+        ro = connect_domain(domain, db_file, readonly=True)
+        try:
+            uv = read_user_version(ro)
+        finally:
+            ro.close()
+        if uv == 1:
+            need_backup = True
+            break
+    if not need_backup:
+        return
+    storage_backup.backup_workstation(layout, profile="core", force=True)
+
+
+def _apply_domain_migration_body(
+    conn: sqlite3.Connection,
+    domain: StorageDomain,
+    current: int,
+    layout: StorageLayout | None,
+) -> None:
+    if current == 1:
         if domain == "workstation":
-            _ensure_workstation_v1_additive_columns(conn)
-        elif domain == "catalog":
-            with conn:
-                _ensure_catalog_v1_additive_columns(conn)
+            _upgrade_workstation_v1_to_v2(conn, layout)
+        elif domain == "reference":
+            _upgrade_reference_v1_to_v2(conn, layout)
+        else:
+            _upgrade_catalog_v1_to_v2(conn, layout)
+    apply_domain_tables(conn, domain)
+    if domain == "reference":
+        seed_reference_defaults(conn)
+    elif domain == "workstation":
+        seed_workstation_defaults(conn)
+
+
+def _migrate_domain(
+    conn: sqlite3.Connection,
+    domain: StorageDomain,
+    *,
+    layout: StorageLayout | None = None,
+    skip_backup: bool = False,
+) -> int:
+    target = DOMAIN_SCHEMA_VERSIONS[domain]
+    current = validate_pre_migration_version(conn, target=target)
+    if current == target:
+        return target
+    if current == 1 and layout is not None and not skip_backup:
+        _backup_before_v2_upgrade(layout)
+    fk_was_on = int(conn.execute("PRAGMA foreign_keys").fetchone()[0])
+    if fk_was_on:
+        conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            _apply_domain_migration_body(conn, domain, current, layout)
+            apply_domain_indexes_and_triggers(conn, domain)
+            fk_issues = conn.execute("PRAGMA foreign_key_check").fetchall()
+            if fk_issues:
+                raise sqlite3.IntegrityError(
+                    f"{domain}.sqlite v2 migration failed "
+                    f"foreign_key_check: {fk_issues[:5]}"
+                )
+            record_domain_version(conn, domain)
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+    finally:
+        if fk_was_on:
+            conn.execute("PRAGMA foreign_keys = ON")
+    return target
+
+
+def migrate_workstation(
+    conn: sqlite3.Connection,
+    *,
+    layout: StorageLayout | None = None,
+    skip_backup: bool = False,
+) -> int:
+    """Initialize or upgrade ``workstation.sqlite`` to pure STRICT Schema v2."""
+    return _migrate_domain(conn, "workstation", layout=layout, skip_backup=skip_backup)
+
+
+def migrate_reference(
+    conn: sqlite3.Connection,
+    *,
+    layout: StorageLayout | None = None,
+    skip_backup: bool = False,
+) -> int:
+    """Initialize or upgrade ``reference.sqlite`` to pure STRICT Schema v2."""
+    return _migrate_domain(conn, "reference", layout=layout, skip_backup=skip_backup)
+
+
+def migrate_catalog(
+    conn: sqlite3.Connection,
+    *,
+    layout: StorageLayout | None = None,
+    skip_backup: bool = False,
+) -> int:
+    """Initialize or upgrade ``catalog.sqlite`` to pure STRICT Schema v2."""
+    return _migrate_domain(conn, "catalog", layout=layout, skip_backup=skip_backup)
+
+
+def migrate_combined_v2_test_db(conn: sqlite3.Connection) -> int:
+    """Initialize pure STRICT v2 DDL (all three domains) on a single test DB."""
+    target = WORKSTATION_SCHEMA_VERSION
+    current = validate_pre_migration_version(conn, target=target)
+    if current == target:
         return target
     if current != 0:
         raise UnsupportedHistoricalSchemaVersionError(
             current_version=current, required_version=target
         )
-    conn.execute("BEGIN IMMEDIATE")
+    started_tx = not conn.in_transaction
+    if started_tx:
+        conn.execute("BEGIN IMMEDIATE")
     try:
-        apply_domain_tables(conn, domain)
-        if domain == "reference":
-            seed_reference_defaults(conn)
-        elif domain == "workstation":
-            seed_workstation_defaults(conn)
-        apply_domain_indexes_and_triggers(conn, domain)
-        record_domain_version(conn, domain)
-        conn.commit()
+        for domain in ("reference", "workstation", "catalog"):
+            apply_domain_tables(conn, domain)
+        seed_reference_defaults(conn)
+        seed_workstation_defaults(conn)
+        for domain in ("reference", "workstation", "catalog"):
+            apply_domain_indexes_and_triggers(conn, domain)
+        record_domain_version(conn, "workstation")
+        if started_tx:
+            conn.commit()
     except BaseException:
-        conn.rollback()
+        if started_tx:
+            conn.rollback()
         raise
     return target
 
 
-def migrate_workstation(conn: sqlite3.Connection) -> int:
-    """Initialize the pure STRICT ``workstation.sqlite`` v1 baseline."""
-    return _migrate_domain(conn, "workstation")
-
-
-def migrate_reference(conn: sqlite3.Connection) -> int:
-    """Initialize the pure STRICT ``reference.sqlite`` v1 baseline."""
-    return _migrate_domain(conn, "reference")
-
-
-def migrate_catalog(conn: sqlite3.Connection) -> int:
-    """Initialize the pure STRICT ``catalog.sqlite`` v1 baseline."""
-    return _migrate_domain(conn, "catalog")
-
-
 def init_storage_v2(layout: StorageLayout) -> dict[StorageDomain, int]:
-    """Create five-domain dirs and initialize all three STRICT SQLite DBs."""
+    """Create five-domain dirs and initialize/upgrade all three STRICT SQLite DBs."""
     layout.ensure_dirs()
+    # Backup ONCE before any domain transitions 1 -> 2.
+    _backup_before_v2_upgrade(layout)
     versions: dict[StorageDomain, int] = {}
-    for domain in ALL_STORAGE_DOMAINS:
+    # Migrate catalog BEFORE workstation so relocated derived tables copy cleanly.
+    order: tuple[StorageDomain, ...] = ("catalog", "reference", "workstation")
+    for domain in order:
         conn = connect_domain(domain, layout.db_path(domain))
         try:
-            versions[domain] = _migrate_domain(conn, domain)
+            versions[domain] = _migrate_domain(
+                conn, domain, layout=layout, skip_backup=True
+            )
         finally:
             conn.close()
     return versions
+
+
+def find_unindexed_foreign_keys(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+    """Return ``(table, fk_column)`` pairs lacking a leading index in ``conn``."""
+    tables = [
+        str(r[0])
+        for r in conn.execute(
+            "SELECT name FROM pragma_table_list "
+            "WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite_%' "
+            "ORDER BY name"
+        ).fetchall()
+    ]
+    missing: list[tuple[str, str]] = []
+    for tbl in tables:
+        fks = conn.execute(f'PRAGMA foreign_key_list("{tbl}")').fetchall()
+        if not fks:
+            continue
+        leading_cols: set[str] = set()
+        for idx in conn.execute(f'PRAGMA index_list("{tbl}")').fetchall():
+            idx_name = str(idx[1])
+            info = conn.execute(f'PRAGMA index_info("{idx_name}")').fetchall()
+            if info:
+                first = min(info, key=lambda r: int(r[0]))
+                if first[2] is not None:
+                    leading_cols.add(str(first[2]))
+        # Single-column INTEGER PRIMARY KEY (rowid alias) or PK prefix also indexes FKs.
+        pk_cols = sorted(
+            (int(r[5]), str(r[1]))
+            for r in conn.execute(f'PRAGMA table_info("{tbl}")').fetchall()
+            if int(r[5]) > 0
+        )
+        if pk_cols:
+            leading_cols.add(pk_cols[0][1])
+        seen: set[str] = set()
+        for fk in fks:
+            from_col = str(fk[3])
+            if (
+                int(fk[1]) == 0
+                and from_col not in leading_cols
+                and from_col not in seen
+            ):
+                missing.append((tbl, from_col))
+                seen.add(from_col)
+    return missing
 
 
 def verify_strict_tables(conn: sqlite3.Connection) -> list[str]:

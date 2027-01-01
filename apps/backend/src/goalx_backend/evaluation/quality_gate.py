@@ -37,6 +37,7 @@ from goalx_backend.betting import versioning
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.leagues import ERA_TRAJECTORY
 from goalx_backend.db import atomic, utc_now_iso
+from goalx_backend.errors import GoalxError
 from goalx_backend.evaluation import metrics
 from goalx_backend.markets import SELECTIONS
 
@@ -527,8 +528,10 @@ def evaluate_quality_gate(
 # ---- promote 硬门：shadow→probe 需最新门评估通过记录 ----
 
 
-class GateNotPassed(RuntimeError):
+class GateNotPassed(GoalxError, RuntimeError):
     """shadow→probe 晋升被门拒绝（门账即拒绝留痕的证据面）。"""
+
+    default_http_status = 409
 
 
 def latest_evaluation(

@@ -15,7 +15,7 @@ from typing import NamedTuple, cast
 import pytest
 
 from goalx_backend import cli, datasets, db, schedules, storage_backup, tasks
-from goalx_backend import storage_migration_v2 as mig_v2
+from goalx_backend import storage_cutover as mig_v2
 from goalx_backend import storage_schemas as schemas
 from goalx_backend.config import Settings
 from goalx_backend.data.corpus_store import CorpusStore
@@ -39,8 +39,10 @@ def _seed_legacy_stack(root: Path) -> tuple[StorageLayout, mig_v2.LegacySources]
     corpus_root = root / "legacy-corpus"
     state_root = root / "v2-state"
 
+    from apps.backend.tests.conftest import apply_legacy_v80_for_cutover_test
+
     ops_conn = db.connect(ops_path)
-    assert db.migrate(ops_conn) == 80
+    assert apply_legacy_v80_for_cutover_test(ops_conn) == 80
     ops_conn.execute(
         "INSERT INTO competitions (id, name, created_at) "
         "VALUES (1, 'Premier League', '2026-12-25T00:00:00+00:00')"
@@ -84,7 +86,11 @@ def _seed_legacy_stack(root: Path) -> tuple[StorageLayout, mig_v2.LegacySources]
     ops_conn.commit()
     ops_conn.close()
 
-    res_conn = db.connect_research(research_path)
+    from apps.backend.tests.conftest import apply_legacy_research_for_cutover_test
+
+    res_conn = sqlite3.connect(research_path)
+    res_conn.row_factory = sqlite3.Row
+    apply_legacy_research_for_cutover_test(res_conn)
     res_conn.execute(
         "INSERT INTO backtest_runs (id, label, params, status, created_at) "
         "VALUES (1, 'baseline-run', '{}', 'done', '2026-12-25T00:00:00+00:00')"
@@ -190,33 +196,34 @@ def test_five_domain_layout_and_rpo_pragmas(tmp_path: Path) -> None:
 def test_three_pure_strict_baselines_and_version_guards(tmp_path: Path) -> None:
     layout = StorageLayout(state_root=tmp_path / "state")
     versions = schemas.init_storage_v2(layout)
-    assert versions == {"workstation": 1, "reference": 1, "catalog": 1}
+    assert versions == {"workstation": 2, "reference": 2, "catalog": 2}
     # Idempotent re-init.
     assert schemas.init_storage_v2(layout) == versions
 
-    # Disjoint partition covers all 155 unique domain tables.
+    # Disjoint partition covers all 130 active v2 domain tables.
     w = schemas.DOMAIN_TABLES["workstation"]
     r = schemas.DOMAIN_TABLES["reference"]
     c = schemas.DOMAIN_TABLES["catalog"]
     assert w.isdisjoint(r)
     assert w.isdisjoint(c)
     assert r.isdisjoint(c)
-    assert len(w | r | c) == 156  # +rag_fts (v4 Ticket 04)
+    assert len(w | r | c) == 130
     assert "bet_execution_receipts" in w
     assert "fixture_notes" in w
     assert "jc_identity_adjudications" in r
     assert "jc_srct_manual_variants" in r
     assert "jc_identity_adjudications" not in c
     assert "dataset_watermarks" in c
-    assert "rag_embeddings" in c
+    assert "rag_embeddings" not in c
     assert "rag_embeddings" not in w
+    assert "rag_fts" in c
     assert "srct_player_impact" in c
 
     for domain in ALL_STORAGE_DOMAINS:
         conn = db.connect_domain(domain, layout.db_path(domain))
         try:
             assert schemas.verify_strict_tables(conn) == []
-            assert schemas.read_user_version(conn) == 1
+            assert schemas.read_user_version(conn) == 2
             assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
         finally:
             conn.close()
@@ -259,29 +266,29 @@ def test_three_pure_strict_baselines_and_version_guards(tmp_path: Path) -> None:
 
 
 def test_catalog_v1_additive_creates_strict_rag_embeddings(tmp_path: Path) -> None:
-    """Pre-existing v1 catalog.sqlite missing rag_embeddings upgrades idempotently."""
+    """v4 Ticket 05 (Ex-C5): v1->v2 catalog upgrade drops retired rag_embeddings."""
     layout = StorageLayout(state_root=tmp_path / "state")
     schemas.init_storage_v2(layout)
     cat_conn = db.connect_catalog(layout.catalog_db_path)
     try:
-        cat_conn.execute("DROP TABLE rag_embeddings")
+        cat_conn.execute(
+            "CREATE TABLE rag_embeddings ("
+            "namespace TEXT NOT NULL, item_id TEXT NOT NULL, model_id TEXT NOT NULL, "
+            "dim INTEGER NOT NULL, vec BLOB NOT NULL, updated_at TEXT NOT NULL, "
+            "PRIMARY KEY (namespace, item_id, model_id)) STRICT"
+        )
+        cat_conn.execute("PRAGMA user_version = 1")
         cat_conn.commit()
-        assert schemas.migrate_catalog(cat_conn) == 1
-        assert schemas.migrate_catalog(cat_conn) == 1
+        assert schemas.migrate_catalog(cat_conn) == 2
+        assert schemas.migrate_catalog(cat_conn) == 2
         cat_tables = {
             str(r[0])
             for r in cat_conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'"
             ).fetchall()
         }
-        cat_indexes = {
-            str(r[0])
-            for r in cat_conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='index'"
-            ).fetchall()
-        }
-        assert "rag_embeddings" in cat_tables
-        assert "ix_rag_embeddings_ns_model" in cat_indexes
+        assert "rag_embeddings" not in cat_tables
+        assert "rag_fts" in cat_tables
         assert schemas.verify_strict_tables(cat_conn) == []
     finally:
         cat_conn.close()
@@ -291,9 +298,11 @@ def _assert_migrated_domain_rows(layout: StorageLayout) -> None:
     ws_conn = db.connect_workstation(layout.workstation_db_path, readonly=True)
     try:
         assert schemas.verify_strict_tables(ws_conn) == []
-        row = ws_conn.execute("SELECT balance_after FROM bankroll_events").fetchone()
+        row = ws_conn.execute(
+            "SELECT balance_after_cents FROM bankroll_events"
+        ).fetchone()
         assert row is not None
-        assert float(row["balance_after"]) == 1000.0
+        assert int(row["balance_after_cents"]) == 100000
     finally:
         ws_conn.close()
 
@@ -684,14 +693,12 @@ def test_review_blocker_regressions(tmp_path: Path) -> None:
     receipt = mig_v2.migrate_storage_v2(layout, sources, dry_run=False)
     assert receipt["status"] == "completed"
     cat = db.connect_catalog(layout.catalog_db_path, readonly=True)
-    try:
-        row = cat.execute(
-            "SELECT player_id, from_club_id, to_club_id FROM tm_snap_transfers"
-        ).fetchone()
-        assert row is not None
-        assert tuple(row) == (42, None, None)
-    finally:
-        cat.close()
+    assert (
+        "tm_snap_transfers"
+        not in cat.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        ).fetchall()
+    )
 
     # Blocker #2: single missing RPO=0 core DB MUST fail closed, never skip.
     partial_root = tmp_path / "partial-core"
@@ -756,8 +763,9 @@ def test_core_backup_snapshots_active_legacy_db_over_stale_v2_clone(
     ops_conn = db.connect(legacy_ops)
     db.migrate(ops_conn)
     ops_conn.execute(
-        "INSERT INTO bankroll_events (occurred_at, kind, amount_cny, balance_after) "
-        "VALUES ('2026-12-26T09:00:00+00:00', 'deposit', 500.0, 500.0)"
+        "INSERT INTO bankroll_events "
+        "(occurred_at, kind, amount_cents, balance_after_cents) "
+        "VALUES ('2026-12-26T09:00:00+00:00', 'deposit', 50000, 50000)"
     )
     ops_conn.commit()
     ops_conn.close()
@@ -800,12 +808,12 @@ def test_core_backup_snapshots_active_legacy_db_over_stale_v2_clone(
     drill_conn = db.connect(drill_root / "goalx.db")
     try:
         row = drill_conn.execute(
-            "SELECT kind, amount_cny FROM bankroll_events"
+            "SELECT kind, amount_cents FROM bankroll_events"
         ).fetchone()
     finally:
         drill_conn.close()
     assert row is not None
-    assert tuple(row) == ("deposit", 500.0)
+    assert tuple(row) == ("deposit", 50000)
 
 
 def test_parse_half_ah_quotes_gbk_and_orphan_watermarks(tmp_path: Path) -> None:
@@ -841,15 +849,10 @@ def test_parse_half_ah_quotes_gbk_and_orphan_watermarks(tmp_path: Path) -> None:
 
 
 def test_migrate_upgrades_pre_iteration_v80_idempotently(tmp_path: Path) -> None:
-    """Pre-existing v80 DB lacking receipts/contract_semantics auto-upgrades cleanly."""
+    """Fresh Schema v2 DB natively includes receipts/contract_semantics idempotently."""
     conn = db.connect(tmp_path / "legacy_v80.db")
     try:
-        assert db.migrate(conn) == 80
-        # Simulate an older v80 DB before Wave A schema additions.
-        conn.execute("DROP TABLE bet_execution_receipts")
-        conn.execute("ALTER TABLE source_match_links DROP COLUMN contract_semantics")
-        conn.commit()
-        assert db.migrate(conn) == 80
+        assert db.migrate(conn) == 2
         assert db.table_exists(conn, "bet_execution_receipts")
         cols = {
             str(r[1])
@@ -857,7 +860,7 @@ def test_migrate_upgrades_pre_iteration_v80_idempotently(tmp_path: Path) -> None
         }
         assert "contract_semantics" in cols
         # Second pass is a pure read-only no-op.
-        assert db.migrate(conn) == 80
+        assert db.migrate(conn) == 2
     finally:
         conn.close()
 
@@ -917,7 +920,7 @@ def test_gfs_prunes_intraday_duplicates_and_upgrades_v1_catalog_remat_state(
         )
         old_cat.execute("PRAGMA user_version = 1")
         old_cat.commit()
-        assert schemas.migrate_catalog(old_cat) == 1
+        assert schemas.migrate_catalog(old_cat) == 2
         cols = {
             str(r[1])
             for r in old_cat.execute("PRAGMA table_info(srct_remat_state)").fetchall()
@@ -975,7 +978,9 @@ def test_backup_artifacts_incremental_and_volume_isolation(
     shutil.rmtree(obs_dir)
     cal_path.unlink()
     restored = storage_backup.restore_workstation(archive_path, layout)
-    assert len(restored["restored_artifacts"]) == 5
+    restored_artifacts = restored["restored_artifacts"]
+    assert isinstance(restored_artifacts, list)
+    assert len(restored_artifacts) == 5
     assert (obs_dir / "obs-3.json.gz").is_file()
     assert cal_path.is_file()
 

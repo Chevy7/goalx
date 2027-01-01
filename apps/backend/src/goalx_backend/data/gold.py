@@ -52,6 +52,8 @@ pyarrow 无官方 stub（同 silver 先例）。
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportUnknownParameterType=false
 from __future__ import annotations
 
+import hashlib
+import json
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -899,26 +901,65 @@ def _fetch_fdhists(
             *_HIST_COLUMNS,
         )
     )
-    query = (
-        f"""
-        SELECT {columns}
-        FROM hist_matches
-        WHERE competition IN ({codes}) AND match_date >= '2016-01-01'
-          AND fthg IS NOT NULL AND ftag IS NOT NULL
-        ORDER BY match_date, competition, home_team, away_team
-        """  # noqa: S608 联赛码=模块常量；窗=语料窗起点
-        if isinstance(con, sqlite3.Connection)
-        else f"""
-        SELECT {columns}
-        FROM goalx.hist_matches
-        WHERE competition IN ({codes}) AND match_date >= '2016-01-01'
-          AND fthg IS NOT NULL AND ftag IS NOT NULL
-        ORDER BY match_date, competition, home_team, away_team
-        """  # noqa: S608 联赛码=模块常量；窗=语料窗起点
-    )
-    rows = con.execute(query).fetchall()
+    if isinstance(con, sqlite3.Connection):
+        from goalx_backend.data.results import hist_all_dicts  # noqa: PLC0415
+
+        allowed = set(LEAGUE_TO_FD.values())
+        matched = [
+            d
+            for d in hist_all_dicts(con)
+            if str(d.get("competition", "")) in allowed
+            and str(d.get("match_date", ""))[:10] >= "2016-01-01"
+            and d.get("fthg") is not None
+            and d.get("ftag") is not None
+        ]
+        matched.sort(
+            key=lambda d: (
+                str(d.get("match_date", "")),
+                str(d.get("competition", "")),
+                str(d.get("home_team", "")),
+                str(d.get("away_team", "")),
+            )
+        )
+        rows = [
+            (
+                d.get("competition"),
+                d.get("match_date"),
+                d.get("home_team"),
+                d.get("away_team"),
+                d.get("fthg"),
+                d.get("ftag"),
+                *(d.get(c) for c in _HIST_COLUMNS),
+            )
+            for d in matched
+        ]
+    else:
+        rows = []
+        for sql in (
+            f"""
+            SELECT {columns}
+            FROM hist_matches
+            WHERE competition IN ({codes}) AND match_date >= '2016-01-01'
+              AND fthg IS NOT NULL AND ftag IS NOT NULL
+            ORDER BY match_date, competition, home_team, away_team
+            """,  # noqa: S608
+            f"""
+            SELECT {columns}
+            FROM goalx.hist_matches
+            WHERE competition IN ({codes}) AND match_date >= '2016-01-01'
+              AND fthg IS NOT NULL AND ftag IS NOT NULL
+            ORDER BY match_date, competition, home_team, away_team
+            """,  # noqa: S608
+        ):
+            try:
+                rows = con.execute(sql).fetchall()
+                break
+            except duckdb.CatalogException:
+                continue
     out: list[tuple[HistRow, dict[str, Any]]] = []
     for r in rows:
+        if r[4] is None or r[5] is None:
+            continue
         hist = HistRow(
             league_key=str(r[0]),
             match_date=str(r[1])[:10],
@@ -946,6 +987,10 @@ def fetch_understat(
     code_to_cn = {code: FD_TO_LEAGUE[fd] for fd, code in UNDERSTAT_LEAGUES.items()}
     codes = ",".join(f"'{code}'" for code in UNDERSTAT_LEAGUES.values())
     if isinstance(con, sqlite3.Connection):
+        from goalx_backend.db import table_exists  # noqa: PLC0415
+
+        if not table_exists(con, "understat_matches"):
+            return []
         query = f"""
         SELECT league,
                COALESCE(
@@ -961,6 +1006,7 @@ def fetch_understat(
         ORDER BY league, d, goals_home, goals_away, home_team, away_team,
                  match_id
         """  # noqa: S608 联盟码/赛季下界=模块常量；match_id UNIQUE=全序
+        rows = con.execute(query).fetchall()
     else:
         query = f"""
         SELECT league,
@@ -974,7 +1020,10 @@ def fetch_understat(
         ORDER BY league, d, goals_home, goals_away, home_team, away_team,
                  match_id
         """  # noqa: S608 联盟码/赛季下界=模块常量；match_id UNIQUE=全序
-    rows = con.execute(query).fetchall()
+        try:
+            rows = con.execute(query).fetchall()
+        except duckdb.CatalogException:
+            return []
     out: list[tuple[HistRow, tuple[float, float], dict[str, Any]]] = []
     for league, day, home, away, gh, ga, xh, xa, mid, hid, aid in rows:
         out.append(
@@ -1077,6 +1126,25 @@ _FACE_TABLES = {
 }
 
 
+def _face_rows_digest(
+    face: sqlite3.Connection, name: str, sql: str
+) -> tuple[int, str] | None:
+    """Compute ``(rows, sha256)`` for SQLite face table or Parquet ``hist_matches``."""
+    if table_exists(face, _FACE_TABLES[name]):
+        return read_manifest.rows_digest(face, sql)
+    if name == "face:hist_matches":
+        from goalx_backend.data import results as rs_store  # noqa: PLC0415
+
+        pq = rs_store.hist_matches_parquet_path(face)
+        if pq is not None and pq.is_file():
+            rows = sorted(rs_store.hist_all_dicts(face), key=lambda r: int(r["id"]))
+            blob = json.dumps(
+                rows, ensure_ascii=False, sort_keys=True, default=str
+            ).encode("utf-8")
+            return len(rows), hashlib.sha256(blob).hexdigest()
+    return None
+
+
 def _capture_read_manifest(
     store: CorpusStore, face: sqlite3.Connection, *, taken_at: str
 ) -> read_manifest.ReadManifest:
@@ -1098,15 +1166,16 @@ def _capture_read_manifest(
             files.extend(entries)
         else:
             absent.append(label)
+    tables: list[read_manifest.TableEntry] = []
+    for name, sql in _FACE_DIGEST_SQL:
+        digest_pair = _face_rows_digest(face, name, sql)
+        if digest_pair is not None:
+            rows, digest = digest_pair
+            tables.append(read_manifest.TableEntry(name=name, rows=rows, sha256=digest))
     return read_manifest.capture(
         MANIFEST_LABEL,
         files,
-        tables=[
-            read_manifest.TableEntry(name=name, rows=rows, sha256=digest)
-            for name, sql in _FACE_DIGEST_SQL
-            if table_exists(face, _FACE_TABLES[name])
-            for rows, digest in (read_manifest.rows_digest(face, sql),)
-        ],
+        tables=tables,
         absent=absent,
         taken_at=taken_at,
     )
@@ -1129,7 +1198,7 @@ def _drift_checks(
             continue  # 读前就不在场的表：由读口自己 fail-closed
         checks[name] = lambda name=name, sql=sql, was=recorded[name]: (
             []
-            if read_manifest.rows_digest(face, sql) == (was.rows, was.sha256)
+            if _face_rows_digest(face, name, sql) == (was.rows, was.sha256)
             else [f"{name}: changed during build"]
         )
     return checks

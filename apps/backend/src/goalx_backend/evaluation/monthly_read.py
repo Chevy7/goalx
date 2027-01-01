@@ -64,7 +64,6 @@ from goalx_backend.evaluation import (
     quality_gate,
     shadow,
 )
-from goalx_backend.evaluation.clv import BASIS_SRCT_PINNACLE
 from goalx_backend.evaluation.weekly_agent import MAX_PROPOSALS_PER_RUN
 from goalx_backend.modelling import forecast
 
@@ -222,19 +221,12 @@ def clv_dual_anchor(
     不足=如实报覆盖率（不伪造绿、不静默丢腿）。
     """
     date_from, _, next_first = _month_bounds(report_month)
+    from goalx_backend.betting import clv as bt_clv  # noqa: PLC0415
+
     bet_ids = versioning.settled_auto_bet_ids(conn, ts_from=date_from, ts_to=next_first)
     legs: list[sqlite3.Row] = []
     for bet_id in bet_ids:  # 月度量级（几十注）逐注取——零字符串拼 SQL
-        rows = conn.execute(
-            """
-            SELECT bet_id, fixture_id, selection_code, close_prob
-            FROM clv_records
-            WHERE close_basis = ? AND bet_id = ?
-            ORDER BY bet_id, fixture_id
-            """,
-            (BASIS_SRCT_PINNACLE, bet_id),
-        ).fetchall()
-        legs.extend(rows)
+        legs.extend(bt_clv.srct_pinnacle_records_for_bet(conn, bet_id))
     alerts: list[dict[str, Any]] = []
     divergences: list[float] = []
     n_both = 0
@@ -446,7 +438,8 @@ def forced_failure(
     refuted = statuses.get("refuted", 0)
     cost_rows = conn.execute(
         """
-        SELECT phase, COUNT(*) AS c, SUM(cost_cny) AS s FROM llm_proposal_costs
+        SELECT phase, COUNT(*) AS c, SUM(cost_cents) / 100.0 AS s
+        FROM llm_proposal_costs
         WHERE ts >= ? AND ts < ? GROUP BY phase
         """,
         (date_from, next_first),

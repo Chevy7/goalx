@@ -25,6 +25,8 @@ from pathlib import Path
 from typing import Any, Final
 
 from goalx_backend.db import connect_domain
+from goalx_backend.errors import GoalxError
+from goalx_backend.money import yuan_to_cents_or_none
 from goalx_backend.storage_layout import (
     ALL_STORAGE_DOMAINS,
     StorageDomain,
@@ -37,7 +39,9 @@ from goalx_backend.storage_layout import (
 from goalx_backend.storage_schemas import (
     CATALOG_SCHEMA_VERSION,
     DOMAIN_TABLES,
+    RETIRED_ZOMBIE_TABLES,
     WORKSTATION_SCHEMA_VERSION,
+    _archive_table_to_parquet,
     apply_domain_indexes_and_triggers,
     apply_domain_tables,
     migrate_catalog,
@@ -46,6 +50,27 @@ from goalx_backend.storage_schemas import (
     table_domain,
     verify_strict_tables,
 )
+
+_RETIRED_OR_SUNK_TABLES: Final[frozenset[str]] = frozenset(
+    (*RETIRED_ZOMBIE_TABLES, "hist_matches")
+)
+_LEGACY_MONEY_TO_CENTS: Final[dict[tuple[str, str], str]] = {
+    ("bankroll_events", "amount_cny"): "amount_cents",
+    ("bankroll_events", "balance_after"): "balance_after_cents",
+    ("bets", "stake"): "stake_cents",
+    ("bets", "payout"): "payout_cents",
+    ("bets", "profit"): "profit_cents",
+    ("bets", "actual_stake"): "actual_stake_cents",
+    ("settlements", "stake"): "stake_cents",
+    ("settlements", "payout"): "payout_cents",
+    ("settlements", "profit"): "profit_cents",
+    ("combinations", "stake"): "stake_cents",
+    ("combinations", "payout"): "payout_cents",
+    ("bet_execution_receipts", "printed_stake"): "printed_stake_cents",
+    ("bet_execution_receipts", "bankroll_delta"): "bankroll_delta_cents",
+    ("cost_ledger", "amount_cny"): "amount_cents",
+    ("llm_proposal_costs", "cost_cny"): "cost_cents",
+}
 
 # Ignore schema bookkeeping and SQLite `.recover` orphan-page residue.
 _IGNORED_TABLES: Final[frozenset[str]] = frozenset(
@@ -73,8 +98,10 @@ _RAG_MIN_FREE_BYTES: Final[int] = 128 * 1024 * 1024
 _RAG_ROW_COLUMNS: Final[int] = 7
 
 
-class StorageMigrationError(RuntimeError):
+class StorageMigrationError(GoalxError, RuntimeError):
     """Base fail-closed error raised during ``migrate-storage-v2``."""
+
+    default_http_status = 500
 
 
 class ActiveLockError(StorageMigrationError):
@@ -192,6 +219,9 @@ def _inspect_sources(
             _check_integrity(conn, label, path)
             counts: dict[str, int] = {}
             for table in _list_user_tables(conn):
+                if table in _RETIRED_OR_SUNK_TABLES:
+                    counts[table] = _table_row_count(conn, table)
+                    continue
                 if table_domain(table) is None:
                     unmapped.append(f"{label}:{table}")
                 counts[table] = _table_row_count(conn, table)
@@ -247,7 +277,7 @@ def _verify_no_conflicting_backtest_rows(
         res_conn.close()
 
 
-def _select_copy_plan(
+def _select_copy_plan(  # noqa: C901
     sources: LegacySources,
     inventory: dict[str, dict[str, int]],
 ) -> tuple[list[_SourceTableInfo], dict[str, str]]:
@@ -261,6 +291,8 @@ def _select_copy_plan(
     plan: list[_SourceTableInfo] = []
     dedup_decisions: dict[str, str] = {}
     for table in sorted(by_table):
+        if table in _RETIRED_OR_SUNK_TABLES:
+            continue
         domain = table_domain(table)
         if domain is None:
             raise UnmappedTableError(f"Unmapped legacy table: {table}")
@@ -349,26 +381,36 @@ def _copy_table_rows(
 ) -> int:
     src_cols = [name for name, _ in _table_columns(src_conn, table)]
     dst_type_map = dict(_table_columns(dst_conn, table))
-    common = [c for c in src_cols if c in dst_type_map]
-    if not common:
+    col_pairs: list[tuple[str, str, bool]] = []
+    for src_col in src_cols:
+        if src_col in dst_type_map:
+            col_pairs.append((src_col, src_col, False))
+        elif (mapped := _LEGACY_MONEY_TO_CENTS.get((table, src_col))) is not None and (
+            mapped in dst_type_map
+        ):
+            col_pairs.append((src_col, mapped, True))
+    if not col_pairs:
         return 0
     quoted = quote_ident(table)
-    sel_cols = ", ".join(quote_ident(c) for c in common)
-    placeholders = ", ".join("?" for _ in common)
+    sel_cols = ", ".join(quote_ident(src) for src, _dst, _conv in col_pairs)
+    ins_cols = ", ".join(quote_ident(dst) for _src, dst, _conv in col_pairs)
+    placeholders = ", ".join("?" for _ in col_pairs)
     verb = "INSERT OR IGNORE" if ignore_existing else "INSERT"
-    insert_sql = f"{verb} INTO {quoted} ({sel_cols}) VALUES ({placeholders})"
-    col_types = [dst_type_map[c] for c in common]
+    insert_sql = f"{verb} INTO {quoted} ({ins_cols}) VALUES ({placeholders})"
+    col_types = [dst_type_map[dst] for _src, dst, _conv in col_pairs]
     copied = 0
     batch: list[tuple[object, ...]] = []
     for row in src_conn.execute(f"SELECT {sel_cols} FROM {quoted}"):  # noqa: S608
-        batch.append(
-            tuple(
-                _coerce_strict_value(
-                    row[i], col_types[i], table=table, column=common[i]
+        vals: list[object] = []
+        for i, (_src_col, dst_col, conv) in enumerate(col_pairs):
+            raw = row[i]
+            if conv:
+                vals.append(yuan_to_cents_or_none(raw))
+            else:
+                vals.append(
+                    _coerce_strict_value(raw, col_types[i], table=table, column=dst_col)
                 )
-                for i in range(len(common))
-            )
-        )
+        batch.append(tuple(vals))
         if len(batch) >= _COPY_BATCH_SIZE:
             dst_conn.executemany(insert_sql, batch)
             copied += len(batch)
@@ -512,7 +554,7 @@ def _publish_staged_dbs(
         remove_sqlite_artifacts(staged)
 
 
-def _execute_migration(
+def _execute_migration(  # noqa: C901
     layout: StorageLayout,
     existing_sources: list[tuple[str, Path]],
     copy_plan: list[_SourceTableInfo],
@@ -536,6 +578,23 @@ def _execute_migration(
     try:
         for label, path in existing_sources:
             source_conns[label] = open_readonly_sqlite(path, timeout_seconds=1.0)
+        # Archive retired zombie tables and export hist_matches to Parquet sink.
+        for _label, sconn in source_conns.items():
+            for tbl in _list_user_tables(sconn):
+                if tbl == "hist_matches":
+                    _archive_table_to_parquet(
+                        sconn,
+                        tbl,
+                        layout.lake_dir
+                        / "silver"
+                        / "fdhist"
+                        / "hist_matches"
+                        / "compact.parquet",
+                    )
+                elif tbl in RETIRED_ZOMBIE_TABLES:
+                    _archive_table_to_parquet(
+                        sconn, tbl, layout.lake_dir / "archive" / f"{tbl}.parquet"
+                    )
         for domain in ALL_STORAGE_DOMAINS:
             domain_items = [item for item in copy_plan if item.domain == domain]
             migrated_row_counts[domain] = _stage_domain_db(
@@ -968,6 +1027,14 @@ def _import_rag_spool_into_catalog(
     batch: list[tuple[str, str, str, int, str, str, str]] = []
     try:
         migrate_catalog(cat_conn)
+        cat_conn.execute(
+            "CREATE TABLE IF NOT EXISTS rag_embeddings ("
+            "namespace TEXT NOT NULL, item_id TEXT NOT NULL, model_id TEXT NOT NULL, "
+            "dim INTEGER NOT NULL, vec TEXT NOT NULL, content_hash TEXT NOT NULL, "
+            "embedded_at TEXT NOT NULL, PRIMARY KEY (namespace, item_id, model_id)"
+            ") STRICT"
+        )
+        cat_conn.commit()
         with gzip.open(spool_path, "rt", encoding="utf-8") as handle:
             for line in handle:
                 batch.append(_parse_rag_spool_line(line))

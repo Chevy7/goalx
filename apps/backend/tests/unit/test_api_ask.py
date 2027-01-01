@@ -151,8 +151,8 @@ def test_ask_streams_native_sse_and_records_cost(
 
     conn = connect(db_path)
     row = conn.execute(
-        "SELECT units, amount_cny, note, meta FROM cost_ledger"
-        " WHERE category = 'llm_call' ORDER BY id DESC LIMIT 1"
+        "SELECT units, ROUND(amount_cents / 100.0, 2) AS amount_cny, note, meta "
+        "FROM cost_ledger WHERE category = 'llm_call' ORDER BY id DESC LIMIT 1"
     ).fetchone()
     conn.close()
     assert row is not None

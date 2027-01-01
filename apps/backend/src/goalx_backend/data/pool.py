@@ -29,7 +29,7 @@ import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 from pydantic import BaseModel
 
@@ -1614,3 +1614,28 @@ def public_share_drift_by_match(
         delta = round(points[-1][1] - points[0][1], 4)
         drift.setdefault(seq, {})[had_key] = delta
     return drift
+
+
+PoolStatus = Literal["dormant", "active"]
+
+
+def evaluate_pool_regime(
+    sales_amount: float | None,
+    rollover_in: float | None,
+    *,
+    bonus_yuan: float = 0.0,
+    rollover_threshold: float = 5_000_000.0,
+    base_ratio: float = 0.65,
+) -> tuple[PoolStatus, float | None]:
+    """单源判定传统足彩奖池状态（``dormant`` / ``active``）与有效返奖率。"""
+    if sales_amount is None or not math.isfinite(sales_amount) or sales_amount <= 0.0:
+        return "dormant", None
+    rollover = float(rollover_in) if rollover_in is not None else 0.0
+    bonus = float(bonus_yuan) if math.isfinite(bonus_yuan) else 0.0
+    total_pool = sales_amount * base_ratio + rollover + bonus
+    eff_return_ratio = total_pool / sales_amount
+    rollover_hit = (
+        rollover > 0.0 if rollover_threshold <= 0.0 else rollover >= rollover_threshold
+    )
+    is_active = (rollover_hit or bonus > 0.0) and eff_return_ratio > 1.0
+    return ("active" if is_active else "dormant"), eff_return_ratio

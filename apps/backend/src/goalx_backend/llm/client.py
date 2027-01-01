@@ -20,6 +20,7 @@ from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
 from goalx_backend.config import Settings
 from goalx_backend.data.results import category_spend_cny, record_cost
 from goalx_backend.db import atomic
+from goalx_backend.errors import GoalxError
 
 COST_CATEGORY = "llm_call"
 
@@ -40,12 +41,18 @@ _LEVEL_POOL_ONLY = 2
 _LEVEL_FREE_ONLY = 3
 
 
-class LlmBudgetExceeded(RuntimeError):
+class LlmBudgetExceeded(GoalxError, RuntimeError):
     """月预算熔断拒绝调用（票 08 不变量：超限抛错不静默）。"""
 
+    default_error_code = "BUDGET_EXCEEDED"
+    default_http_status = 429
 
-class LlmKeyMissing(RuntimeError):
+
+class LlmKeyMissing(GoalxError, RuntimeError):
     """GLM_API_KEY 未配置——调用前显式失败，不落入空 key 请求。"""
+
+    default_error_code = "LLM_KEY_MISSING"
+    default_http_status = 503
 
 
 class ModelTier(StrEnum):

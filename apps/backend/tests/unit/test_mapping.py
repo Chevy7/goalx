@@ -436,6 +436,9 @@ def test_audit_ambiguous_queue_listing(db) -> None:
 
 
 def _seed_elo(db, rows: list[dict[str, Any]]) -> None:
+    from apps.backend.tests.conftest import seed_retired_archive_tables
+
+    seed_retired_archive_tables(db, ("elo_ratings",))
     written = clubelo.upsert_ratings(db, rows)
     assert written == len(rows)
     db.commit()

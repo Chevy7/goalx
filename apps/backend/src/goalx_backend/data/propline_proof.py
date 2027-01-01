@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 from goalx_backend.data import fixtures, identity_exclusions, observations
-from goalx_backend.modelling import team_align
+from goalx_backend.data import team_aliases as team_align
+from goalx_backend.handicap import HandicapLine, InvalidHandicapLineError
 
 VERSION = "propline_h2h_v2"
 LINE_PARSER_VERSION = "propline_lines_v1"
@@ -273,9 +274,13 @@ def _spreads_quote(  # noqa: PLR0911
     pt_away, odds_away = parsed["away"]
     if abs(pt_home + pt_away) > _LINE_EPS:
         return None
+    try:
+        std_line = HandicapLine.from_standard(pt_home).standard_line
+    except InvalidHandicapLineError:
+        return None
     return LineQuote(
         market="ah",
-        line=_canonical_line(pt_home),
+        line=std_line,
         side_a_odds=odds_home,
         side_b_odds=odds_away,
     )

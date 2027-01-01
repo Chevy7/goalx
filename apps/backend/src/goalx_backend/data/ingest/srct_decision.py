@@ -172,6 +172,7 @@ class Collector:
                         "payload": payload,
                     }
                 ],
+                shard_monthly=True,
             )
         if (
             self.store.raw_sha(*args) != digest

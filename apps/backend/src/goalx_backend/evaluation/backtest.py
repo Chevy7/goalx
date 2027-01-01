@@ -80,6 +80,7 @@ from goalx_backend.data.leagues import ERA_TRAJECTORY, LEAGUE_TO_FD
 from goalx_backend.data.pit import EvidenceGrade
 from goalx_backend.data.sale_clock import BEIJING, INPLAY_LEAD_MS, sale_stop_ms
 from goalx_backend.db import utc_now_iso
+from goalx_backend.errors import GoalxError
 from goalx_backend.markets import SELECTIONS, TTG_SELECTIONS
 from goalx_backend.modelling.calibration import (
     CALIBRATION_KINDS,
@@ -1534,8 +1535,10 @@ class _GbmWeek:
     pool: list[tuple[dict[str, float | None], str]]
 
 
-class _WeekFitFailed(Exception):
+class _WeekFitFailed(GoalxError):
     """周拟合失败（样本不足/数值不可辨识）——walk 层计数跳过。"""
+
+    default_http_status = 500
 
 
 def _fit_week_model(

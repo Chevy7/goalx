@@ -75,8 +75,8 @@ def test_migration_v52_idempotent(db: sqlite3.Connection) -> None:
     """v52 幂等：两表就位、genesis L0 落账、重跑零效果（同版本重跑先例）。"""
     from goalx_backend.db import migrate
 
-    assert migrate(db) == 80
-    assert migrate(db) == 80  # 同版本重跑零效果
+    assert migrate(db) == 2
+    assert migrate(db) == 2  # 同版本重跑零效果
     for table in ("contraction_transitions", "contraction_clock_readings"):
         assert (
             db.execute(
@@ -217,9 +217,10 @@ def _seed_bet(
 ) -> None:
     db.execute(
         """
-        INSERT INTO bets (mode, market_kind, stake, created_at, status, payout,
-                          profit, settled_at, strategy_version, clv)
-        VALUES ('paper', 'fixed', 2.0, ?, 'won', 0.0, 0.0, ?, ?, ?)
+        INSERT INTO bets (mode, market_kind, stake_cents, created_at, status,
+                          payout_cents, profit_cents, settled_at,
+                          strategy_version, clv)
+        VALUES ('paper', 'fixed', 200, ?, 'won', 0, 0, ?, ?, ?)
         """,
         (settled_at, settled_at, strategy, clv),
     )
@@ -255,9 +256,10 @@ def test_clv_clock_reading_window_and_face(db: sqlite3.Connection) -> None:
     _seed_bet(db, clv=-0.9, settled_at="2026-07-01T00:00:00+00:00", strategy=None)
     db.execute(
         """
-        INSERT INTO bets (mode, market_kind, stake, created_at, status, payout,
-                          profit, settled_at, strategy_version, clv)
-        VALUES ('live', 'fixed', 2.0, '2026-06-01', 'won', 0.0, 0.0,
+        INSERT INTO bets (mode, market_kind, stake_cents, created_at, status,
+                          payout_cents, profit_cents, settled_at,
+                          strategy_version, clv)
+        VALUES ('live', 'fixed', 200, '2026-06-01', 'won', 0, 0,
                 '2026-07-02T00:00:00+00:00', 'auto-v1', -0.9)
         """
     )
@@ -1258,8 +1260,8 @@ def test_migration_v55_idempotent(db: sqlite3.Connection) -> None:
     """v55 幂等：rescan_signal_events 就位、append-only、重跑零效果。"""
     from goalx_backend.db import migrate
 
-    assert migrate(db) == 80
-    assert migrate(db) == 80  # 同版本重跑零效果
+    assert migrate(db) == 2
+    assert migrate(db) == 2  # 同版本重跑零效果
     assert (
         db.execute(
             "SELECT COUNT(*) c FROM sqlite_master WHERE type='table' AND name=?",

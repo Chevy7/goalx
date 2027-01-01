@@ -694,8 +694,8 @@ def test_venue_routing_wires_kernel_tau_fair_probs_and_velocity_pull(
 
     from fastapi.testclient import TestClient
 
+    from goalx_backend.betting import live_pricing
     from goalx_backend.data import pool as pool_store
-    from goalx_backend.evaluation import live_pricing
     from goalx_backend.main import create_app
     from goalx_backend.modelling.score_matrix import ScoreMatrix
 
@@ -782,8 +782,8 @@ def test_fixture_research_wires_sharp_score_matrix_to_derivatives(
     """get_fixture_research passes sharp score_matrix to ou_90m/to_advance only."""
     from fastapi.testclient import TestClient
 
+    from goalx_backend.betting import live_pricing
     from goalx_backend.data.corpus_store import CorpusStore
-    from goalx_backend.evaluation import live_pricing
     from goalx_backend.main import create_app
     from goalx_backend.modelling.score_matrix import ScoreMatrix
 

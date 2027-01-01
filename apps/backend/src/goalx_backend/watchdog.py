@@ -76,6 +76,7 @@ from loguru import logger
 
 from goalx_backend.config import get_settings
 from goalx_backend.data import ops_alerts
+from goalx_backend.errors import GoalxError
 
 type WatchdogVerdict = Literal[
     "healthy",
@@ -135,8 +136,10 @@ HOLD_NAME = "watchdog.hold"
 _LAUNCH_CMD = ("task", "server")
 
 
-class ProbeError(RuntimeError):
+class ProbeError(GoalxError, RuntimeError):
     """进程枚举失败（pgrep 缺席/非零退出/超时）——fail-closed 零动作。"""
+
+    default_http_status = 503
 
 
 @dataclass(frozen=True)

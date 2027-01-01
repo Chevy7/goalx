@@ -25,6 +25,7 @@ import duckdb
 from goalx_backend import odds_math as om
 from goalx_backend.data import decision_supply, far_rows, news, pit, sale_clock
 from goalx_backend.data.pit import EvidenceGrade
+from goalx_backend.handicap import HandicapLine, InvalidHandicapLineError
 
 DuckCon = duckdb.DuckDBPyConnection
 
@@ -168,7 +169,10 @@ def srct_ah_line_to_kernel(line: object) -> float | None:
     val = _safe_float(line)
     if val is None:
         return None
-    return -val if val != 0.0 else 0.0
+    try:
+        return HandicapLine.from_srct_concede(val).standard_line
+    except InvalidHandicapLineError:
+        return None
 
 
 def _valid_two_way_decimal(a_odds: float | None, b_odds: float | None) -> bool:

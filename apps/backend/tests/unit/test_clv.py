@@ -8,10 +8,10 @@ from datetime import datetime
 import pytest
 
 from goalx_backend import odds_math as om
+from goalx_backend.betting import clv
 from goalx_backend.betting.bets import BetDraft, create_bet_with_legs
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import mapping, quote_evidence
-from goalx_backend.evaluation import clv
 from goalx_backend.models import BetMode, LegInput, SnapshotInput, Tier
 
 KICKOFF = "2026-09-12T19:00:00+00:00"
@@ -70,7 +70,7 @@ def settle_bet(db, bet_id: int, *, status: str = "won") -> None:
     db.execute(
         "UPDATE bets SET purchased = 1, status = ?,"
         " settled_at = '2026-09-12T21:00:00+00:00',"
-        " profit = 10.0 WHERE id = ?",
+        " profit_cents = 1000 WHERE id = ?",
         (status, bet_id),
     )
     db.commit()

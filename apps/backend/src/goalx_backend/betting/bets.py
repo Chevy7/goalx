@@ -16,6 +16,7 @@ from goalx_backend.betting.snapshot import build_ev_snapshot
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import quote_evidence
 from goalx_backend.db import atomic, utc_now_iso
+from goalx_backend.errors import GoalxError
 from goalx_backend.markets import max_parlay_legs_for_markets
 from goalx_backend.modelling import calibrated
 from goalx_backend.models import (
@@ -59,25 +60,37 @@ def is_official_paper(row: sqlite3.Row) -> bool:
     )
 
 
-class SameFixtureParlayError(ValueError):
+class SameFixtureParlayError(GoalxError, ValueError):
     """竞彩禁止同场串关（研究 01）。"""
 
+    default_error_code = "SAME_FIXTURE_PARLAY"
+    default_http_status = 400
 
-class BetEligibilityError(ValueError):
+
+class BetEligibilityError(GoalxError, ValueError):
     """had 选择/锁定不满足服务端共享证据资格（票 36；界面禁用不替代本判定）。"""
 
+    default_error_code = "BET_ELIGIBILITY_ERROR"
+    default_http_status = 400
 
-class ReceiptConflictError(ValueError):
+
+class ReceiptConflictError(GoalxError, ValueError):
     """执行回执冲突：重复回录、已购注弃单或已结注回录（HTTP 409）。"""
 
+    default_error_code = "RECEIPT_CONFLICT"
+    default_http_status = 409
 
-class IntentConflictError(Exception):
+
+class IntentConflictError(GoalxError):
     """
     同 client_request_id 已绑定不同提交意图（票 09）。
 
     域层重放判定（预检与 UNIQUE 竞态两路）发现既有注指纹与本次提交指纹
     不符时抛出；HTTP 层映射 409 并以 detail() 附原注摘要。
     """
+
+    default_error_code = "INTENT_CONFLICT"
+    default_http_status = 409
 
     def __init__(self, bet_id: int, mode: str, stake: float) -> None:
         self.bet_id = bet_id
@@ -177,7 +190,7 @@ class ActualTerms(BaseModel):
     leg_odds: list[ActualLegOdds] = Field(default_factory=list)
 
 
-class PriceMismatchError(ValueError):
+class PriceMismatchError(GoalxError, ValueError):
     """
     纸面价与服务器当前有效报价不一致（票 04 裁决①：返回新价要求确认）。
 
@@ -185,6 +198,9 @@ class PriceMismatchError(ValueError):
     客户端确认后按 server_odds 重提（或显式 allow_manual_price 走研究
     假设类）。
     """
+
+    default_error_code = "PRICE_MISMATCH"
+    default_http_status = 409
 
     def __init__(self, current_quotes: list[LegQuoteView]) -> None:
         self.current_quotes = current_quotes
@@ -467,6 +483,10 @@ def create_bet_with_legs(
                 raise
             return existing
         for leg in legs_to_store:
+            if fx_store.get_fixture(conn, leg.fixture_id) is None:
+                raise sqlite3.IntegrityError(
+                    f"FOREIGN KEY constraint failed: fixture_id={leg.fixture_id}"
+                )
             bt_store.add_leg(conn, bet, leg)
         if draft.mode is BetMode.PAPER:
             _record_discovery_stages(conn, bet, legs_to_store, recorded_at=discovery_at)

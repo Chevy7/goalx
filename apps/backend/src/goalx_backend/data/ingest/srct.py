@@ -62,6 +62,7 @@ from goalx_backend.data.leagues import (
     scope_label_of,
 )
 from goalx_backend.db import utc_now_iso
+from goalx_backend.errors import GoalxError
 from goalx_backend.rate_limit import (
     PRIORITY_BACKFILL,
     PriorityTokenBucket,
@@ -243,12 +244,16 @@ def _js_array_rows(text: str, name: str) -> list[str] | None:
     return re.findall(r'"([^"]*)"', block.group(1))
 
 
-class SrctContentError(Exception):
+class SrctContentError(GoalxError):
     """内容判别失败（伪 200/标记缺失）——确定性坏响应，不退避重试。"""
 
+    default_http_status = 502
 
-class NightStop(Exception):
+
+class NightStop(GoalxError):
     """夜班停机信号（预算触顶/熔断）——进度已落库，次夜断点续传。"""
+
+    default_http_status = 503
 
     reason: str = "night_stop"
 
@@ -1901,6 +1906,7 @@ def reparse_day_pages(store: CorpusStore) -> dict[str, int]:
             SRCT_PROVIDER,
             DAY_DATASET,
             [_bronze_row(key, DAY_DATASET, _page_sha(page), utc_now_iso(), fresh)],
+            shard_monthly=True,
         )
         counts["reparsed"] += 1
     if counts["stale"]:
@@ -1951,6 +1957,7 @@ def _bronze_append(
         SRCT_PROVIDER,
         dataset,
         [_bronze_row(key, dataset, _page_sha(page), fetched_at, payload)],
+        shard_monthly=True,
     )
     stats.parsed_ok += 1
     if dataset == STATS_DATASET and payload.get("has_xg"):
@@ -2266,7 +2273,7 @@ def backfill_detail_lineups(
     def _flush(pending: list[dict[str, object]]) -> None:
         if not pending:
             return
-        store.append_bronze(SRCT_PROVIDER, DETAIL_DATASET, pending)
+        store.append_bronze(SRCT_PROVIDER, DETAIL_DATASET, pending, shard_monthly=True)
         tally["appended"] += len(pending)
 
     pending: list[dict[str, object]] = []
@@ -2860,6 +2867,7 @@ def _recollect_page(
             SRCT_PROVIDER,
             ODDS_DATASET,
             [_bronze_row(sid, ODDS_DATASET, _page_sha(page), utc_now_iso(), payload)],
+            shard_monthly=True,
         )
     return RecollectResult(
         sid=sid,
@@ -2932,6 +2940,7 @@ def _recollect_held(
                     payload,
                 )
             ],
+            shard_monthly=True,
         )
         out[index] = RecollectResult(
             sid=sid,

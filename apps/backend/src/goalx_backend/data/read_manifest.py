@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from goalx_backend.db import utc_now_iso
+from goalx_backend.errors import GoalxError
 
 __all__ = [
     "CHUNK_BYTES",
@@ -73,7 +74,7 @@ KIND_PREFIX = "prefix"
 DRIFT_NOTE = "deferred_input_drift"
 
 
-class InputDrift(RuntimeError):
+class InputDrift(GoalxError, RuntimeError):
     """
     构建期间上游更新：输入在「读前清单」与「读后复核」之间变了。
 
@@ -81,6 +82,8 @@ class InputDrift(RuntimeError):
     ``detail``=逐输入的差异（人读的一句话）；``changes``=机器可读的逐项清单。
     子进程里的构建器抛出后要穿过 spawn 回到父进程——只用可 pickle 的简单属性。
     """
+
+    default_http_status = 409
 
     def __init__(
         self, detail: str, *, changes: dict[str, list[str]] | None = None

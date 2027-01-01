@@ -40,6 +40,8 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
 
+from goalx_backend.errors import GoalxError
+
 # 状态生命周期（票面裁定：active → review_due → archived）
 LESSON_STATUSES: tuple[str, ...] = ("active", "review_due", "archived")
 # 置信档位（账本语言：高/中/低；置信翻转=人改）
@@ -58,8 +60,10 @@ _EVIDENCE_LEDGER_ENTRY_RE = re.compile(r"^edge-ledger (E-\d{2})$")
 _EVIDENCE_REPORT_RE = re.compile(r"^report:(.+)$")
 
 
-class LessonFormatError(ValueError):
+class LessonFormatError(GoalxError, ValueError):
     """受控条目格式破损（缺字段/坏值/坏 frontmatter）——晨检与加载路径显式上抛。"""
+
+    default_http_status = 422
 
 
 @dataclass(frozen=True)

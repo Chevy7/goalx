@@ -36,7 +36,7 @@ from goalx_backend.data.reconcile import (
     record_reconciliation_run,
     upsert_source_coverage,
 )
-from goalx_backend.modelling.team_align import NameIndex, normalize_team_name
+from goalx_backend.data.team_aliases import NameIndex, normalize_team_name
 
 SOURCE = "openfootball"
 PARSE_VERSION = "openfootball_v1"
@@ -328,19 +328,18 @@ def cross_check_fdhist(
     return report
 
 
-def rs_hist_rows(
-    conn: sqlite3.Connection, competition: str, season: str
-) -> list[sqlite3.Row]:
-    """该联赛该季的 hist 行（比分 + 队名；SQL 归 data 域本文件）。"""
-    return conn.execute(
-        """
-        SELECT match_date, home_team, away_team, fthg, ftag
-        FROM hist_matches
-        WHERE competition = ? AND season = ?
-        ORDER BY match_date
-        """,
-        (competition, season),
-    ).fetchall()
+def rs_hist_rows(conn: sqlite3.Connection, competition: str, season: str) -> list[Any]:
+    """该联赛该季的 hist 行（比分 + 队名；Parquet 银层读口）。"""
+    from goalx_backend.data.results import HistRow, hist_all_dicts  # noqa: PLC0415
+
+    cols = ("match_date", "home_team", "away_team", "fthg", "ftag")
+    matched = [
+        r
+        for r in hist_all_dicts(conn)
+        if r.get("competition") == competition and r.get("season") == season
+    ]
+    matched.sort(key=lambda r: str(r.get("match_date", "")))
+    return [HistRow(cols, tuple(r.get(c) for c in cols)) for r in matched]
 
 
 def _compare_season(

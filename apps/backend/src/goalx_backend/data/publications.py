@@ -36,7 +36,7 @@ from goalx_backend.data.corpus_store import (
     CorpusStore,
 )
 from goalx_backend.data.ingest.jc import JC_PROVIDER, SP_DATASET
-from goalx_backend.db import utc_now_iso
+from goalx_backend.db import table_exists, utc_now_iso
 
 #: 源T provider 名（=ingest/srct.SRCT_PROVIDER；本模块不 import ingest 取数层）
 SRCT_PROVIDER = "srct"
@@ -423,6 +423,12 @@ def _league_coverage(
 
 def _understat(conn: sqlite3.Connection, duck_con: DuckCon | None) -> dict[str, object]:
     """最后成功日、失败类别（source_coverage 最新态）与受影响完场数。"""
+    if not table_exists(conn, "understat_sync_runs"):
+        return {
+            "last_success_at": None,
+            "statuses": {},
+            "affected_finished_matches": 0,
+        }
     last = conn.execute(
         """
         SELECT max(observed_at) FROM understat_sync_runs

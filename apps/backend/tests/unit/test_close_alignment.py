@@ -49,8 +49,11 @@ def make_duck() -> duckdb.DuckDBPyConnection:
 
 
 def make_research() -> sqlite3.Connection:
-    """内存研究库（v1+v2 迁移齐）。"""
+    """内存研究库（测试夹具补齐已退役归档表）。"""
+    from apps.backend.tests.conftest import seed_retired_archive_tables
+
     conn = db.connect_research(":memory:")
+    seed_retired_archive_tables(conn, ("book_close_alignment", "book_close_state"))
     return conn
 
 
@@ -118,35 +121,14 @@ def face_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
 def test_research_v2_creates_tables_idempotent() -> None:
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
-    # 链长随研究库迁移增长（票 05 v2 / 票 07 v3 / 票 08 v4-v6）；本表
-    # 形状自 v2 不变——钉链长不钉裸号（跨票并行同链的合并语义）
-    from goalx_backend import migrations as _migrations
-
-    assert db.migrate_research(conn) == _migrations.RESEARCH_MIGRATIONS[-1][0]
-    assert (
-        db.migrate_research(conn) == _migrations.RESEARCH_MIGRATIONS[-1][0]
-    )  # 幂等重跑
+    assert db.migrate_research(conn) == 2
+    assert db.migrate_research(conn) == 2  # 幂等重跑
     tables = {
         r["name"]
         for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
     }
-    assert {"book_close_alignment", "book_close_state"} <= tables
-    cols = {r["name"] for r in conn.execute("PRAGMA table_info(book_close_alignment)")}
-    # 收盘三元组 + 最后更新时刻（published_at）+ PIT 追溯列（kickoff/
-    # observed_at）+ 面定位列（league/season）
-    assert {
-        "sid",
-        "bookmaker_id",
-        "league",
-        "season",
-        "kickoff_utc",
-        "odds_home",
-        "odds_draw",
-        "odds_away",
-        "published_at",
-        "observed_at",
-        "built_at",
-    } == cols
+    # v4 Ticket 05 (Ex-C5): retired archive tables are omitted in Schema v2.
+    assert {"book_close_alignment", "book_close_state"}.isdisjoint(tables)
     conn.close()
 
 

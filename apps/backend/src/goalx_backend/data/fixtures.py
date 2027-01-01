@@ -949,6 +949,23 @@ def sale_window_anchor_for(conn: sqlite3.Connection, at: str) -> str | None:
     return sale_window_anchor(conn, beijing_day(at))
 
 
+def on_sale_kickoffs(conn: sqlite3.Connection) -> list[str]:
+    """Return distinct ``kickoff_utc`` values for currently on-sale fixtures."""
+    rows = conn.execute(
+        """
+        SELECT DISTINCT f.kickoff_utc
+        FROM fixtures f
+        JOIN sale_statuses s ON s.fixture_id = f.id
+        WHERE s.sale_state = 'on_sale'
+          AND s.observed_at = (
+              SELECT MAX(s2.observed_at) FROM sale_statuses s2
+              WHERE s2.fixture_id = f.id
+          )
+        """
+    ).fetchall()
+    return [str(r[0]) for r in rows]
+
+
 def sale_window_phase(at: str, *, anchor: str | None = None) -> str:
     """
     时刻的每日销售窗相位：``pre_open | in_window | post_close``。

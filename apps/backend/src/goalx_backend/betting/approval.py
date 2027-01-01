@@ -18,11 +18,12 @@ from goalx_backend.data import jc_menu
 from goalx_backend.data.decision_supply import menu_receipt
 from goalx_backend.data.selection import LegRef
 from goalx_backend.db import read_revision
+from goalx_backend.errors import GoalxError
 from goalx_backend.modelling import calibrated
 from goalx_backend.models import BetMode, LegInput
 
 
-class RepriceRequired(ValueError):
+class RepriceRequired(GoalxError, ValueError):
     """A proposal cannot be reused following a change or lapse of evidence."""
 
 

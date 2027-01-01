@@ -37,13 +37,14 @@ tasks:
       - uv run --no-sync tach check {{.CLI_ARGS}}
 
   lint:
-    desc: Ruff lint + tach architecture boundary check (ADR-0008)
+    desc: Ruff lint + tach architecture boundary check + package hygiene
     preconditions:
       - sh: 'test -f "{{.VENV_PYTHON}}"'
         msg: Python environment is missing; run task python-install explicitly.
     cmds:
       - uv run --no-sync ruff check . {{.CLI_ARGS}}
       - uv run --no-sync tach check
+      - uv run --no-sync python tooling/quality/package_hygiene.py
 
   fmt:
     desc: Ruff format (write)
@@ -213,6 +214,7 @@ tasks:
         msg: Python environment is missing; run task python-install explicitly.
     cmds:
       - uv run --no-sync python -m tooling.agent_harness.validate {{.CLI_ARGS}}
+      - uv run --no-sync python tooling/quality/package_hygiene.py
 
   harness-test:
     desc: Run GoalX Agent Harness unit tests

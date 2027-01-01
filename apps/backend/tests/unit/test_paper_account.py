@@ -121,7 +121,10 @@ def _settle(
     settled_at: str,
 ) -> None:
     stake = float(
-        db.execute("SELECT stake FROM bets WHERE id=?", (bet_id,)).fetchone()["stake"]
+        db.execute(
+            "SELECT ROUND(stake_cents / 100.0, 2) AS stake FROM bets WHERE id=?",
+            (bet_id,),
+        ).fetchone()["stake"]
     )
     bt_store.save_settlement(
         db,
@@ -361,14 +364,14 @@ def _bulk_single(
 ) -> None:
     """直插一条单腿 paper 注（读面测试的批量种子，绕过建注幂等键）。"""
     db.execute(
-        "INSERT INTO bets (mode, market_kind, stake, created_at, status,"
-        " payout, profit, settled_at)"
-        " VALUES ('paper', 'fixed', 2.0, '2026-11-08T10:00:00+00:00', ?,"
+        "INSERT INTO bets (mode, market_kind, stake_cents, created_at, status,"
+        " payout_cents, profit_cents, settled_at)"
+        " VALUES ('paper', 'fixed', 200, '2026-11-08T10:00:00+00:00', ?,"
         " ?, ?, ?)",
         (
             status,
-            4.0 if settled else None,
-            2.0 if settled else None,
+            400 if settled else None,
+            200 if settled else None,
             "2026-11-09T10:00:00+00:00" if settled else None,
         ),
     )
@@ -393,8 +396,8 @@ def test_sample_sufficient_excludes_partial_correction_rows(
     fid_c = _fixture(db, "辰", 22)
     _bulk_single(db, fid_c, status="won", settled=True)
     db.execute(
-        "INSERT INTO bets (mode, market_kind, stake, created_at, status)"
-        " VALUES ('paper', 'fixed', 2.0, '2026-11-08T10:00:00+00:00', 'partial')"
+        "INSERT INTO bets (mode, market_kind, stake_cents, created_at, status)"
+        " VALUES ('paper', 'fixed', 200, '2026-11-08T10:00:00+00:00', 'partial')"
     )
     partial_id = int(db.execute("SELECT last_insert_rowid() AS id").fetchone()["id"])
     db.executemany(
@@ -513,18 +516,18 @@ def _probe_bet(
     settled = status != "open"
     db.execute(
         """
-        INSERT INTO bets (mode, market_kind, stake, placed_at, created_at, status,
-                          payout, profit, settled_at, strategy_version, edge_source,
-                          clv, snap_ev_model)
-        VALUES (?, 'fixed', 2.0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO bets (mode, market_kind, stake_cents, placed_at, created_at,
+                          status, payout_cents, profit_cents, settled_at,
+                          strategy_version, edge_source, clv, snap_ev_model)
+        VALUES (?, 'fixed', 200, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             mode,
             placed,
             placed,
             status,
-            4.0 if settled else None,
-            2.0 if settled else None,
+            400 if settled else None,
+            200 if settled else None,
             "2026-11-09T10:00:00+00:00" if settled else None,
             strategy,
             source,
@@ -598,8 +601,8 @@ def test_probe_clv_reading_population_discipline(
     _probe_bet(db, clv=None, status="open", tag="戊")  # 未结算
     # 无腿池形态注（彩池探针不走 CLV 仪器面）
     db.execute(
-        "INSERT INTO bets (mode, market_kind, stake, created_at, status,"
-        " settled_at, strategy_version) VALUES ('paper', 'pool', 2.0,"
+        "INSERT INTO bets (mode, market_kind, stake_cents, created_at, status,"
+        " settled_at, strategy_version) VALUES ('paper', 'pool', 200,"
         " '2026-11-08T12:00:00+00:00', 'won', '2026-11-09T10:00:00+00:00',"
         " 'auto-v2')"
     )
@@ -678,10 +681,11 @@ def test_probe_clv_reading_odds_bands_and_parity_note(
     fixture_b = _kickoff_fixture(db, "壬", "2026-11-08T17:00:00+00:00")
     db.execute(
         """
-        INSERT INTO bets (mode, market_kind, stake, created_at, status, payout,
-                          profit, settled_at, strategy_version, edge_source, clv)
-        VALUES ('paper', 'fixed', 2.0, '2026-11-08T12:00:00+00:00', 'won', 8.0,
-                6.0, '2026-11-09T10:00:00+00:00', 'auto-v2',
+        INSERT INTO bets (mode, market_kind, stake_cents, created_at, status,
+                          payout_cents, profit_cents, settled_at,
+                          strategy_version, edge_source, clv)
+        VALUES ('paper', 'fixed', 200, '2026-11-08T12:00:00+00:00', 'won', 800,
+                600, '2026-11-09T10:00:00+00:00', 'auto-v2',
                 'calibration_probe', 0.03)
         """
     )

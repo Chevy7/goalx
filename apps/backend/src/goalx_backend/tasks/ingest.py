@@ -193,23 +193,12 @@ def _has_closing_fixture(
     """True if any on-sale fixture is within ``horizon_minutes`` of SaleStop."""
     from goalx_backend.data import sale_clock  # noqa: PLC0415
 
-    rows = conn.execute(
-        """
-        SELECT DISTINCT f.kickoff_utc
-        FROM fixtures f
-        JOIN sale_statuses s ON s.fixture_id = f.id
-        WHERE s.sale_state = 'on_sale'
-          AND s.observed_at = (
-              SELECT MAX(s2.observed_at) FROM sale_statuses s2
-              WHERE s2.fixture_id = f.id
-          )
-        """
-    ).fetchall()
+    kickoffs = fx_store.on_sale_kickoffs(conn)
     now_ms = int(now_utc.timestamp() * 1000)
     horizon_ms = horizon_minutes * 60 * 1000
-    for row in rows:
+    for ko_raw in kickoffs:
         try:
-            ko = datetime.fromisoformat(str(row[0]).replace("Z", "+00:00"))
+            ko = datetime.fromisoformat(ko_raw.replace("Z", "+00:00"))
         except ValueError:
             continue
         if ko.tzinfo is None:
@@ -308,6 +297,19 @@ def _isolated_anchor_pull(
     except (oddsapi.CreditBudgetExceeded, httpx.HTTPError) as exc:
         logger.warning("anchor pull {} failed (leg degraded): {}", anchor, exc)
         return oddsapi.OddsIngestStats()
+
+
+def compact_silver(*, today_utc: date | None = None) -> dict[str, object]:
+    """Atomically compact completed ``obs_date < today_utc`` Silver partitions."""
+    from goalx_backend.data import silver_compaction  # noqa: PLC0415
+
+    settings = pkg_attr("get_settings", get_settings)()
+    store = CorpusStore(settings.corpus_root)
+    try:
+        report = silver_compaction.compact_silver_partitions(store, today_utc=today_utc)
+        return report.as_dict()
+    finally:
+        store.close()
 
 
 def srcb_collect() -> dict[str, object]:

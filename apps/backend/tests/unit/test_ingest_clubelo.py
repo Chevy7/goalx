@@ -11,6 +11,14 @@ import pytest
 from goalx_backend.config import Settings
 from goalx_backend.data.ingest import clubelo
 
+
+@pytest.fixture(autouse=True)
+def _seed_retired_elo_table(db: sqlite3.Connection) -> None:
+    from apps.backend.tests.conftest import seed_retired_archive_tables
+
+    seed_retired_archive_tables(db, ("elo_ratings",))
+
+
 SNAPSHOT_CSV = (
     "Club,Country,Level,Elo,From,To\n"
     "Arsenal,England,1,2012.3,2026-09-20,2026-09-25\n"

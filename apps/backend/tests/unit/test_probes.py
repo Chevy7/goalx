@@ -167,7 +167,8 @@ def _seed_positive_ev_boards(db: sqlite3.Connection, fixture_id: int) -> None:
 def _v2_rows(db: sqlite3.Connection) -> list[sqlite3.Row]:
     return db.execute(
         """
-        SELECT b.id, b.stake, b.edge_source, b.clv, l.market_code, l.locked_odds
+        SELECT b.id, ROUND(b.stake_cents / 100.0, 2) AS stake, b.edge_source,
+               b.clv, l.market_code, l.locked_odds
         FROM bets b JOIN bet_legs l ON l.bet_id = b.id
         WHERE b.strategy_version = 'auto-v2'
         ORDER BY b.id
@@ -604,7 +605,8 @@ def test_pool_budget_gate_skips_when_exhausted(
     assert capped["slips"] == 0
     # 已落组合恰 ¥2；帽余量读数（当业务日）与帽口径一致
     stake = db.execute(
-        "SELECT COALESCE(SUM(c.stake), 0) AS s FROM combinations c"
+        "SELECT ROUND(COALESCE(SUM(c.stake_cents), 0) / 100.0, 2) AS s "
+        "FROM combinations c"
         " JOIN bet_slips s2 ON s2.id = c.slip_id WHERE s2.source = 'auto-v2'"
     ).fetchone()["s"]
     assert stake == 2.0
@@ -627,9 +629,9 @@ def test_pool_stake_today_filters_business_date(db: sqlite3.Connection) -> None:
         )
         slip = db.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
         db.execute(
-            "INSERT INTO combinations (slip_id, seq, stake, selections)"
+            "INSERT INTO combinations (slip_id, seq, stake_cents, selections)"
             " VALUES (?, 0, ?, '[]')",
-            (slip, stake),
+            (slip, round(stake * 100)),
         )
     db.commit()
     assert probes._pool_stake_today(db, "auto-v2", BUSINESS_DATE) == 4.0
@@ -687,10 +689,11 @@ def test_edge_source_clv_se_clusters_by_fixture(db: sqlite3.Connection) -> None:
     for fixture, clv in ((fixture_a, 0.03), (fixture_b, 0.01)):
         for _ in range(25):
             db.execute(
-                "INSERT INTO bets (mode, market_kind, stake, created_at, status,"
-                " payout, profit, settled_at, strategy_version, edge_source, clv)"
-                " VALUES ('paper', 'fixed', 2.0, '2026-11-09T12:00:00+00:00',"
-                " 'won', 4.0, 2.0, '2026-11-09T13:00:00+00:00', 'auto-v2',"
+                "INSERT INTO bets (mode, market_kind, stake_cents, created_at, status,"
+                " payout_cents, profit_cents, settled_at, strategy_version,"
+                " edge_source, clv)"
+                " VALUES ('paper', 'fixed', 200, '2026-11-09T12:00:00+00:00',"
+                " 'won', 400, 200, '2026-11-09T13:00:00+00:00', 'auto-v2',"
                 " 'calibration_probe', ?)",
                 (clv,),
             )
@@ -717,8 +720,8 @@ def test_edge_source_clv_se_clusters_by_fixture(db: sqlite3.Connection) -> None:
 def test_migration_v46_idempotent(db: sqlite3.Connection) -> None:
     from goalx_backend.db import migrate
 
-    assert migrate(db) == 80
-    assert migrate(db) == 80
+    assert migrate(db) == 2
+    assert migrate(db) == 2
     cols = {row["name"] for row in db.execute("PRAGMA table_info(bets)").fetchall()}
     assert {"edge_source", "clv"} <= cols
     run_cols = {

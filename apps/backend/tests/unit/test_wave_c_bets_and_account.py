@@ -35,11 +35,11 @@ def test_bet_leg_view_enriches_match_code_and_teams_plus_slippage_clv(
         db.execute(
             """
             INSERT INTO bets (
-                mode, market_kind, purchased, decision_stage, stake,
-                status, profit, settled_at, created_at, clv
+                mode, market_kind, purchased, decision_stage, stake_cents,
+                status, profit_cents, settled_at, created_at, clv
             ) VALUES (
-                'paper', 'fixed', 1, 'locked_paper', 100.0,
-                'won', 120.0, ?, ?, 0.04
+                'paper', 'fixed', 1, 'locked_paper', 10000,
+                'won', 12000, ?, ?, 0.04
             )
             """,
             (now, now),
@@ -58,8 +58,8 @@ def test_bet_leg_view_enriches_match_code_and_teams_plus_slippage_clv(
         """
         INSERT INTO bet_execution_receipts (
             bet_id, outcome, decision_joint_odds, terminal_odds,
-            slippage_odds, slippage_ev_delta, bankroll_delta, recorded_at
-        ) VALUES (?, 'purchased', 2.20, 2.10, -0.10, -0.05, 0.0, ?)
+            slippage_odds, slippage_ev_delta, bankroll_delta_cents, recorded_at
+        ) VALUES (?, 'purchased', 2.20, 2.10, -0.10, -0.05, 0, ?)
         """,
         (bet_id, now),
     )

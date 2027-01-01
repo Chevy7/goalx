@@ -404,7 +404,10 @@ def test_correction_does_not_silently_repair_legacy_rule_errors(
         db, [DrawResultInput(fixture_id=fixture, home_goals=2, away_goals=0)]
     )
     run_settlement(db)
-    db.execute("UPDATE bets SET status='void', payout=10, profit=0 WHERE id=?", (bet,))
+    db.execute(
+        "UPDATE bets SET status='void', payout_cents=1000, profit_cents=0 WHERE id=?",
+        (bet,),
+    )
     db.commit()
     before = list(db.iterdump())
     with pytest.raises(ValueError, match="audit-ledger"):
@@ -551,9 +554,9 @@ def test_same_key_race_returns_existing_bet(
             "SELECT 1 FROM bets WHERE client_request_id = ?", ("race-key-1",)
         ).fetchone():
             conn.execute(
-                "INSERT INTO bets (mode, market_kind, stake, created_at,"
+                "INSERT INTO bets (mode, market_kind, stake_cents, created_at,"
                 " client_request_id) VALUES"
-                " ('live', 'fixed', 10, '2026-11-04T00:00:00+00:00', 'race-key-1')"
+                " ('live', 'fixed', 1000, '2026-11-04T00:00:00+00:00', 'race-key-1')"
             )
         return original_create(conn, *args, **kwargs)  # type: ignore[arg-type]
 
@@ -594,9 +597,9 @@ def test_same_key_race_intent_conflict_raises(
             "SELECT 1 FROM bets WHERE client_request_id = ?", ("race-key-2",)
         ).fetchone():
             conn.execute(
-                "INSERT INTO bets (mode, market_kind, stake, created_at,"
+                "INSERT INTO bets (mode, market_kind, stake_cents, created_at,"
                 " client_request_id, intent_fingerprint) VALUES"
-                " ('live', 'fixed', 200, '2026-11-04T00:00:00+00:00',"
+                " ('live', 'fixed', 20000, '2026-11-04T00:00:00+00:00',"
                 " 'race-key-2', ?)",
                 (raced_fp,),
             )

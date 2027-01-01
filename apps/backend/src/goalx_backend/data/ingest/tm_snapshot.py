@@ -61,6 +61,7 @@ from tenacity import (
 
 from goalx_backend.data.ingest.shell import CHROME_129_UA
 from goalx_backend.db import utc_now_iso
+from goalx_backend.errors import GoalxError
 from goalx_backend.rate_limit import (
     RateSpec,
     SlidingWindowLimiter,
@@ -86,8 +87,10 @@ HTTP_OK = 200
 HTTP_SERVER_ERROR = 500
 
 
-class SnapshotUrlError(Exception):
+class SnapshotUrlError(GoalxError):
     """下载 URL 失效/非 200（URL 与状态码入消息，可定位重下）。"""
+
+    default_http_status = 400
 
     def __init__(self, url: str, status_code: int) -> None:
         self.url = url
@@ -98,12 +101,16 @@ class SnapshotUrlError(Exception):
         )
 
 
-class SnapshotValidationError(Exception):
+class SnapshotValidationError(GoalxError):
     """校验失败（行数窗/冻结日期/表头漂移；含表名与期望 vs 实得）。"""
 
+    default_http_status = 422
 
-class _SnapshotTransientStatus(Exception):
+
+class _SnapshotTransientStatus(GoalxError):
     """5xx 瞬态（走 tenacity 重试；耗尽后折算 SnapshotUrlError）。"""
+
+    default_http_status = 503
 
     def __init__(self, url: str, status_code: int) -> None:
         self.url = url

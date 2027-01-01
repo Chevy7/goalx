@@ -800,6 +800,20 @@ _WEATHER_SYNC = DatasetSpec(
     catchup=False,
 )
 
+_SILVER_COMPACT = DatasetSpec(
+    name="compact-silver",
+    cron="40 4 * * *",
+    task=tasks.compact_silver,
+    cli_help=(
+        "Polars 高频银层历史日分区原子 Compaction"
+        "（仅合并 obs_date < today_utc 多碎片分区）"
+    ),
+    flow_help=("每日低谷对历史高频银层日分区执行 Polars Zstd 原子合并并刷新视图代数。"),
+    heavy=True,
+    resume=True,
+    catchup=True,
+)
+
 #: 注册面（Wave A 新增 4 条：srct-deep-silver / polymarket-shadow / fotmob / weather）
 #: 单 cron 定拍数据集；组合面/双 cron 另见 flows/schedules
 DATASETS: tuple[DatasetSpec, ...] = (
@@ -838,6 +852,7 @@ DATASETS: tuple[DatasetSpec, ...] = (
     _POLYMARKET_SHADOW,
     _FOTMOB_SYNC,
     _WEATHER_SYNC,
+    _SILVER_COMPACT,
 )
 
 

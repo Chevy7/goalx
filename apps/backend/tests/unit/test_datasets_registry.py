@@ -82,6 +82,7 @@ _RECORD_NAMES = (
     "polymarket-shadow",
     "fotmob-sync",
     "weather-sync",
+    "compact-silver",
 )
 
 
@@ -173,6 +174,7 @@ def test_registry_pinned_to_full_batch() -> None:  # noqa: PLR0915 全量钉测�
         "polymarket-shadow",
         "fotmob-sync",
         "weather-sync",
+        "compact-silver",
     ]
     assert by_name["eu-odds-closing"].cli_command == "closing-snapshot"
     assert {name for name in _RECORD_NAMES if not by_name[name].cli} == {
@@ -294,6 +296,7 @@ def test_schedules_serve_list_pinned_golden() -> None:
         "polymarket-shadow": "*/15 * * * *",
         "fotmob-sync": "25 11,17,21 * * *",
         "weather-sync": "20 11,17,21 * * *",
+        "compact-silver": "40 4 * * *",
     }
 
 

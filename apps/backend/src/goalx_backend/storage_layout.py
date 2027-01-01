@@ -23,6 +23,8 @@ from urllib.parse import quote
 
 from loguru import logger
 
+from goalx_backend.errors import GoalxError
+
 if TYPE_CHECKING:
     from goalx_backend.config import Settings
 
@@ -48,8 +50,10 @@ _SQLITE_LOCK_TIMEOUT_SECONDS: Final[float] = 0.05
 _SQLITE_BUSY_TIMEOUT_MS: Final[int] = 15_000
 
 
-class UnsupportedHistoricalSchemaVersionError(RuntimeError):
+class UnsupportedHistoricalSchemaVersionError(GoalxError, RuntimeError):
     """Raised when an existing SQLite DB is at a retired pre-baseline version."""
+
+    default_http_status = 500
 
     def __init__(self, *, current_version: int, required_version: int) -> None:
         self.current_version = current_version

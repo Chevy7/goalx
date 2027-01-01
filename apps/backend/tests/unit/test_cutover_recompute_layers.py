@@ -423,7 +423,8 @@ def test_production_run_without_a_fold_ledger_is_a_named_gap(
     old = sqlite3.connect(legacy)
     try:
         old.execute("DROP TABLE backtest_folds")
-        old.execute("DELETE FROM schema_migrations WHERE version = 13")
+        old.execute("DELETE FROM schema_migrations")
+        old.execute("PRAGMA user_version = 0")
         old.commit()
     finally:
         old.close()

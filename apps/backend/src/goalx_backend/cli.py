@@ -75,8 +75,8 @@ from goalx_backend import (
     ops_deploy,
     run_fingerprint,
     storage_backup,
+    storage_cutover,
     storage_layout,
-    storage_migration_v2,
     tasks,
     watchdog,
 )
@@ -1580,7 +1580,7 @@ def _cmd_migrate_storage_v2(args: argparse.Namespace) -> None:
         lake_root=corpus_root,
         backup_dir=settings.backup_dir,
     )
-    sources = storage_migration_v2.LegacySources(
+    sources = storage_cutover.LegacySources(
         ops_db_path=ops_db,
         research_db_path=research_db,
         checkpoint_db_path=checkpoint_db,
@@ -1588,7 +1588,7 @@ def _cmd_migrate_storage_v2(args: argparse.Namespace) -> None:
     repo_root = Path(__file__).resolve().parents[4]
     dry_run = not bool(args.yes)
     try:
-        report = storage_migration_v2.migrate_storage_v2(
+        report = storage_cutover.migrate_storage_v2(
             layout,
             sources,
             dry_run=dry_run,
@@ -1596,7 +1596,7 @@ def _cmd_migrate_storage_v2(args: argparse.Namespace) -> None:
             repo_root=repo_root,
         )
     except (
-        storage_migration_v2.StorageMigrationError,
+        storage_cutover.StorageMigrationError,
         OSError,
         sqlite3.Error,
         ValueError,
@@ -1736,13 +1736,13 @@ def _cmd_ops_relocate_rag_embeddings(args: argparse.Namespace) -> None:
     repo_root = Path(__file__).resolve().parents[4]
     dry_run = not bool(args.yes)
     try:
-        report = storage_migration_v2.relocate_rag_embeddings(
+        report = storage_cutover.relocate_rag_embeddings(
             layout,
             dry_run=dry_run,
             repo_root=repo_root,
         )
     except (
-        storage_migration_v2.StorageMigrationError,
+        storage_cutover.StorageMigrationError,
         OSError,
         sqlite3.Error,
         ValueError,

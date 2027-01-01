@@ -262,14 +262,14 @@ def _pool_stake_today(
     """某 source 当业务日已落池票组合金额（帽余量计算；日期下推 SQL）。"""
     row = conn.execute(
         """
-        SELECT COALESCE(SUM(c.stake), 0) AS stake
+        SELECT COALESCE(SUM(c.stake_cents), 0) AS stake_cents
         FROM bet_slips s JOIN combinations c ON c.slip_id = s.id
         WHERE s.source = ?
           AND substr(datetime(s.placed_at, '+8 hours'), 1, 10) = ?
         """,
         (source, business_date),
     ).fetchone()
-    return float(row["stake"]) if row is not None else 0.0
+    return float(int(row["stake_cents"]) / 100.0) if row is not None else 0.0
 
 
 def run_auto_v2(

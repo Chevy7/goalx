@@ -31,6 +31,7 @@ import sqlite3
 from enum import StrEnum
 
 from goalx_backend.db import atomic, utc_now_iso
+from goalx_backend.errors import GoalxError
 
 
 class HypothesisState(StrEnum):
@@ -64,20 +65,27 @@ def transition_allowed(from_state: HypothesisState, to_state: HypothesisState) -
     return (from_state, to_state) in _ALLOWED_TRANSITIONS
 
 
-class InvalidTransition(ValueError):
+class HypothesisInvalidTransitionError(GoalxError, ValueError):
     """非法状态转移（谓词拒绝或终态哨拦截；转移零写入）。"""
 
 
-class InvalidRegistration(ValueError):
+InvalidTransition = HypothesisInvalidTransitionError
+
+
+class InvalidRegistration(GoalxError, ValueError):
     """非法注册（agent 不自注册——注册面与终态同为人在环哨）。"""
+
+    default_http_status = 422
 
 
 class HIdFamilyConflict(InvalidRegistration):
     """同 h_id 已被异 family 注册（family 归属不可改；改预测=新 h_id）。"""
 
 
-class UnknownHypothesis(LookupError):
+class UnknownHypothesis(GoalxError, LookupError):
     """操作未注册的 h_id。"""
+
+    default_http_status = 404
 
 
 def current_status(conn: sqlite3.Connection, h_id: str) -> HypothesisState | None:

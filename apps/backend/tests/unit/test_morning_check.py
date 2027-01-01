@@ -277,15 +277,15 @@ def test_check_bets_observation_with_summary_faces(db: sqlite3.Connection) -> No
     """项 9 对账面=history 指标卡同源（已锁定且已结算 canon，两模式不混算）。"""
     db.executemany(
         """
-        INSERT INTO bets (mode, market_kind, purchased, stake, created_at, status,
-                          payout, profit, settled_at)
-        VALUES (?, 'fixed', ?, 2, '2026-11-01T10:00:00+00:00', ?, NULL, ?, ?)
+        INSERT INTO bets (mode, market_kind, purchased, stake_cents, created_at,
+                          status, payout_cents, profit_cents, settled_at)
+        VALUES (?, 'fixed', ?, 200, '2026-11-01T10:00:00+00:00', ?, NULL, ?, ?)
         """,
         [
-            ("paper", 1, "won", 1.0, "2026-11-02T12:00:00+00:00"),
-            ("paper", 1, "lost", -0.5, "2026-11-02T13:00:00+00:00"),
+            ("paper", 1, "won", 100, "2026-11-02T12:00:00+00:00"),
+            ("paper", 1, "lost", -50, "2026-11-02T13:00:00+00:00"),
             ("paper", 1, "open", None, None),
-            ("live", 1, "lost", -2.0, "2026-11-02T14:00:00+00:00"),
+            ("live", 1, "lost", -200, "2026-11-02T14:00:00+00:00"),
         ],
     )
     db.commit()
@@ -322,11 +322,11 @@ def test_check_paper_account_clv_reading_segments(db: sqlite3.Connection) -> Non
     )
     db.execute(
         """
-        INSERT INTO bets (mode, market_kind, stake, placed_at, created_at, status,
-                          payout, profit, settled_at, strategy_version, edge_source,
-                          clv, snap_ev_model)
-        VALUES ('paper', 'fixed', 2.0, '2026-11-08T12:00:00+00:00',
-                '2026-11-08T12:00:00+00:00', 'won', 4.0, 2.0,
+        INSERT INTO bets (mode, market_kind, stake_cents, placed_at, created_at,
+                          status, payout_cents, profit_cents, settled_at,
+                          strategy_version, edge_source, clv, snap_ev_model)
+        VALUES ('paper', 'fixed', 200, '2026-11-08T12:00:00+00:00',
+                '2026-11-08T12:00:00+00:00', 'won', 400, 200,
                 '2026-11-09T10:00:00+00:00', 'auto-v2', 'calibration_probe',
                 0.02, 0.04)
         """
@@ -1108,9 +1108,10 @@ def test_check_contraction_clocks_states(db: sqlite3.Connection) -> None:
     for i in range(50):
         db.execute(
             """
-            INSERT INTO bets (mode, market_kind, stake, created_at, status, payout,
-                              profit, settled_at, strategy_version, clv)
-            VALUES ('paper', 'fixed', 2.0, ?, 'won', 0.0, 0.0, ?, 'auto-v2', -0.05)
+            INSERT INTO bets (mode, market_kind, stake_cents, created_at, status,
+                              payout_cents, profit_cents, settled_at,
+                              strategy_version, clv)
+            VALUES ('paper', 'fixed', 200, ?, 'won', 0, 0, ?, 'auto-v2', -0.05)
             """,
             (f"2026-06-{i + 1:02d}T00:00:00+00:00",) * 2,
         )

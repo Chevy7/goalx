@@ -163,7 +163,11 @@ def backfill_history(
 
 
 def distinct_clubs(conn: sqlite3.Connection) -> list[str]:
-    """已落库俱乐部清单（票 77 别名桥输入；读走属主包）。"""
+    """已落库俱乐部清单（票 77 别名桥输入；表退役后返回空）。"""
+    from goalx_backend.db import table_exists  # noqa: PLC0415
+
+    if not table_exists(conn, "elo_ratings"):
+        return []
     return [
         str(row["club"])
         for row in conn.execute("SELECT DISTINCT club FROM elo_ratings ORDER BY club")
@@ -172,11 +176,15 @@ def distinct_clubs(conn: sqlite3.Connection) -> list[str]:
 
 def rating_at(conn: sqlite3.Connection, club: str, on_date: date) -> float | None:
     """
-    点时评级：valid_from ≤ on_date ≤ valid_to（开区间行 valid_to 空）最新行。
+    点时评级：valid_from ≤ on_date ≤ valid_to（表退役后缺席返回 None）。
 
     区间语义与逐日快照等价（v21 迁移注记）；无覆盖区间返回 None
     （队未参赛/快照缺席，调用方诚实留空）。
     """
+    from goalx_backend.db import table_exists  # noqa: PLC0415
+
+    if not table_exists(conn, "elo_ratings"):
+        return None
     iso = on_date.isoformat()
     row = conn.execute(
         """

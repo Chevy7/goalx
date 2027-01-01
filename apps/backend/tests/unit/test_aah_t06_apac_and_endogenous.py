@@ -789,16 +789,29 @@ def _seed_mini_gold_inputs(settings: Settings, store: CorpusStore) -> None:
 
     conn = db.connect(settings.db_path)
     db.migrate(conn)
-    conn.execute(
-        """
-        INSERT INTO hist_matches (
-            competition, season, match_date, home_team, away_team,
-            fthg, ftag, ftr, psc_home, psc_draw, psc_away
-        ) VALUES (
-            'E0', '2425', '2024-08-17', 'Arsenal', 'Wolves',
-            2, 0, 'H', 1.25, 6.10, 12.0
-        )
-        """
+    from apps.backend.tests.conftest import seed_retired_archive_tables
+
+    from goalx_backend.data import results as rs_store
+
+    seed_retired_archive_tables(conn, ("understat_matches",))
+    rs_store.upsert_hist_matches(
+        conn,
+        [
+            {
+                **dict.fromkeys(rs_store._HIST_REQUIRED),
+                "competition": "E0",
+                "season": "2425",
+                "match_date": "2024-08-17",
+                "home_team": "Arsenal",
+                "away_team": "Wolves",
+                "fthg": 2,
+                "ftag": 0,
+                "ftr": "H",
+                "psc_home": 1.25,
+                "psc_draw": 6.10,
+                "psc_away": 12.0,
+            }
+        ],
     )
     conn.execute(
         """

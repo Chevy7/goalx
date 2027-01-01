@@ -24,7 +24,7 @@ import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol, cast
 from zoneinfo import ZoneInfo
@@ -199,13 +199,13 @@ def load_analysis(
     """分析页银层 → sid → (观测时刻, 是否有内容)。"""
     return {
         str(sid): (
-            cast("datetime", observed_at),
+            datetime.fromtimestamp(float(observed_ms) / 1000.0, tz=UTC),
             any(value is not None and int(value) > 0 for value in rest),
         )
-        for sid, observed_at, *rest in _fetch(
+        for sid, observed_ms, *rest in _fetch(
             con,
             """
-            SELECT sid, observed_at AT TIME ZONE 'UTC', recent_home, recent_away,
+            SELECT sid, epoch_ms(observed_at), recent_home, recent_away,
                    h2h, odds_compare_asian,
                    odds_compare_eu, standings_home, standings_away, future_home,
                    future_away
@@ -221,7 +221,7 @@ def load_detail(con: duckdb.DuckDBPyConnection, glob: str) -> dict[str, DetailRo
     """详情页银层 → sid → 一行（见 DetailRow）。"""
     return {
         str(sid): DetailRow(
-            observed_at=cast("datetime", observed_at),
+            observed_at=datetime.fromtimestamp(float(observed_ms) / 1000.0, tz=UTC),
             tech_rows=int(tech_rows or 0),
             events=int(events or 0),
             starters=bool(starters),
@@ -232,7 +232,7 @@ def load_detail(con: duckdb.DuckDBPyConnection, glob: str) -> dict[str, DetailRo
         )
         for (
             sid,
-            observed_at,
+            observed_ms,
             tech_rows,
             events,
             starters,
@@ -243,7 +243,7 @@ def load_detail(con: duckdb.DuckDBPyConnection, glob: str) -> dict[str, DetailRo
         ) in _fetch(
             con,
             """
-            SELECT sid, observed_at AT TIME ZONE 'UTC', tech_rows, events,
+            SELECT sid, epoch_ms(observed_at), tech_rows, events,
                    home_starters > 0 AND away_starters > 0, has_xg, xg_home, xg_away,
                    coalesce(venue, '') <> '' OR coalesce(referee, '') <> ''
                    OR coalesce(home_coach, '') <> '' OR coalesce(away_coach, '') <> ''

@@ -23,8 +23,11 @@ from goalx_backend.evaluation import edge_scan, six_axes, weekly_agent
 @pytest.fixture
 def seam_db(tmp_path: Path) -> Iterator[sqlite3.Connection]:
     """搜索窗读缝测试库：E0 三场（1617）+ 窗界外对照 + 四面身份层（源T）。"""
+    from apps.backend.tests.conftest import ensure_temp_hist_matches
+
     conn = connect(tmp_path / "goalx.db")
     migrate(conn)
+    ensure_temp_hist_matches(conn)
     conn.executemany(
         """
         INSERT INTO hist_matches
