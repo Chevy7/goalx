@@ -1290,7 +1290,7 @@ def list_bets_history(  # noqa: PLR0913
         },
     },
 )
-def create_slip(payload: SlipCreate, db: DbDep) -> SlipView:
+def create_slip(request: Request, payload: SlipCreate, db: DbDep) -> SlipView:
     """
     把勾选的建议注合成一张票并标记已购。
 
@@ -1307,6 +1307,7 @@ def create_slip(payload: SlipCreate, db: DbDep) -> SlipView:
         # had 资格校验在购买事务内（审计批C 附录④，域层 record_purchase
         # 承担）：此前在事务外预检，校验与落库之间留 TOCTOU 窗；bet 存在
         # 性同样由域层 _load_purchasable_bets 判（404 映射不变）
+        loaded_cal = _load_request_calibration(request)
         with corpus_duckdb.reader() as duck_con:
             slip_id = record_purchase(
                 db,
@@ -1325,6 +1326,7 @@ def create_slip(payload: SlipCreate, db: DbDep) -> SlipView:
                         else datetime.now(UTC).isoformat(timespec="seconds"),
                     ),
                 ),
+                loaded_calibration=loaded_cal,
             )
     except approval.RepriceRequired as exc:
         raise HTTPException(

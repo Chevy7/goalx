@@ -80,6 +80,7 @@ from goalx_backend.evaluation import (
 )
 from goalx_backend.evaluation.replay_clock import sale_stop_ms
 from goalx_backend.markets import SELECTIONS
+from goalx_backend.modelling import calibrated
 from goalx_backend.modelling.forecast import (
     forecasts_for_fixture_between,
 )
@@ -2326,10 +2327,22 @@ def _occurred(detail: Mapping[str, Any]) -> dict[str, int]:
 
 
 def _cutover_auto(
-    conn: sqlite3.Connection, window: _Window, sink: _RecomputeSink
+    conn: sqlite3.Connection,
+    window: _Window,
+    sink: _RecomputeSink,
+    *,
+    settings: Settings | None = None,
 ) -> None:
     """策略查询层的 auto-v2 部分：按锚时点重跑候选面与选票（只读运行库，不落注）。"""
     sink.face("strategy_query")  # 窗内面常在：没有锚也出这一层（空）
+    loaded_cal = (
+        calibrated.load_calibration_artifact(
+            settings.calibration_artifact_path,
+            expected_model=calibrated.MODEL,
+        )
+        if settings is not None and settings.calibration_artifact_path is not None
+        else None
+    )
     legs = _auto_legs(conn)
     started = time.perf_counter()
     rows = au.anchor_run_rows(conn, through_day=window.through_day)
@@ -2361,11 +2374,15 @@ def _cutover_auto(
             )
             continue
         try:
-            replay = probes.replay_calibration_probe(
-                conn,
-                anchor_at=au.anchor_datetime(
-                    anchor, datetime.fromisoformat(business_date).replace(tzinfo=au.BJ)
-                ),
+            anchor_dt = au.anchor_datetime(
+                anchor, datetime.fromisoformat(business_date).replace(tzinfo=au.BJ)
+            )
+            replay = (
+                probes.replay_calibration_probe(
+                    conn, anchor_at=anchor_dt, loaded_calibration=loaded_cal
+                )
+                if loaded_cal is not None
+                else probes.replay_calibration_probe(conn, anchor_at=anchor_dt)
             )
         except Exception as exc:  # 这一锚重跑出错只点名，不炸整份只读报告
             face.reasons[key] = f"重跑出错（{type(exc).__name__}: {exc}）"[:300]
@@ -2421,7 +2438,10 @@ def _isolated_recompute_layers(
         ),
         ("training", lambda: _cutover_training(conn, settings, work_dir, window, sink)),
         ("funnel_valuation", lambda: _cutover_funnel(conn, window, duck_con, sink)),
-        ("strategy_query", lambda: _cutover_auto(conn, window, sink)),
+        (
+            "strategy_query",
+            lambda: _cutover_auto(conn, window, sink, settings=settings),
+        ),
     ):
         try:
             layer()

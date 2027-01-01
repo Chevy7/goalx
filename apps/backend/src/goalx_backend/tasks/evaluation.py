@@ -85,6 +85,7 @@ from goalx_backend.evaluation.replay_clock import sale_stop_ms
 from goalx_backend.llm.client import ModelTier, Purpose, glm_chat
 from goalx_backend.llm.m3_report import m3_protocol_report
 from goalx_backend.llm.review import enqueue_post_settle
+from goalx_backend.modelling import calibrated
 from goalx_backend.modelling.dc_model import TIER1_COMPETITIONS, train_competition
 from goalx_backend.modelling.forecast import (
     generate_forecasts,
@@ -226,6 +227,14 @@ def auto_paper() -> dict[str, int]:
     if label is None:
         raise RuntimeError("当前北京时早于首锚 12:30，无锚可跑（误拍防护）")
     settings = pkg_attr("get_settings", get_settings)()
+    loaded_cal = (
+        calibrated.load_calibration_artifact(
+            settings.calibration_artifact_path,
+            expected_model=calibrated.MODEL,
+        )
+        if settings.calibration_artifact_path is not None
+        else None
+    )
     with pkg_attr("task_conn", task_conn)() as conn:
         reads = None
         try:
@@ -245,7 +254,11 @@ def auto_paper() -> dict[str, int]:
                     ),
                 )
             stats = probes.run_auto_v2(
-                conn, run_at=run_at, anchor_label=label, reads=reads
+                conn,
+                run_at=run_at,
+                anchor_label=label,
+                reads=reads,
+                loaded_calibration=loaded_cal,
             )
         finally:
             if duck_con is not None:

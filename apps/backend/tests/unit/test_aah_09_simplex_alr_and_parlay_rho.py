@@ -930,3 +930,205 @@ def test_http_parlay_routes_auto_inject_common_mode_rho_stress(
         assert po_025.json()["matched_parlays"][0]["p_joint_lower"] == pytest.approx(
             round(est_025.p_joint_lower, 6), abs=1e-6
         )
+
+
+def _write_test_cal_artifact(cal_path: object, at: datetime) -> None:
+    from pathlib import Path
+
+    from goalx_backend.modelling import calibrated
+
+    assert isinstance(cal_path, Path)
+    bucket = calibrated.Bucket("hhad", 1, "tier1", 3, ("1x2", "ah", "ou"))
+    cell = calibrated.Cell(
+        version="cal-v1",
+        model=calibrated.MODEL,
+        policy="m1-joint-v1:strict_change_5m:v7",
+        bucket=bucket,
+        available=at - timedelta(days=30),
+        expires=at + timedelta(days=30),
+        floor=0.015,
+        shocks=((0.02, -0.01, 0.0, 0.0),),
+        validated=True,
+        support_matches=500,
+        support_weeks=40,
+    )
+    art = calibrated.CalibrationArtifact.build(
+        model_version=calibrated.MODEL,
+        policy_version="m1-joint-v1:strict_change_5m:v7",
+        train_window_bounds=(
+            (at - timedelta(days=120)).isoformat(),
+            (at - timedelta(days=31)).isoformat(),
+        ),
+        touch_registration_id="touch-test-01",
+        available=at - timedelta(days=30),
+        expires=at + timedelta(days=30),
+        cells={bucket: cell},
+    )
+    calibrated.write_calibration_artifact(cal_path, art)
+
+
+def _seed_hhad_quotes_and_sale(db_path: object, at: datetime) -> None:
+    from pathlib import Path
+
+    from goalx_backend.data import fixtures as fx_store
+    from goalx_backend.data.fixtures import (
+        ObservationInput,
+        SaleStatusInput,
+        SnapshotInput,
+    )
+    from goalx_backend.db import connect
+
+    assert isinstance(db_path, Path)
+    at_iso = (at - timedelta(seconds=5)).isoformat(timespec="seconds")
+    conn = connect(db_path)
+    try:
+        obs_id = fx_store.record_quote_observation(
+            conn,
+            ObservationInput(
+                source="sporttery",
+                observed_at=at_iso,
+                source_updated_at=at_iso,
+                raw_sha256="c" * 64,
+                parse_version="test-v1",
+            ),
+        )
+        for fid in (1, 2):
+            fx_store.append_sale_status(
+                conn,
+                SaleStatusInput(
+                    fixture_id=fid,
+                    market_code="hhad",
+                    sale_state="on_sale",
+                    single_eligible=True,
+                    observed_at=at_iso,
+                    source_updated_at=at_iso,
+                    observation_id=obs_id,
+                ),
+            )
+            fx_store.insert_odds_snapshot(
+                conn,
+                SnapshotInput(
+                    fixture_id=fid,
+                    source="sporttery",
+                    market_code="hhad",
+                    selection_code="h",
+                    odds=2.25,
+                    captured_at=at_iso,
+                    observed_at=at_iso,
+                    source_updated_at=at_iso,
+                    observation_id=obs_id,
+                    meta={"goal_line": "-1"},
+                ),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+@pytest.mark.usefixtures("official_page")
+def test_create_bet_create_slip_and_auto_probe_forward_loaded_calibration(
+    tmp_path: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """POST /bets, POST /bet-slips, and auto-v2 forward loaded_calibration."""
+    from pathlib import Path
+
+    from fastapi.testclient import TestClient
+
+    from goalx_backend.betting import auto_strategy as au
+    from goalx_backend.betting import decision, probes
+    from goalx_backend.config import Settings
+    from goalx_backend.db import connect
+    from goalx_backend.main import create_app
+    from goalx_backend.modelling import calibrated
+
+    assert isinstance(tmp_path, Path)
+    at = datetime.now(UTC)
+    db_path = tmp_path / "slip_cal.sqlite"
+    shared_cell = "cal-v1:hhad|b1|tier1|h3|d:1x2,ah,ou"
+    refs = _seed_two_epl_fixtures(db_path, at, shared_cell)
+    _seed_hhad_quotes_and_sale(db_path, at)
+
+    cal_path = tmp_path / "cal_artifact.json"
+    _write_test_cal_artifact(cal_path, at)
+    loaded_cal = calibrated.load_calibration_artifact(
+        cal_path, expected_model=calibrated.MODEL
+    )
+    seen_loaded: list[bool] = []
+
+    def _book_requiring_cal(
+        c: object,
+        cut: datetime,
+        ids: object = None,
+        *,
+        loaded_calibration: object = None,
+    ) -> dict[object, object]:
+        seen_loaded.append(loaded_calibration is not None)
+        if loaded_calibration is None:
+            return {}
+        return {
+            (1, "hhad", "h"): _make_server_priced_entry(
+                c, 1, cut, cell_key=shared_cell
+            ),
+            (2, "hhad", "h"): _make_server_priced_entry(
+                c, 2, cut, cell_key=shared_cell
+            ),
+        }
+
+    monkeypatch.setattr(decision, "read_book", _book_requiring_cal)
+    settings = Settings(
+        db_path=db_path,
+        research_db_path=tmp_path / "rs.sqlite",
+        corpus_root=tmp_path / "corpus",
+        calibration_artifact_path=cal_path,
+        enable_embedded_scheduler=False,
+    )
+    with TestClient(create_app(settings=settings)) as client:
+        create_resp = client.post(
+            "/api/v1/bets",
+            json={
+                "mode": "paper",
+                "stake": 2.0,
+                "legs": [
+                    {
+                        "fixture_id": r["fixture_id"],
+                        "market_code": r["market_code"],
+                        "selection_code": r["selection_code"],
+                        "goal_line": r["goal_line"],
+                        "locked_odds": r["quoted_odds"],
+                        "valuation_id": r["valuation_id"],
+                    }
+                    for r in refs
+                ],
+            },
+        )
+        assert create_resp.status_code == 201, create_resp.text
+        bet_id = create_resp.json()["id"]
+
+        slip_resp = client.post(
+            "/api/v1/bet-slips",
+            json={"bet_ids": [bet_id]},
+        )
+        assert slip_resp.status_code == 201, slip_resp.text
+
+    conn = connect(db_path)
+    try:
+        replay = probes.replay_calibration_probe(
+            conn, anchor_at=at, loaded_calibration=loaded_cal
+        )
+        assert replay.candidates == 2
+        outcome = au.place_single(
+            conn,
+            replay.picks[0],
+            stake=2.0,
+            request_id="auto-v2:test:cal:1:hhad",
+            run_iso=at.isoformat(timespec="seconds"),
+            reads=None,
+            strategy_version="auto-v2",
+            edge_source="calibration_probe",
+            loaded_calibration=loaded_cal,
+        )
+        assert outcome == "placed"
+    finally:
+        conn.close()
+    assert seen_loaded == [True, True, True, True]

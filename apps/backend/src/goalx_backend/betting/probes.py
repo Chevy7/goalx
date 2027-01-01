@@ -39,6 +39,7 @@ from goalx_backend.data import mapping, quote_evidence
 from goalx_backend.data.quote_evidence import QuoteReads
 from goalx_backend.db import atomic
 from goalx_backend.markets import BASE_TICKET_YUAN, SELECTIONS
+from goalx_backend.modelling import calibrated
 from goalx_backend.models import (
     EDGE_SOURCE_CALIBRATION_PROBE,
     EDGE_SOURCE_PRICE_BAND,
@@ -121,7 +122,7 @@ def _with_had_slot(
     return [*retained, had_best[0]] if had_best else chosen
 
 
-def _run_calibration_probe(
+def _run_calibration_probe(  # noqa: PLR0913 - 内部探针执行透传参数
     conn: sqlite3.Connection,
     *,
     anchor_label: str,
@@ -130,11 +131,19 @@ def _run_calibration_probe(
     spec: ProbeSpec,
     params: AutoV2Params,
     reads: QuoteReads | None,
+    loaded_calibration: calibrated.LoadedCalibration | None = None,
 ) -> dict[str, int]:
     """校准探针一锚：claimed-EV top-3 平注落账（官方性同比对沿用 v1 通道）。"""
     anchor_at = au.anchor_datetime(anchor_label, run_at)
-    singles, _parlay_pool, excluded = au.anchor_candidates(
-        conn, anchor_at=anchor_at, params=params
+    singles, _parlay_pool, excluded = (
+        au.anchor_candidates(
+            conn,
+            anchor_at=anchor_at,
+            params=params,
+            loaded_calibration=loaded_calibration,
+        )
+        if loaded_calibration is not None
+        else au.anchor_candidates(conn, anchor_at=anchor_at, params=params)
     )
     run_iso = run_at.astimezone(UTC).isoformat()
     created = drift = rejected = replayed = tax_cliff_blocked = adverse_blocked = 0
@@ -186,6 +195,7 @@ def _run_calibration_probe(
             reads=reads,
             strategy_version=AUTO_V2,
             edge_source=spec.name,
+            loaded_calibration=loaded_calibration,
         )
         if outcome == "placed":
             created += 1
@@ -222,6 +232,7 @@ def replay_calibration_probe(
     *,
     anchor_at: datetime,
     params: AutoV2Params = AUTO_V2_PARAMS,
+    loaded_calibration: calibrated.LoadedCalibration | None = None,
 ) -> ProbeReplay:
     """
     以锚时点重跑校准探针的候选面与选票（只读；期末隔离复算用）。
@@ -231,8 +242,15 @@ def replay_calibration_probe(
     不落注。成注与否是运行时刻的落注闸（官方性同比对、建注闸）决定的，不在
     这一段里。
     """
-    singles, _parlay_pool, excluded = au.anchor_candidates(
-        conn, anchor_at=anchor_at, params=params
+    singles, _parlay_pool, excluded = (
+        au.anchor_candidates(
+            conn,
+            anchor_at=anchor_at,
+            params=params,
+            loaded_calibration=loaded_calibration,
+        )
+        if loaded_calibration is not None
+        else au.anchor_candidates(conn, anchor_at=anchor_at, params=params)
     )
     picks = _with_had_slot(au.select_singles(singles, params), singles, params)
     return ProbeReplay(len(singles), dict(excluded), tuple(picks))
@@ -261,6 +279,7 @@ def run_auto_v2(
     anchor_label: str,
     params: AutoV2Params = AUTO_V2_PARAMS,
     reads: QuoteReads | None = None,
+    loaded_calibration: calibrated.LoadedCalibration | None = None,
 ) -> dict[str, int]:
     """
     一锚完整执行（task 入口）：版本闸→探针落注/池票/台账。
@@ -290,6 +309,7 @@ def run_auto_v2(
                     spec=spec,
                     params=params,
                     reads=reads,
+                    loaded_calibration=loaded_calibration,
                 )
             )
         else:  # pragma: no cover - 点亮条件探针的 runner 属晋升票

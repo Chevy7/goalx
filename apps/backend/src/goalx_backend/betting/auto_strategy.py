@@ -156,9 +156,14 @@ def anchor_candidates(
     *,
     anchor_at: datetime,
     params: CandidateScope,
+    loaded_calibration: calibrated.LoadedCalibration | None = None,
 ) -> tuple[list[Pick], list[Pick], dict[str, int]]:
     """Current runner and replay. Only a complete, certified ticket may enter."""
-    book = decision.read_book(conn, anchor_at)
+    book = (
+        decision.read_book(conn, anchor_at, loaded_calibration=loaded_calibration)
+        if loaded_calibration is not None
+        else decision.read_book(conn, anchor_at)
+    )
     exposure = ticket.Exposure.read(conn, BetMode.PAPER)
     singles: list[Pick] = []
     reasons: dict[str, int] = {}
@@ -198,6 +203,7 @@ def archived_candidates(
     *,
     anchor_at: datetime,
     params: CandidateScope,
+    loaded_calibration: calibrated.LoadedCalibration | None = None,
 ) -> tuple[list[Pick], list[Pick], dict[str, int]]:
     """
     旧版本重现专用。禁止供给当前探针。
@@ -205,6 +211,7 @@ def archived_candidates(
     候选价=锚时 as-of 的 sporttery 有效观测价（与基准冻结同准入语义：
     观测时刻未知不进锚）；hhad 仅整数线（prereg）。
     """
+    _ = loaded_calibration
     business_date = fx_store.beijing_business_date(anchor_at)
     anchor_iso = anchor_at.astimezone(UTC).isoformat()
     roster = fx_store.jingcai_roster(conn, business_date)
@@ -340,6 +347,7 @@ def place_single(  # noqa: PLR0913 - 引擎内单关落注，参数即通道
     reads: QuoteReads | None,
     strategy_version: str,
     edge_source: str | None = None,
+    loaded_calibration: calibrated.LoadedCalibration | None = None,
 ) -> str:
     """单关落注结果：placed/replayed/drift/rejected（correctness F1 零注入拒绝）。"""
     if stake <= 0:
@@ -360,6 +368,7 @@ def place_single(  # noqa: PLR0913 - 引擎内单关落注，参数即通道
             strategy_version=strategy_version,
             edge_source=edge_source,
             placed_at=run_iso,
+            loaded_calibration=loaded_calibration,
         )
         else "rejected"
     )
@@ -437,11 +446,17 @@ def _verified_leg(
 
 
 def _auto_approval(
-    conn: sqlite3.Connection, legs: list[LegInput], stake: float
+    conn: sqlite3.Connection,
+    legs: list[LegInput],
+    stake: float,
+    *,
+    loaded_calibration: calibrated.LoadedCalibration | None = None,
 ) -> approval.Approval:
     if not all(leg.valuation_id for leg in legs):
         raise ValueError("automatic decisions require versioned valuations")
-    return approval.revalue(conn, legs, stake, datetime.now(UTC))
+    return approval.revalue(
+        conn, legs, stake, datetime.now(UTC), loaded_calibration=loaded_calibration
+    )
 
 
 def _place(  # noqa: PLR0913 - 内部落注透传参数
@@ -454,6 +469,7 @@ def _place(  # noqa: PLR0913 - 内部落注透传参数
     strategy_version: str,
     edge_source: str | None = None,
     placed_at: str | None = None,
+    loaded_calibration: calibrated.LoadedCalibration | None = None,
 ) -> bool:
     """经 create 闸门落一注；闸门拒绝（资格/价）返回 False 由调用方留痕。"""
     try:
@@ -472,7 +488,11 @@ def _place(  # noqa: PLR0913 - 内部落注透传参数
         # （market_eligibility_problem）——原「仅 had/hhad 在场才验」跳过
         # 了纯 ttg/crs 注。与预筛同源，前向生效（历史注不追溯改判）。
         validate_selections(conn, legs, reads=reads)
-        checked = _auto_approval(conn, legs, stake)
+        checked = (
+            _auto_approval(conn, legs, stake, loaded_calibration=loaded_calibration)
+            if loaded_calibration is not None
+            else _auto_approval(conn, legs, stake)
+        )
         draft.legs = checked.legs
         with atomic(conn):
             approval.check_menu(conn, checked)

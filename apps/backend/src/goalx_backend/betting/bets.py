@@ -17,6 +17,7 @@ from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import quote_evidence
 from goalx_backend.db import atomic, utc_now_iso
 from goalx_backend.markets import max_parlay_legs_for_markets
+from goalx_backend.modelling import calibrated
 from goalx_backend.models import (
     EDGE_SOURCES,
     PRICE_SOURCE_MANUAL_RESEARCH,
@@ -883,6 +884,7 @@ def record_purchase(
     *,
     allow_price_update: bool = False,
     reads: quote_evidence.QuoteReads | None = None,
+    loaded_calibration: calibrated.LoadedCalibration | None = None,
 ) -> int:
     """
     票级回录：勾选实际购买子集，生成一张票；live 注按实际条款扣减 bankroll。
@@ -900,7 +902,11 @@ def record_purchase(
     initial = _load_purchasable_bets(conn, bet_ids)
     verified = {
         int(bet["id"]): approval.revalue(
-            conn, _bet_legs(bet), float(bet["stake"]), datetime.now(UTC)
+            conn,
+            _bet_legs(bet),
+            float(bet["stake"]),
+            datetime.now(UTC),
+            loaded_calibration=loaded_calibration,
         )
         for bet in initial
         if bet["mode"] == "paper" and not terms
