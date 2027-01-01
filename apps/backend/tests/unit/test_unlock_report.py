@@ -169,8 +169,8 @@ def test_cover_prob_half_lines_match_grid_sum() -> None:
     for line in (-1.5, -0.5, 0.5, 1.5):
         manual = sum(
             matrix.cell(h, a)
-            for h in range(10)
-            for a in range(10)
+            for h in range(13)
+            for a in range(13)
             if h - a + (-line) > 0
         )
         # cover_prob(goal_line) 主让口径：cid8 线 L=主让 → goal_line=-L
@@ -181,8 +181,8 @@ def test_cover_prob_half_lines_match_grid_sum() -> None:
     assert matrix.cover_prob(-1.0) == pytest.approx(
         sum(
             matrix.cell(h, a)
-            for h in range(10)
-            for a in range(10)
+            for h in range(13)
+            for a in range(13)
             if h - a > 1  # 让一球：净胜>1 才赢盘（净胜1=push 不含）
         ),
         abs=1e-12,

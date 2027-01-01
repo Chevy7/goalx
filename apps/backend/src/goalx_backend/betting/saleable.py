@@ -128,9 +128,17 @@ class SalePolicy:
     use_confirmation: bool = False
 
 
-STRICT = SalePolicy("strict_change_5m", 300.0, decision=True)
+DEFAULT_MAX_CONFIRMED_AGE_SECONDS = 360.0
+DEFAULT_MAX_CONFIRMED_AGE_MS = int(DEFAULT_MAX_CONFIRMED_AGE_SECONDS * 1000)
+
+STRICT = SalePolicy(
+    "strict_change_5m", DEFAULT_MAX_CONFIRMED_AGE_SECONDS, decision=True
+)
 CHALLENGER = SalePolicy(
-    "confirmed_menu_5m", 300.0, decision=True, use_confirmation=True
+    "confirmed_menu_5m",
+    DEFAULT_MAX_CONFIRMED_AGE_SECONDS,
+    decision=True,
+    use_confirmation=True,
 )
 
 
@@ -533,7 +541,7 @@ def clock_problems(
         out.append("future_evidence")
     if proof.confirmed_ms is None or proof.confirmed_ms != proof.received_ms:
         out.append("confirmation_unknown")
-    elif anchor_ms - proof.confirmed_ms > 300_000:  # noqa: PLR2004
+    elif anchor_ms - proof.confirmed_ms > DEFAULT_MAX_CONFIRMED_AGE_MS:
         out.append("stale_confirmation")
     if proof.reference_ms is None:
         out.append("reference_unknown")

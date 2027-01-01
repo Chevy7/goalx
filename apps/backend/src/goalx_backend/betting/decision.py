@@ -56,7 +56,7 @@ _MARKETS: tuple[Market, ...] = ("had", "hhad", "ttg", "crs", "hafu")
 _LOOKBACK = timedelta(minutes=15)
 
 
-def build_market_bundle(
+def build_market_bundle(  # noqa: PLR0913 - explicit market bundle metadata
     fixture_key: str,
     inputs: kernel_reads.KernelMarketInputs,
     *,
@@ -64,14 +64,31 @@ def build_market_bundle(
     salestop_utc: datetime | None = None,
     competition_tier: CompetitionLiquidityTier = "tier1",
     kickoff_utc: datetime | None = None,
+    league: str | None = None,
+    estimated_total: float | None = None,
 ) -> MarketQuotesBundle:
     """Convert ``kernel_reads.KernelMarketInputs`` into a ``MarketQuotesBundle``."""
+    from goalx_backend.modelling import priors as priors_mod  # noqa: PLC0415
+
+    # Estimate rough total goals from OU lines when caller omits estimated_total.
+    if estimated_total is not None:
+        tau_hint = estimated_total
+    elif inputs.quotes_ou:
+        tau_hint = sum(q.line for q in inputs.quotes_ou) / len(inputs.quotes_ou)
+    else:
+        tau_hint = 2.65
+    effective_league, rho_prior, kappa_prior = priors_mod.resolve_priors(
+        league, tau_hint, cutoff=decision_clock
+    )
     return MarketQuotesBundle(
         fixture_key=fixture_key,
         decision_clock=decision_clock,
         salestop_utc=salestop_utc,
         competition_tier=competition_tier,
         kickoff_utc=kickoff_utc,
+        league=effective_league,
+        prior=rho_prior,
+        kappa_prior=kappa_prior,
         quotes_1x2=tuple(
             Book1X2Quote(
                 bookmaker_id=q.bookmaker_id,
@@ -411,16 +428,7 @@ class _Frame:
             else None
         )
         anchor = self.reference.anchor
-        has_calibration = bool(self.cells) or (
-            self.loaded_calibration is not None
-            and self.loaded_calibration.status == "ok"
-            and self.loaded_calibration.artifact is not None
-        )
-        risk = (
-            self.reference.adverse(market, code, play, part.goal_line)
-            if has_calibration
-            else None
-        )
+        risk = self.reference.adverse(market, code, play, part.goal_line)
         vel = self.reference.sharp_velocity(market, code)
         sync_count = (
             kernel.nowcast.synchronous_sharp_count
@@ -450,8 +458,10 @@ class _Frame:
         )
         if not (single or parlay):
             reasons.append("permission_missing")
-        est, version, fail, cell_key = self._estimate(
-            market, code, price, part.goal_line
+        est, version, fail, cell_key = (
+            (None, None, "hafu_frozen_no_ht_anchor", None)
+            if market == "hafu" and (kernel is None or kernel.ht_source != "market")
+            else self._estimate(market, code, price, part.goal_line)
         )
         identifier = _hash(
             self.fid,
@@ -483,6 +493,20 @@ class _Frame:
             effective_salestop_utc=stop,
         )
         if fail or est is None:
+            if fail == "hafu_frozen_no_ht_anchor":
+                return Entry(
+                    Unpriced.model_validate(
+                        {
+                            **common,
+                            "status": "unpriced",
+                            "reasons": (*reasons, fail),
+                            "diagnostic_reference": None,
+                        }
+                    ),
+                    face,
+                    proof,
+                    self.reference,
+                )
             blocking = fail or (reasons[0] if reasons else "unpriced")
             diag_ref = build_diagnostic_reference(
                 kernel=kernel,
@@ -641,16 +665,9 @@ def read_book(
         fids = [index[mid] for mid in page.listings if mid in index]
     ids = set(fids)
     prior_cut = cut - _LOOKBACK
-    has_calibration = bool(cells) or (
-        loaded_calibration is not None
-        and loaded_calibration.status == "ok"
-        and loaded_calibration.artifact is not None
-    )
     current = supply.latest(conn, dict.fromkeys(ids, cut))
-    previous = (
-        supply.latest(conn, dict.fromkeys(ids, prior_cut)) if has_calibration else {}
-    )
-    prior = supply.menu_receipt(conn, prior_cut) if has_calibration else None
+    previous = supply.latest(conn, dict.fromkeys(ids, prior_cut))
+    prior = supply.menu_receipt(conn, prior_cut)
     out: Book = {}
     for fid in ids:
         if not (face := official_face(conn, page, fid, cut)):

@@ -1,32 +1,27 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-	createPoolSlip,
-	fetchBankroll,
-	fetchPoolPeriodDetail,
-	fetchPoolPeriods,
-	fetchPoolSyncStatus,
-	type PoolMatch,
-	previewPoolSlip,
-	runPoolSync,
-} from "../api/goalx";
+import type { PoolMatch } from "../api/types";
 import { PageFrame } from "../components/app-shell";
 import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
 import { MarketTabs } from "../components/market-tabs";
 import { PoolPreviewStatus, poolPreviewBlockLabel, poolPreviewGate } from "../components/pool-preview-status";
-import { bankrollForAdvice, StakeAdviceNote } from "../features/betting";
-import { PoolPayoutEntrySection } from "../features/pool";
-import { poolTicketAdvice } from "../lib/pool-ticket-ev";
 import {
-	bankrollKey,
-	invalidatePoolViews,
-	poolPeriodDetailKeyFor,
-	poolPeriodsKeyFor,
-	poolSlipPreviewKey,
-	poolSyncStatusKey,
-	slipsKey,
-} from "../lib/query-keys";
+	bankrollForAdvice,
+	bankrollQueryOptions,
+	createPoolSlip,
+	poolSlipPreviewQueryOptions,
+	StakeAdviceNote,
+} from "../features/betting";
+import {
+	PoolPayoutEntrySection,
+	poolPeriodDetailQueryOptions,
+	poolPeriodsQueryOptions,
+	poolSyncStatusQueryOptions,
+	runPoolSync,
+} from "../features/pool";
+import { poolTicketAdvice } from "../lib/pool-ticket-ev";
+import { invalidatePoolViews, slipsKey } from "../lib/query-keys";
 import { errorText, pct, shortTime, TABULAR_NUMS } from "../lib/ui";
 
 const POOL4_PERIOD_PAGE_SIZE = 50;
@@ -76,24 +71,17 @@ export function MarketPool4Page({ embedded = false }: { embedded?: boolean } = {
 	const [periodQueryText, setPeriodQueryText] = useState("");
 	const [periodPage, setPeriodPage] = useState(0);
 	const normalizedPeriodQuery = periodQueryText.trim();
-	const periodsQuery = useQuery({
-		queryKey: poolPeriodsKeyFor(MARKET, {
+	const periodsQuery = useQuery(
+		poolPeriodsQueryOptions({
+			marketCode: MARKET,
 			limit: POOL4_PERIOD_PAGE_SIZE,
 			offset: periodPage * POOL4_PERIOD_PAGE_SIZE,
 			summaryOnly: true,
 			...(normalizedPeriodQuery ? { q: normalizedPeriodQuery } : {}),
 		}),
-		queryFn: () =>
-			fetchPoolPeriods({
-				market_code: MARKET,
-				limit: POOL4_PERIOD_PAGE_SIZE,
-				offset: periodPage * POOL4_PERIOD_PAGE_SIZE,
-				summary_only: true,
-				...(normalizedPeriodQuery ? { q: normalizedPeriodQuery } : {}),
-			}),
-	});
-	const syncQuery = useQuery({ queryKey: poolSyncStatusKey, queryFn: fetchPoolSyncStatus });
-	const bankrollQuery = useQuery({ queryKey: bankrollKey, queryFn: fetchBankroll });
+	);
+	const syncQuery = useQuery(poolSyncStatusQueryOptions());
+	const bankrollQuery = useQuery(bankrollQueryOptions());
 	const queryClient = useQueryClient();
 
 	const syncMutation = useMutation({
@@ -111,11 +99,13 @@ export function MarketPool4Page({ embedded = false }: { embedded?: boolean } = {
 			? period
 			: defaultPeriod?.period_no;
 	const hasNextPeriodPage = periods.length >= POOL4_PERIOD_PAGE_SIZE;
-	const detailQuery = useQuery({
-		queryKey: poolPeriodDetailKeyFor(MARKET, activePeriod),
-		queryFn: () => fetchPoolPeriodDetail(activePeriod ?? "", MARKET),
-		enabled: activePeriod !== undefined,
-	});
+	const detailQuery = useQuery(
+		poolPeriodDetailQueryOptions({
+			periodNo: activePeriod ?? "",
+			marketCode: MARKET,
+			enabled: activePeriod !== undefined,
+		}),
+	);
 
 	const [picks, setPicks] = useState<Goals4Picks>({});
 	const [submitResult, setSubmitResult] = useState<string | null>(null);
@@ -219,17 +209,20 @@ export function MarketPool4Page({ embedded = false }: { embedded?: boolean } = {
 		() => JSON.stringify(picksPayload.map(({ match_seq, selection_code }) => [match_seq, selection_code])),
 		[picksPayload],
 	);
-	const previewQuery = useQuery({
-		queryKey: poolSlipPreviewKey(MARKET, activePeriod, picksSignature),
-		queryFn: () =>
-			previewPoolSlip({
+	const previewQuery = useQuery(
+		poolSlipPreviewQueryOptions({
+			marketCode: MARKET,
+			periodNo: activePeriod,
+			picksSignature,
+			payload: {
 				market_code: MARKET,
 				stake_per_combination: STAKE_PER_COMBINATION,
 				picks: picksPayload,
-			}),
-		enabled: picksPayload.length > 0,
-		placeholderData: (previous) => previous,
-	});
+			},
+			enabled: picksPayload.length > 0,
+			keepPreviousData: true,
+		}),
+	);
 	const previewGate = poolPreviewGate(previewQuery);
 	const comboCount = previewQuery.data?.combination_count ?? 0;
 

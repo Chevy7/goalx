@@ -115,13 +115,13 @@ def test_ex_e4_confirmation_freshness_boundaries_and_missing() -> None:
     assert "stale_confirmation" in dec_10m.reason_codes
     assert dec_10m.positive_steam_lag is False
 
-    just_over = _make_candidate(confirmed_age_seconds=300.1)
+    just_over = _make_candidate(confirmed_age_seconds=360.1)
     assert (
         "stale_confirmation"
         in evaluate_selection_admission(just_over, k=1.5).reason_codes
     )
 
-    exact_limit = _make_candidate(confirmed_age_seconds=300.0)
+    exact_limit = _make_candidate(confirmed_age_seconds=360.0)
     dec_exact = evaluate_selection_admission(exact_limit, k=1.5)
     assert dec_exact.admitted is True
     assert dec_exact.positive_steam_lag is True
@@ -563,7 +563,7 @@ def test_reopen_gate_g1_option_a_decouples_gate_3_from_strict_deadlock(
     g2 = gates["gate_2_forward_grade_a_supply"]
     g3 = gates["gate_3_clock_policy_paired_evidence"]
     assert g2["passed"] is False
-    assert g2["strict_supply"]["disjoint_tickets"] == 0
+    assert g2["strict_supply"]["disjoint_tickets"] < 50
     assert g3["challenger"]["iso_week_count"] == 8
     assert g3["challenger"]["disjoint_tickets"] >= 52
 

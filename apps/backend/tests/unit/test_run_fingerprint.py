@@ -72,6 +72,9 @@ def test_inplace_update_flips_strong_hash(tmp_path: Path) -> None:
     """F2 回归：rowid 保留型就地 UPDATE（clubelo 日更/understat 回填/
     hist 纠错重灌三类设计内路径）必须换哈希——弱指纹对此全盲已废除。"""
     conn = _migrated_db(tmp_path)
+    from apps.backend.tests.conftest import seed_retired_archive_tables
+
+    seed_retired_archive_tables(conn, ("elo_ratings",))
     faces = data_fp.table_fingerprints(conn)
     assert "admin_match_exclusions" in faces  # F4：gate 门①依赖表在 data 面
     conn.execute(

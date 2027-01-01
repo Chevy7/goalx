@@ -30,9 +30,9 @@ DATE_TO_SID = dict(zip(DATES, ["91001", "91002", "91003"], strict=True))
 @pytest.fixture(autouse=True)
 def _wide_rate_window(monkeypatch: pytest.MonkeyPatch) -> None:
     """放宽滑窗硬顶（noop sleeper 下滑窗顶会忙转到真实时间翻窗）。"""
-    from limits import RateLimitItemPerMinute
+    from goalx_backend.rate_limit import RateSpec
 
-    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateLimitItemPerMinute(10**6))
+    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateSpec.per_minute(10**6))
 
 
 def _day_page(sid: str, league: str = "英超", label: str = "1日20:00") -> bytes:

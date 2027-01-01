@@ -114,8 +114,6 @@ _HEAVY_DATASETS: frozenset[str] = frozenset(
         "shadow-retrain",
         "weekly-agent",
         "fotmob-sync",
-        "polymarket-shadow",
-        "weather-sync",
     }
 )
 # PIT intraday/high-frequency observation jobs must NOT stampede on startup/wakeup.
@@ -305,7 +303,7 @@ _TM_COACH = DatasetSpec(
 
 _SRCT_TENURE = DatasetSpec(
     name="srct-tenure-sync",
-    cron="5 8 * * 1",
+    cron="30 4 * * 1",
     task=tasks.srct_tenure_sync,
     cli_help=(
         "源T任期/队籍班(票08;matchResult逐季+tdl现任+coach两步,raw键幂等"
@@ -340,7 +338,7 @@ _SRCT_TENURE = DatasetSpec(
 
 _ODDS_ANCHOR = DatasetSpec(
     name="odds-anchor-dense",
-    cron="*/5 * * * *",
+    cron="*/2 * * * *",
     task=tasks.odds_anchor_dense,
     cli_help="停售加密探测+开售轮询(票 47/04)",
     flow_help=(
@@ -691,6 +689,7 @@ _SHADOW_RETRAIN = DatasetSpec(
     name="shadow-retrain",
     cron="35 10 * * *",
     task=tasks.shadow_retrain_beat,
+    resume=False,  # v4 Ticket 03: retire legacy DC ml-track scheduled retrain
     cli_help=(
         "影子重训拍(vision票07;漂移PSI即时+月度兜底→重训独立目录→注册"
         "shadow→同流量双写;永无自动晋升)"
@@ -801,6 +800,20 @@ _WEATHER_SYNC = DatasetSpec(
     catchup=False,
 )
 
+_SILVER_COMPACT = DatasetSpec(
+    name="compact-silver",
+    cron="40 4 * * *",
+    task=tasks.compact_silver,
+    cli_help=(
+        "Polars 高频银层历史日分区原子 Compaction"
+        "（仅合并 obs_date < today_utc 多碎片分区）"
+    ),
+    flow_help=("每日低谷对历史高频银层日分区执行 Polars Zstd 原子合并并刷新视图代数。"),
+    heavy=True,
+    resume=True,
+    catchup=True,
+)
+
 #: 注册面（Wave A 新增 4 条：srct-deep-silver / polymarket-shadow / fotmob / weather）
 #: 单 cron 定拍数据集；组合面/双 cron 另见 flows/schedules
 DATASETS: tuple[DatasetSpec, ...] = (
@@ -839,6 +852,7 @@ DATASETS: tuple[DatasetSpec, ...] = (
     _POLYMARKET_SHADOW,
     _FOTMOB_SYNC,
     _WEATHER_SYNC,
+    _SILVER_COMPACT,
 )
 
 

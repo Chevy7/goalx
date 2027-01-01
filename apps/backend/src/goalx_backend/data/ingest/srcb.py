@@ -26,13 +26,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
-from limits import RateLimitItemPerMinute
 from loguru import logger
 
 from goalx_backend.config import Settings
 from goalx_backend.data.ingest.shell import MOBILE_UA
 from goalx_backend.db import utc_now_iso
-from goalx_backend.rate_limit import default_limiter, throttle
+from goalx_backend.rate_limit import RateSpec, default_limiter, throttle
 
 PARSE_VERSION = "srcb_change_v1"
 # 用户圈定核心书小集（2026-09-20，17 pid；TARGET=竞彩官方在售时才有行）
@@ -56,7 +55,7 @@ CORE_PIDS: tuple[str, ...] = (
     "24",  # AGGREGATE（全场共识对照，不进传导链）
 )
 # 滑动窗口加顶（票 57）：0.5s 间距≈120/min 持续，200/min 纯加顶零行为变化
-_RATE_CEILING = RateLimitItemPerMinute(200)
+_RATE_CEILING = RateSpec.per_minute(200)
 # infohub 场次 id 段前缀（审计批D #8 守卫）：zucai_official 切官方源后
 # pool_matches.source_match_id 为 infohubMatchId（204x，主库 1,053 行）。
 # okooo 自家 mid 实测跨 132/133/134 多段（源B 时代 okooo.com 行 + 运行期

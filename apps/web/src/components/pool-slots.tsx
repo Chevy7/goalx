@@ -1,4 +1,4 @@
-import type { MatchTacticalAnnotation, PoolMatch, PoolSelection } from "../api/goalx";
+import type { MatchTacticalAnnotation, PoolMatch, PoolSelection } from "../api/types";
 import { SELECTION_LABELS, SELECTIONS, shortTime, TABULAR_NUMS } from "../lib/ui";
 
 export const COLD_SHARE_MAX = 0.25;

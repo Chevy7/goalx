@@ -256,7 +256,8 @@ def test_materialize_combinations_pick9_golden(db: sqlite3.Connection) -> None:
         bt.add_pool_pick(db, slip, seq, "3")
     assert bt.materialize_combinations(db, slip) == 10
     rows = db.execute(
-        "SELECT selections, stake FROM combinations WHERE slip_id = ? ORDER BY seq",
+        "SELECT selections, ROUND(stake_cents / 100.0, 2) AS stake "
+        "FROM combinations WHERE slip_id = ? ORDER BY seq",
         (slip,),
     ).fetchall()
     assert len(rows) == 10
@@ -374,11 +375,12 @@ def _legacy_combination_row(
 ) -> None:
     """直接落一行旧口径组合（legs 条腿）——绕开物化器模拟历史数据。"""
     db.execute(
-        "INSERT INTO combinations (slip_id, seq, stake, selections) VALUES (?,?,?,?)",
+        "INSERT INTO combinations (slip_id, seq, stake_cents, selections) "
+        "VALUES (?,?,?,?)",
         (
             slip_id,
             seq,
-            2.0,
+            200,
             json.dumps(
                 [{"match_seq": i, "selection_code": "3"} for i in range(1, legs + 1)]
             ),

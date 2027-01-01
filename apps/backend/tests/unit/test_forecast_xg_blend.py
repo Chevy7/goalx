@@ -121,6 +121,9 @@ def _seed_understat(db, league: str, teams: list[str], rounds: int = 8) -> None:
                 }
             )
         day = min(day + 2, 27)
+    from apps.backend.tests.conftest import seed_retired_archive_tables
+
+    seed_retired_archive_tables(db, ("understat_matches",))
     for r in rows:
         db.execute(
             """

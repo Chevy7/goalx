@@ -97,9 +97,9 @@ STATS_HTML = (
 
 @pytest.fixture(autouse=True)
 def _wide_rate_window(monkeypatch: pytest.MonkeyPatch) -> None:
-    from limits import RateLimitItemPerMinute
+    from goalx_backend.rate_limit import RateSpec
 
-    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateLimitItemPerMinute(10**6))
+    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateSpec.per_minute(10**6))
 
 
 def _day_page(sid: str, label: str, score: str) -> bytes:
@@ -159,39 +159,53 @@ def _seed_running_face(db_path: Path) -> None:
     """合成运行面：真实迁移 schema + hist_matches（含一条缺口行）与
     understat_matches（含异常 npxg）种子行（v24 起 admin_match_exclusions
     随迁移就位，种子三行=土超，不触合成 E0 面）。"""
+    from apps.backend.tests.conftest import seed_retired_archive_tables
+
+    from goalx_backend.data import results as rs_store
+
     conn = db.connect(db_path)
     db.migrate(conn)
+    seed_retired_archive_tables(conn, ("understat_matches", "understat_sync_runs"))
     psc_by_day = {
         "2025-10-01": (1.40, 5.00, 8.00),  # 与锚价全等（偏差 0）
         "2025-10-02": (1.42, 5.05, 8.08),  # ~1% 内
         "2025-10-03": (1.39, 4.97, 7.95),  # ~0.7%
     }
-    hist_rows = [
-        (
-            "2526",
-            day,
-            "HomeX",
-            "AwayX",
-            int(score[0]),
-            int(score[2]),
-            "H",
-            *psc_by_day[day],
-        )
+    hist_dicts = [
+        {
+            **dict.fromkeys(rs_store._HIST_REQUIRED),
+            "competition": "E0",
+            "season": "2526",
+            "match_date": day,
+            "home_team": "HomeX",
+            "away_team": "AwayX",
+            "fthg": int(score[0]),
+            "ftag": int(score[2]),
+            "ftr": "H",
+            "psc_home": psc_by_day[day][0],
+            "psc_draw": psc_by_day[day][1],
+            "psc_away": psc_by_day[day][2],
+        }
         for (day, _sid, score) in DAYS
     ]
     # 缺口行：同日比分无语料对应（10-01 英超 3-3）
-    hist_rows.append(
-        ("2526", "2025-10-01", "HomeGap", "AwayGap", 3, 3, "D", 3.0, 3.0, 2.0)
+    hist_dicts.append(
+        {
+            **dict.fromkeys(rs_store._HIST_REQUIRED),
+            "competition": "E0",
+            "season": "2526",
+            "match_date": "2025-10-01",
+            "home_team": "HomeGap",
+            "away_team": "AwayGap",
+            "fthg": 3,
+            "ftag": 3,
+            "ftr": "D",
+            "psc_home": 3.0,
+            "psc_draw": 3.0,
+            "psc_away": 2.0,
+        }
     )
-    conn.executemany(
-        """
-        INSERT INTO hist_matches
-            (competition, season, match_date, home_team, away_team, fthg, ftag,
-             ftr, psc_home, psc_draw, psc_away)
-        VALUES ('E0', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        hist_rows,
-    )
+    rs_store.upsert_hist_matches(conn, hist_dicts)
     npxg_by_day = {
         "2025-10-01": (0.71, 1.68),  # 全等
         "2025-10-02": (0.72, 1.70),  # 微差

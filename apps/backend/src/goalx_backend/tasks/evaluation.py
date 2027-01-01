@@ -14,8 +14,8 @@ import duckdb
 import httpx
 from loguru import logger
 
+from goalx_backend.betting import decision, probes
 from goalx_backend.betting import frozen as frozen_mod
-from goalx_backend.betting import probes
 from goalx_backend.betting.funnel import (
     funnel_liveness,
     record_funnel_day,
@@ -88,6 +88,8 @@ from goalx_backend.llm.review import enqueue_post_settle
 from goalx_backend.modelling import calibrated
 from goalx_backend.modelling.dc_model import TIER1_COMPETITIONS, train_competition
 from goalx_backend.modelling.forecast import (
+    CanonicalSnapshot,
+    freeze_canonical_valuations,
     generate_forecasts,
     record_coverage,
 )
@@ -153,6 +155,41 @@ def forecast_daily(business_date: str | None = None) -> dict[str, int]:
     }
 
 
+def _freeze_canonical_at_anchor(
+    conn: sqlite3.Connection, *, cutoff_at: str
+) -> dict[str, int]:
+    """Freeze pre-SaleStop ``PricingKernel`` canonical valuations at an anchor beat."""
+    cut_dt = datetime.fromisoformat(cutoff_at.replace("Z", "+00:00"))
+    if cut_dt.tzinfo is None:
+        cut_dt = cut_dt.replace(tzinfo=UTC)
+    book = decision.read_book(conn, cut_dt)
+    seen: set[int] = set()
+    snapshots: list[CanonicalSnapshot] = []
+    for (fid, _market, _code), entry in book.items():
+        if fid in seen:
+            continue
+        ref = entry.reference
+        if ref is None or ref.kernel is None:
+            continue
+        stop = entry.value.effective_salestop_utc
+        if stop is None or cut_dt > stop.astimezone(UTC):
+            continue
+        seen.add(fid)
+        snapshots.append(
+            CanonicalSnapshot(
+                fixture_id=fid,
+                matrix=ref.kernel.matrix,
+                model_version=calibrated.MODEL,
+                ht_source=ref.kernel.ht_source,
+                effective_salestop_utc=stop,
+            )
+        )
+    if not snapshots:
+        return {"frozen": 0, "duplicates": 0, "skipped_past_salestop": 0}
+    with atomic(conn):
+        return freeze_canonical_valuations(conn, cutoff_at=cut_dt, snapshots=snapshots)
+
+
 def baseline_freeze() -> dict[str, int]:
     """
     三锚市场基准冻结（auto-paper 票 01）：读库 as-of 冻结，无采集副作用。
@@ -197,6 +234,7 @@ def baseline_freeze() -> dict[str, int]:
                 duck_con=duck_con,
                 silver_built_at=silver_built_at,
             )
+            canonical_stats = _freeze_canonical_at_anchor(conn, cutoff_at=cutoff)
         finally:
             if duck_con is not None:
                 duck_con.close()
@@ -207,6 +245,7 @@ def baseline_freeze() -> dict[str, int]:
         "jc_absent": stats.jc_absent,
         "eu_absent": stats.eu_absent,
         "duplicates": stats.duplicates,
+        "canonical_frozen": canonical_stats["frozen"],
     }
 
 
@@ -427,30 +466,15 @@ def weekly_agent_batch() -> dict[str, object]:
     settings = pkg_attr("get_settings", get_settings)()
     with pkg_attr("task_conn", task_conn)() as conn:
         store = CorpusStore(settings.corpus_root)
-        # 票 06 语义查重缝：真 embedder 注入（教训索引空=零嵌入降级，
-        # 见 rag.LessonDeduper._index_ready）；duck 只读 ATTACH 失败=回
-        # 票 03 精确面（黄口可见，不炸周拍）。active 集构造时快照
-        # （correctness F1：检索只认当前 active 教训面，归档不拦新提案；
-        # 教训库不可读=空集降级回精确面）
-        embedder = rag.FastembedEmbedder()
+        # v4 Ticket 04: SQLite FTS5 active-lesson dedupe (zero ONNX / zero DuckDB).
         active_ids: frozenset[str]
         try:
             active_ids = rag.active_lesson_ids()
         except (lessons.LessonFormatError, OSError, RuntimeError) as exc:
             logger.warning("weekly 语义查重缝降级（教训库不可读）：{}", exc)
             active_ids = frozenset[str]()
-        duck_con: duckdb.DuckDBPyConnection | None = None
-        try:
-            duck_con = rag.connect_rag_in_memory(conn, namespace=rag.NAMESPACE_LESSON)
-        except (duckdb.Error, sqlite3.Error, OSError) as exc:
-            # corpus_duckdb.reader 同款降级面（缺席/被锁占不炸周拍）
-            logger.warning("weekly 语义查重缝降级（duck 内存装载失败）：{}", exc)
         deduper = (
-            rag.LessonDeduper(
-                embedder=embedder, duck_con=duck_con, active_ids=active_ids
-            )
-            if duck_con is not None
-            else None
+            rag.LessonDeduper(conn=conn, active_ids=active_ids) if active_ids else None
         )
 
         def chat(prompt: str) -> weekly_agent.ChatOutcome:
@@ -476,8 +500,6 @@ def weekly_agent_batch() -> dict[str, object]:
                 conn, store=store, chat=chat, lesson_deduper=deduper
             )
         finally:
-            if duck_con is not None:
-                duck_con.close()
             store.close()
 
 

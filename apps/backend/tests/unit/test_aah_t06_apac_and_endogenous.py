@@ -789,16 +789,29 @@ def _seed_mini_gold_inputs(settings: Settings, store: CorpusStore) -> None:
 
     conn = db.connect(settings.db_path)
     db.migrate(conn)
-    conn.execute(
-        """
-        INSERT INTO hist_matches (
-            competition, season, match_date, home_team, away_team,
-            fthg, ftag, ftr, psc_home, psc_draw, psc_away
-        ) VALUES (
-            'E0', '2425', '2024-08-17', 'Arsenal', 'Wolves',
-            2, 0, 'H', 1.25, 6.10, 12.0
-        )
-        """
+    from apps.backend.tests.conftest import seed_retired_archive_tables
+
+    from goalx_backend.data import results as rs_store
+
+    seed_retired_archive_tables(conn, ("understat_matches",))
+    rs_store.upsert_hist_matches(
+        conn,
+        [
+            {
+                **dict.fromkeys(rs_store._HIST_REQUIRED),
+                "competition": "E0",
+                "season": "2425",
+                "match_date": "2024-08-17",
+                "home_team": "Arsenal",
+                "away_team": "Wolves",
+                "fthg": 2,
+                "ftag": 0,
+                "ftr": "H",
+                "psc_home": 1.25,
+                "psc_draw": 6.10,
+                "psc_away": 12.0,
+            }
+        ],
     )
     conn.execute(
         """
@@ -1379,13 +1392,16 @@ def test_ex_r7_mixed_day_120d_apac_two_page_backfill_and_90d_player_impact(
     from datetime import date as dt_date
 
     import httpx
-    from limits import RateLimitItemPerMinute
 
     from goalx_backend import db
     from goalx_backend.data.ingest import srct_night
-    from goalx_backend.rate_limit import PRIORITY_BACKFILL, PriorityTokenBucket
+    from goalx_backend.rate_limit import (
+        PRIORITY_BACKFILL,
+        PriorityTokenBucket,
+        RateSpec,
+    )
 
-    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateLimitItemPerMinute(10**6))  # type: ignore[attr-defined]
+    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateSpec.per_minute(10**6))  # type: ignore[attr-defined]
     settings = _srct_night_test_settings(tmp_path)
     with db.connect(settings.db_path) as conn0:
         db.migrate(conn0)
@@ -1519,11 +1535,11 @@ def test_ex_r7_night_budget_ceiling_graceful_stop_and_idempotent_resume(
     from datetime import date as dt_date
 
     import httpx
-    from limits import RateLimitItemPerMinute
 
     from goalx_backend.data.ingest import srct_night
+    from goalx_backend.rate_limit import RateSpec
 
-    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateLimitItemPerMinute(10**6))  # type: ignore[attr-defined]
+    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateSpec.per_minute(10**6))  # type: ignore[attr-defined]
     settings = _srct_night_test_settings(tmp_path)
     run_today = dt_date(2026, 9, 24)
     day_str = "2026-09-14"

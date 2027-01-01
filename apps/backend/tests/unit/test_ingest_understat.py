@@ -25,6 +25,13 @@ from goalx_backend.modelling.team_align import alias_index, record_odds_api_alia
 NOW = datetime(2026, 9, 21, 1, 0, tzinfo=UTC)
 
 
+@pytest.fixture(autouse=True)
+def _seed_retired_understat_tables(db) -> None:
+    from apps.backend.tests.conftest import seed_retired_archive_tables
+
+    seed_retired_archive_tables(db, ("understat_matches", "understat_sync_runs"))
+
+
 def _settings() -> Settings:
     return Settings(understat_base_url="https://us.test")
 

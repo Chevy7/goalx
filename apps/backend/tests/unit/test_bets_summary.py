@@ -36,18 +36,19 @@ def _insert_bet(
 ) -> None:
     db.execute(
         """
-        INSERT INTO bets (mode, market_kind, purchased, stake, actual_stake,
-                          created_at, status, payout, profit, settled_at,
+        INSERT INTO bets (mode, market_kind, purchased, stake_cents,
+                          actual_stake_cents, created_at, status,
+                          payout_cents, profit_cents, settled_at,
                           snap_ev_consensus, snap_ev_model)
         VALUES (?, 'fixed', ?, ?, ?, '2026-10-31T10:00:00+00:00', ?, NULL, ?, ?, ?, ?)
         """,
         (
             mode,
             purchased,
-            stake,
-            actual_stake,
+            round(stake * 100),
+            round(actual_stake * 100) if actual_stake is not None else None,
             status,
-            profit,
+            round(profit * 100) if profit is not None else None,
             settled_at,
             ev_consensus,
             ev_model,

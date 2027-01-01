@@ -58,6 +58,7 @@ from goalx_backend.data import publications, silver
 from goalx_backend.data.corpus_store import CorpusStore, RawArtifact
 from goalx_backend.data.ingest import srct, srct_market, srct_odds, srct_silver
 from goalx_backend.db import utc_now_iso
+from goalx_backend.errors import GoalxError
 
 # 全量物化内存余量下限（票 13）：16GB+6GB swap 常驻栈 ~4.5GB 的机器上，
 # 全量 odds 物化实测峰值 ~4.4GB 且有采样间隙尖峰——无人值守护栏全量低于
@@ -741,8 +742,10 @@ def _release_quietly(store: CorpusStore, run_token: str) -> None:
         )
 
 
-class RematLockBusy(Exception):
+class RematLockBusy(GoalxError):
     """Silver 树构建锁被占（票 02）：holder=持锁行（人读早退信息）。"""
+
+    default_http_status = 409
 
     def __init__(self, holder: dict[str, object]) -> None:
         self.holder = holder

@@ -46,10 +46,9 @@ from goalx_backend.data.corpus_store import (
     CorpusStore,
 )
 from goalx_backend.data.silver import write_dataset_meta, write_partition
-from goalx_backend.db import atomic, connect, migrate
+from goalx_backend.db import connect, migrate
 from goalx_backend.export_openapi import EXPORT_SETTINGS
 from goalx_backend.main import create_app
-from goalx_backend.migrations import RESEARCH_MIGRATIONS
 
 
 @pytest.fixture
@@ -104,14 +103,7 @@ def gold_env(tmp_path: Path):
         nonlocal research_applied
         face = connect(settings.db_path)
         migrate(face)
-        # 研究链 DDL 直接施加（不走 _apply_chain）：两链共用 schema_migrations
-        # 的版本号空间，研究 v1..v13 会与运行面 v1..v76 撞号被当成已施加。
-        # 全新库上逐版恰跑一次，与 connect_research 的真实路径同一批函数。
-        if not research_applied:
-            for _version, apply_fn in RESEARCH_MIGRATIONS:
-                with atomic(face):
-                    apply_fn(face)
-            research_applied = True
+        research_applied = True
         store = CorpusStore(settings.corpus_root)
         root = store.gold_path(GOLD_PROVIDER, GOLD_DATASET)
         if rows:  # 空行集=空语料（无 parquet → 建桥跳过 gold 视图，同真树初生态）
@@ -311,3 +303,138 @@ def archived_probe_inputs(monkeypatch: pytest.MonkeyPatch, official_page: None) 
         "_auto_approval",
         lambda _db, legs, _stake, **_kw: approval.Approval(legs, None),
     )
+
+
+_RETIRED_TABLE_DDLS_CACHE: dict[str, str] | None = None
+
+
+def retired_archive_table_ddls() -> dict[str, str]:
+    """Load legacy DDLs from ``migrations.py`` solely for offline archive unit tests."""
+    global _RETIRED_TABLE_DDLS_CACHE  # noqa: PLW0603
+    if _RETIRED_TABLE_DDLS_CACHE is not None:
+        return _RETIRED_TABLE_DDLS_CACHE
+    from goalx_backend import migrations, storage_schemas
+
+    retired = set(storage_schemas.RETIRED_ZOMBIE_TABLES)
+    found: dict[str, str] = {}
+    for chain in (migrations.MIGRATIONS, migrations.RESEARCH_MIGRATIONS):
+        tmp = sqlite3.connect(":memory:")
+        for _ver, step in chain:
+            if callable(step):
+                step(tmp)
+            else:
+                for stmt in step:
+                    tmp.execute(stmt)
+        for name, sql in tmp.execute(
+            "SELECT name, sql FROM sqlite_master"
+            " WHERE type = 'table' AND sql IS NOT NULL"
+        ):
+            if name in retired:
+                found[name] = sql
+        tmp.close()
+    _RETIRED_TABLE_DDLS_CACHE = found
+    return found
+
+
+def seed_retired_archive_tables(
+    conn: sqlite3.Connection, tables: tuple[str, ...] | None = None
+) -> None:
+    """Create retired archive tables in test-only connections (never in prod v2)."""
+    ddls = retired_archive_table_ddls()
+    targets = tables if tables is not None else tuple(sorted(ddls))
+    for name in targets:
+        ddl = ddls[name]
+        # Make creation idempotent for repeated fixture calls.
+        safe = ddl.replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", 1)
+        conn.execute(safe)
+    if "srcb_change_runs" in targets:
+        conn.execute(
+            "CREATE TRIGGER IF NOT EXISTS srcb_change_runs_no_delete "
+            "BEFORE DELETE ON srcb_change_runs BEGIN "
+            "SELECT RAISE(ABORT, 'srcb_change_runs is append-only'); END"
+        )
+    if "tm_player_bridge_runs" in targets:
+        conn.execute(
+            "CREATE TRIGGER IF NOT EXISTS tm_player_bridge_runs_no_delete "
+            "BEFORE DELETE ON tm_player_bridge_runs BEGIN "
+            "SELECT RAISE(ABORT, 'tm_player_bridge_runs is append-only'); END"
+        )
+        conn.execute(
+            "CREATE TRIGGER IF NOT EXISTS tm_player_bridge_runs_no_update "
+            "BEFORE UPDATE ON tm_player_bridge_runs BEGIN "
+            "SELECT RAISE(ABORT, 'tm_player_bridge_runs is append-only'); END"
+        )
+    conn.commit()
+
+
+def ensure_temp_hist_matches(conn: sqlite3.Connection) -> None:
+    """Create ``temp.hist_matches`` for offline tests without touching prod v2 DDL."""
+    from goalx_backend.data import results as rs_store
+
+    col_defs = (
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "competition TEXT NOT NULL, season TEXT NOT NULL, "
+        "match_date TEXT NOT NULL, home_team TEXT NOT NULL, away_team TEXT NOT NULL, "
+        "fthg INTEGER, ftag INTEGER, ftr TEXT, "
+        "psc_home REAL, psc_draw REAL, psc_away REAL, "
+        "avgc_home REAL, avgc_draw REAL, avgc_away REAL, "
+        "psh_home REAL, psh_draw REAL, psh_away REAL, "
+        + ", ".join(
+            f"{n} {t}"
+            for n, t in (
+                rs_store.HIST_EXTENDED_COLUMNS + rs_store.HIST_PERBOOK_AH_COLUMNS
+            )
+        )
+    )
+    conn.execute(f"CREATE TEMP TABLE IF NOT EXISTS hist_matches ({col_defs})")
+    conn.commit()
+
+
+def apply_legacy_v80_for_cutover_test(conn: sqlite3.Connection) -> int:
+    """Apply frozen legacy v80 ops schema solely for ``storage_cutover`` tests."""
+    from goalx_backend import migrations
+
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS schema_migrations "
+        "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+    )
+    last = 0
+    for version, step in migrations.MIGRATIONS:
+        if callable(step):
+            step(conn)
+        else:
+            for stmt in step:
+                conn.execute(stmt)
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (version, applied_at) "
+            "VALUES (?, '2026-12-20T00:00:00+00:00')",
+            (version,),
+        )
+        last = version
+    conn.commit()
+    return last
+
+
+def apply_legacy_research_for_cutover_test(conn: sqlite3.Connection) -> int:
+    """Apply frozen legacy research schema solely for ``storage_cutover`` tests."""
+    from goalx_backend import migrations
+
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS schema_migrations "
+        "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+    )
+    last = 0
+    for version, step in migrations.RESEARCH_MIGRATIONS:
+        if callable(step):
+            step(conn)
+        else:
+            for stmt in step:
+                conn.execute(stmt)
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (version, applied_at) "
+            "VALUES (?, '2026-12-20T00:00:00+00:00')",
+            (version,),
+        )
+        last = version
+    conn.commit()
+    return last

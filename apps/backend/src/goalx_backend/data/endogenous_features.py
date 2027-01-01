@@ -33,6 +33,12 @@ import pyarrow as pa
 
 from goalx_backend.data import silver
 from goalx_backend.data.corpus_store import CorpusStore
+from goalx_backend.data.venues import (
+    CANONICAL_VENUES as _CANONICAL_VENUES,
+)
+from goalx_backend.data.venues import (
+    DEFAULT_VENUE_COORDS as VENUE_COORDS,
+)
 from goalx_backend.db import utc_now_iso
 
 PROVIDER: Final[str] = "srct"
@@ -78,115 +84,7 @@ EARTH_RADIUS_KM: Final[float] = 6371.0088
 # Pure leaf venue coordinate lookup (lat, lon) aligned with core Euro + APAC clubs.
 # Keys are normalized lowercase strings (Chinese and English club aliases).
 _RAW_VENUE_COORDS: Final[dict[tuple[str, ...], tuple[float, float]]] = {
-    # EPL
-    ("arsenal", "阿森纳"): (51.5549, -0.1084),
-    ("liverpool", "利物浦"): (53.4308, -2.9608),
-    ("manchester city", "曼彻斯特城", "曼城"): (53.4831, -2.2004),
-    ("manchester united", "曼彻斯特联", "曼联"): (53.4631, -2.2913),
-    ("chelsea", "切尔西"): (51.4817, -0.1910),
-    ("tottenham", "spurs", "托特纳姆热刺", "热刺"): (51.6042, -0.0662),
-    ("aston villa", "阿斯顿维拉"): (52.5092, -1.8848),
-    ("newcastle united", "纽卡斯尔联"): (54.9756, -1.6217),
-    ("everton", "埃弗顿"): (53.4279, -3.0040),
-    ("crystal palace", "水晶宫"): (51.3983, -0.0855),
-    ("west ham", "west ham united", "西汉姆联"): (51.5387, -0.0166),
-    ("wolves", "wolverhampton", "伍尔弗汉普顿", "狼队"): (52.5902, -2.1304),
-    ("brighton", "布莱顿"): (50.8618, -0.0837),
-    ("bournemouth", "伯恩茅斯"): (50.7352, -1.8383),
-    ("brentford", "布伦特福德"): (51.4907, -0.2886),
-    ("fulham", "富勒姆"): (51.4749, -0.2217),
-    ("nottingham forest", "诺丁汉森林"): (52.9400, -1.1329),
-    ("ipswich", "ipswich town", "伊普斯维奇"): (52.0551, 1.1449),
-    ("leicester city", "莱斯特城"): (52.6204, -1.1422),
-    ("southampton", "南安普敦"): (50.9058, -1.3910),
-    ("leeds united", "利兹联"): (53.7778, -1.5722),
-    ("sunderland", "桑德兰"): (54.9144, -1.3883),
-    ("burnley", "伯恩利"): (53.7890, -2.2302),
-    # Core Euro Big-5 + Eredivisie + Primeira Liga
-    ("real madrid", "皇家马德里", "皇马"): (40.4531, -3.6883),
-    ("barcelona", "巴塞罗那"): (41.3809, 2.1228),
-    ("atletico madrid", "马德里竞技"): (40.4362, -3.5995),
-    ("bayern munich", "拜仁慕尼黑", "拜仁"): (48.2188, 11.6247),
-    ("borussia dortmund", "多特蒙德"): (51.4926, 7.4518),
-    ("leverkusen", "勒沃库森"): (51.0383, 7.0022),
-    ("rb leipzig", "莱比锡红牛"): (51.3458, 12.3482),
-    ("ac milan", "inter milan", "ac米兰", "国际米兰"): (45.4781, 9.1240),
-    ("juventus", "尤文图斯"): (45.1096, 7.6413),
-    ("roma", "lazio", "罗马", "拉齐奥"): (41.9341, 12.4547),
-    ("napoli", "那不勒斯"): (40.8280, 14.1930),
-    ("psg", "paris saint-germain", "巴黎圣日耳曼"): (48.8414, 2.2530),
-    ("marseille", "马赛"): (43.2698, 5.3959),
-    ("lyon", "里昂"): (45.7652, 4.9821),
-    ("ajax", "阿贾克斯"): (52.3144, 4.9419),
-    ("feyenoord", "费耶诺德"): (51.8939, 4.5232),
-    ("psv", "埃因霍温"): (51.4417, 5.4675),
-    ("benfica", "本菲卡"): (38.7527, -9.1847),
-    ("sporting cp", "里斯本竞技", "葡萄牙体育"): (38.7613, -9.1608),
-    ("porto", "fc porto", "波尔图"): (41.1618, -8.5836),
-    ("braga", "布拉加"): (41.5624, -8.4310),
-    # J1 / J2 League (Japan)
-    ("urawa reds", "浦和红钻"): (35.9031, 139.7176),
-    ("kawasaki frontale", "川崎前锋"): (35.5858, 139.6527),
-    ("yokohama f. marinos", "横滨水手"): (35.5100, 139.6064),
-    ("fc tokyo", "fc东京", "东京fc"): (35.6642, 139.5272),
-    ("kashima antlers", "鹿岛鹿角"): (35.9919, 140.6404),
-    ("kashiwa reysol", "柏太阳神"): (35.8486, 139.9756),
-    ("gamba osaka", "大阪钢巴"): (34.8026, 135.5382),
-    ("cerezo osaka", "大阪樱花"): (34.6143, 135.5186),
-    ("vissel kobe", "神户胜利船"): (34.6567, 135.1695),
-    ("sanfrecce hiroshima", "广岛三箭"): (34.4008, 132.4547),
-    ("nagoya grampus", "名古屋鲸鱼", "名古屋鲸八"): (35.0844, 137.1709),
-    ("machida zelvia", "町田泽维亚"): (35.5924, 139.4385),
-    ("tokyo verdy", "东京绿茵"): (35.6642, 139.5272),
-    ("avispa fukuoka", "福冈黄蜂"): (33.5859, 130.4608),
-    ("shimizu s-pulse", "清水心跳"): (34.9847, 138.4813),
-    ("jubilo iwata", "磐田喜悦"): (34.7253, 137.8787),
-    ("hokkaido consadole sapporo", "札幌冈萨多"): (43.0151, 141.4098),
-    ("albirex niigata", "新泻天鹅"): (37.8825, 139.0592),
-    ("kyoto sanga", "京都不死鸟"): (35.0169, 135.5853),
-    ("shonan bellmare", "湘南海洋"): (35.3436, 139.3413),
-    ("sagan tosu", "鸟栖砂岩"): (33.3717, 130.5200),
-    ("vegalta sendai", "仙台七夕"): (38.3191, 140.8819),
-    ("fagiano okayama", "冈山绿雉"): (34.6806, 133.9178),
-    # K League 1 (South Korea)
-    ("jeonbuk hyundai", "jeonbuk", "全北现代"): (35.8682, 127.0644),
-    ("ulsan hd", "ulsan", "蔚山现代", "蔚山hd"): (35.5353, 129.2597),
-    ("fc seoul", "首尔fc", "fc首尔"): (37.5683, 126.8973),
-    ("pohang steelers", "浦项制铁"): (35.9977, 129.3844),
-    ("incheon united", "仁川联"): (37.4662, 126.6431),
-    ("daegu fc", "大邱fc"): (35.8813, 128.5882),
-    ("gangwon fc", "江原fc"): (37.8856, 127.6908),
-    ("gwangju fc", "光州fc"): (35.1310, 126.8749),
-    ("suwon fc", "水原fc"): (37.2977, 127.0113),
-    ("jeju united", "jeju sk", "济州联", "济州sk"): (33.2462, 126.5094),
-    ("daejeon hana citizen", "大田市民", "大田韩亚市民"): (36.3652, 127.3249),
-    # A-League (Australia / New Zealand)
-    ("melbourne city", "墨尔本城", "melbourne victory", "墨尔本胜利"): (
-        -37.8251,
-        144.9838,
-    ),
-    ("adelaide united", "阿德莱德联"): (-34.9073, 138.5692),
-    ("sydney fc", "悉尼fc"): (-33.8891, 151.2254),
-    ("brisbane roar", "布里斯班狮吼"): (-27.4648, 153.0096),
-    ("western sydney", "西悉尼漫步者"): (-33.8080, 150.9999),
-    ("central coast mariners", "中央海岸水手"): (-33.4281, 151.3374),
-    ("perth glory", "珀斯光荣"): (-31.9457, 115.8700),
-    ("auckland fc", "奥克兰fc"): (-36.9182, 174.8127),
-    ("wellington phoenix", "惠灵顿凤凰"): (-41.2731, 174.7859),
-    ("macarthur fc", "麦克阿瑟fc"): (-34.0517, 150.8342),
-    ("newcastle jets", "纽卡斯尔喷气机"): (-32.9189, 151.7266),
-    # ACLE East clubs
-    ("shanghai port", "上海海港"): (31.2397, 121.6085),
-    ("shanghai shenhua", "上海申花"): (31.1833, 121.4375),
-    ("shandong taishan", "山东泰山"): (36.6476, 117.1072),
-    ("buriram united", "武里南联"): (14.9660, 103.0942),
-    ("johor darul ta'zim", "柔佛新山", "柔佛dt"): (1.4936, 103.6194),
-}
-
-VENUE_COORDS: Final[dict[str, tuple[float, float]]] = {
-    alias.strip().lower(): coords
-    for aliases, coords in _RAW_VENUE_COORDS.items()
-    for alias in aliases
+    v.aliases: (v.lat, v.lon) for v in _CANONICAL_VENUES if v.aliases
 }
 
 
@@ -982,6 +880,13 @@ def _lookup_materialized_endogenous_row(
             away_rest_hours=float(row[9]) if row[9] is not None else None,
         ),
     )
+
+
+def lookup_materialized_endogenous_row(
+    duck_con: duckdb.DuckDBPyConnection, sid: str
+) -> EndogenousMatchFeatures | None:
+    """Read a materialized ``endogenous_match_features`` row by Source T ``sid``."""
+    return _lookup_materialized_endogenous_row(duck_con, sid)
 
 
 def query_endogenous_match_features(  # noqa: PLR0913 - keyword-only public query API

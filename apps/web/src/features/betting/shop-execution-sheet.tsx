@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, SkipForward, Smartphone } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { type Bet, evaluateTaxCliff, fetchTaxGroupExposure, recordExecutionReceipt } from "../../api/goalx";
+import type { Bet } from "../../api/types";
 import {
 	Drawer,
 	DrawerClose,
@@ -17,12 +17,12 @@ import {
 	executionReceiptsKey,
 	paperAccountKey,
 	slipsKey,
-	taxCliffKey,
 	taxGroupExposureKey,
 } from "../../lib/query-keys";
 import { computeConditionalGroupPrize } from "../../lib/tax-exposure";
 import { errorText, parseShanghaiDateTimeLocal, SELECTION_LABELS, TABULAR_NUMS } from "../../lib/ui";
 import { MatchedParlaySummaryStrip } from "./parlay-optimize-hints";
+import { recordExecutionReceipt, taxCliffQueryOptions, taxGroupExposureQueryOptions } from "./queries";
 
 function formatMarketLabel(market: string, goalLine?: number | null): string {
 	if (market === "had") return "胜平负";
@@ -145,12 +145,12 @@ export function ShopExecutionSheet({
 			? parsedStakeNum
 			: (bet?.stake ?? 0);
 
-	const exposureQuery = useQuery({
-		queryKey: taxGroupExposureKey,
-		queryFn: fetchTaxGroupExposure,
-		enabled: Boolean(bet && open && bet.mode === "live"),
-		staleTime: 10_000,
-	});
+	const exposureQuery = useQuery(
+		taxGroupExposureQueryOptions({
+			enabled: Boolean(bet && open && bet.mode === "live"),
+			staleTime: 10_000,
+		}),
+	);
 	const liveOpenBets = bet?.mode === "live" ? (exposureQuery.data?.open_bets ?? []) : [];
 	const matchingOpenBet = bet ? liveOpenBets.find((item) => item.bet_id === bet.id) : undefined;
 	const targetTaxGroup = matchingOpenBet?.tax_group ?? liveOpenBets[0]?.tax_group ?? "";
@@ -160,23 +160,18 @@ export function ShopExecutionSheet({
 			: 0;
 	const exposureReady = bet?.mode !== "live" || (!exposureQuery.isPending && !exposureQuery.isError);
 
-	const cliffQuery = useQuery({
-		queryKey: taxCliffKey({
-			leg_odds: cliffLegOdds,
-			stake: validEvenStake,
-			same_group_existing_prize: sameGroupExistingPrize,
-			conservative_prob: conservativeProb,
-		}),
-		queryFn: () =>
-			evaluateTaxCliff({
+	const cliffQuery = useQuery(
+		taxCliffQueryOptions({
+			payload: {
 				leg_odds: cliffLegOdds,
 				stake: validEvenStake,
 				same_group_existing_prize: sameGroupExistingPrize,
 				conservative_prob: conservativeProb,
-			}),
-		enabled: Boolean(bet && open && exposureReady && cliffLegOdds.length > 0 && cliffLegOdds.every((o) => o > 1)),
-		staleTime: 10_000,
-	});
+			},
+			enabled: Boolean(bet && open && exposureReady && cliffLegOdds.length > 0 && cliffLegOdds.every((o) => o > 1)),
+			staleTime: 10_000,
+		}),
+	);
 
 	function handleLegOddsChange(fixtureId: number, raw: string) {
 		if (!bet) return;
@@ -400,7 +395,7 @@ export function ShopExecutionSheet({
 						</p>
 						<p className="mt-1 text-[11px] text-foreground">
 							{floor !== null
-								? "终端机实时赔率低于此红线时，正边际归零，请当场弃单。"
+								? `低于 @${floor.toFixed(2)} 停打弃单（正边际归零，请当场弃单）。`
 								: "本注未携带建注概率快照，无法反算盈亏平衡红线。"}
 						</p>
 					</div>

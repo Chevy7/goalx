@@ -19,9 +19,9 @@ from pydantic import BaseModel, Field
 
 from goalx_backend.config import Settings, get_settings
 from goalx_backend.data import corpus_duckdb
+from goalx_backend.data import polymarket_replay as pmr
 from goalx_backend.data.ingest import polymarket as pm
 from goalx_backend.evaluation import polymarket_markout as pmm
-from goalx_backend.evaluation import polymarket_replay as pmr
 from goalx_backend.modelling import polymarket_derivatives as pmd
 from goalx_backend.modelling.score_matrix import ScoreMatrix
 from goalx_backend.models import IsoTimestamp

@@ -624,22 +624,6 @@ def test_fastlane_priority_live_preempts_backfill_under_30pm_ceiling(
     prod_bucket = rate_limit.srct_priority_bucket()
     assert prod_bucket._rate_per_sec == pytest.approx(30.0 / 60.0)
 
-    bucket = rate_limit.PriorityTokenBucket(rate_per_minute=600.0, capacity=1.0)
-    assert bucket.try_acquire(rate_limit.PRIORITY_LIVE) is True  # drain initial token
-
-    order: list[str] = []
-    bf_started = threading.Event()
-
-    def backfill_worker() -> None:
-        bf_started.set()
-        assert bucket.acquire(rate_limit.PRIORITY_BACKFILL, timeout=5.0) is True
-        order.append("backfill")
-
-    t_bf = threading.Thread(target=backfill_worker)
-    t_bf.start()
-    bf_started.wait(timeout=2.0)
-    time.sleep(0.01)
-
     settings = _fastlane_settings(tmp_path)
     from goalx_backend.db import connect as db_connect
     from goalx_backend.db import migrate
@@ -674,6 +658,21 @@ def test_fastlane_priority_live_preempts_backfill_under_30pm_ceiling(
 
     store = CorpusStore(settings.corpus_root)
     conn_run = db_connect(settings.db_path)
+    bucket = rate_limit.PriorityTokenBucket(rate_per_minute=600.0, capacity=1.0)
+    assert bucket.try_acquire(rate_limit.PRIORITY_LIVE) is True  # drain initial token
+
+    order: list[str] = []
+    bf_started = threading.Event()
+
+    def backfill_worker() -> None:
+        bf_started.set()
+        assert bucket.acquire(rate_limit.PRIORITY_BACKFILL, timeout=5.0) is True
+        order.append("backfill")
+
+    t_bf = threading.Thread(target=backfill_worker)
+    t_bf.start()
+    bf_started.wait(timeout=2.0)
+    time.sleep(0.01)
     try:
         with httpx.Client(transport=httpx.MockTransport(handler)) as client:
             res = srct_shift.run_pre_salestop_fastlane(

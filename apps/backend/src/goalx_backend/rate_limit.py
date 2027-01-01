@@ -1,16 +1,11 @@
 """
-统一限流闸门（用户裁定 HTTP 套件之 limits 件，2026-09-23）与源T 优先级令牌桶（D-5）。
+Unified sliding-window rate limiter (``pyrate-limiter``) and Source T priority bucket.
 
-限流一律时间滑动窗口（``MovingWindowRateLimiter`` + ``MemoryStorage``，
-进程内、无外部存储依赖）。跨域共享：data/ingest 与 llm 采集器同用。
-
-语义约定：固定礼貌间距 sleep（0.3/0.5s）是**间距参数**，窗口只加顶不改
-间距——把均匀间距换成可突发的滑窗对 WAF 敏感源是行为退化（票 57 不变量）。
-每次线上尝试前过闸；满窗时睡到窗口滑出再打。
-
-D-5 补充：单进程内嵌调度下，源T 在售临场拍（``PRIORITY_LIVE=0``）与夜班/任期
-回填（``PRIORITY_BACKFILL=1``）共享 ``PriorityTokenBucket``，保证临场拍严格优先
-获得请求令牌且总速率永不越 ``30/min`` 硬顶。
+Replaces ``limits`` with monotonic-clock ``pyrate-limiter`` buckets encapsulated
+solely in this module (enforced by Ruff ``TID251``). Wall-clock jumps cannot
+stall or prematurely open windows. CLI processes automatically halve the Source T
+rate ceiling from ``30.0/min`` to ``15.0/min`` whenever another active process
+holds ``serve.lock``.
 """
 
 from __future__ import annotations
@@ -18,20 +13,97 @@ from __future__ import annotations
 import heapq
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
 
-from limits import RateLimitItem
-from limits.storage import MemoryStorage
-from limits.strategies import MovingWindowRateLimiter
+from pyrate_limiter import InMemoryBucket, Rate, RateItem, SlidingWindowLog
+
+from goalx_backend.storage_layout import _probe_flock_held
 
 #: 源T 全局请求优先级：数值越小越优先。
 PRIORITY_LIVE = 0
 PRIORITY_BACKFILL = 1
+DEFAULT_SRCT_RATE_PER_MINUTE = 30.0
+CLI_BACKOFF_SRCT_RATE_PER_MINUTE = 15.0
 
 
-def default_limiter() -> MovingWindowRateLimiter:
-    """新建滑动窗口限流器（每次采集调用一个，随调用生命周期）。"""
-    return MovingWindowRateLimiter(MemoryStorage())
+@dataclass(frozen=True, slots=True)
+class RateSpec:
+    """Rate limit specification: at most ``limit`` hits per ``window_seconds``."""
+
+    limit: int
+    window_seconds: float
+
+    def __post_init__(self) -> None:
+        """Validate positive limit and window duration."""
+        if self.limit <= 0:
+            raise ValueError("limit must be > 0")
+        if self.window_seconds <= 0:
+            raise ValueError("window_seconds must be > 0")
+
+    @property
+    def amount(self) -> int:
+        """Backward-compatible alias for ``limit`` (legacy ``limits`` API)."""
+        return self.limit
+
+    @property
+    def interval_ms(self) -> int:
+        """Window duration in integer milliseconds (>= 1)."""
+        return max(1, round(self.window_seconds * 1000.0))
+
+    @classmethod
+    def per_minute(cls, limit: int) -> RateSpec:
+        """Create a ``limit`` requests per 60-second sliding window."""
+        return cls(limit=limit, window_seconds=60.0)
+
+    @classmethod
+    def per_second(cls, limit: int) -> RateSpec:
+        """Create a ``limit`` requests per 1-second sliding window."""
+        return cls(limit=limit, window_seconds=1.0)
+
+
+class SlidingWindowLimiter:
+    """Thread-safe monotonic sliding-window limiter backed by ``pyrate-limiter``."""
+
+    def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._buckets: dict[tuple[int, int], InMemoryBucket] = {}
+
+    def _bucket_for(self, spec: RateSpec) -> InMemoryBucket:
+        key = (spec.limit, spec.interval_ms)
+        bucket = self._buckets.get(key)
+        if bucket is None:
+            rate = Rate(spec.limit, spec.interval_ms)
+            bucket = InMemoryBucket([rate], algorithm=SlidingWindowLog())
+            self._buckets[key] = bucket
+        return bucket
+
+    def try_hit(self, spec: RateSpec) -> tuple[bool, float]:
+        """Attempt one hit; return ``(allowed, wait_seconds)`` using monotonic clock."""
+        with self._lock:
+            now_ms = int(self._clock() * 1000.0)
+            bucket = self._bucket_for(spec)
+            item = RateItem(name="default", timestamp=now_ms, weight=1)
+            allowed = bool(bucket.put(item))
+            if allowed:
+                return True, 0.0
+            wait_ms = bucket.waiting(item)
+            ms = int(wait_ms) if isinstance(wait_ms, int) else 5
+            return False, max(float(ms) / 1000.0, 0.005)
+
+    def hit(self, spec: RateSpec) -> bool:
+        """Backward-compatible single-shot check returning ``True`` if allowed."""
+        allowed, _ = self.try_hit(spec)
+        return allowed
+
+
+def default_limiter(
+    *, clock: Callable[[], float] = time.monotonic
+) -> SlidingWindowLimiter:
+    """Create a fresh monotonic sliding-window limiter."""
+    return SlidingWindowLimiter(clock=clock)
 
 
 class PriorityTokenBucket:
@@ -40,7 +112,7 @@ class PriorityTokenBucket:
     def __init__(
         self,
         *,
-        rate_per_minute: float = 30.0,
+        rate_per_minute: float = DEFAULT_SRCT_RATE_PER_MINUTE,
         capacity: float = 1.0,
         clock: Callable[[], float] = time.monotonic,
         sleeper: Callable[[float], None] = time.sleep,
@@ -49,7 +121,8 @@ class PriorityTokenBucket:
             raise ValueError("rate_per_minute must be > 0")
         if capacity < 1.0:
             raise ValueError("capacity must be >= 1.0")
-        self._rate_per_sec = rate_per_minute / 60.0
+        self._rate_per_minute = float(rate_per_minute)
+        self._rate_per_sec = self._rate_per_minute / 60.0
         self._capacity = capacity
         self._tokens = capacity
         self._clock = clock
@@ -60,6 +133,11 @@ class PriorityTokenBucket:
         self._seq = 0
         self._waiters: list[tuple[int, int]] = []
         self._granted: dict[int, int] = {}
+
+    @property
+    def rate_per_minute(self) -> float:
+        """Effective token refill rate per minute."""
+        return self._rate_per_minute
 
     def _refill_locked(self, now: float) -> None:
         elapsed = max(0.0, now - self._last_refill)
@@ -136,6 +214,7 @@ class PriorityTokenBucket:
         with self._cond:
             self._refill_locked(self._clock())
             return {
+                "rate_per_minute": self._rate_per_minute,
                 "tokens": round(self._tokens, 4),
                 "pending": len(self._waiters),
                 "granted": dict(self._granted),
@@ -144,15 +223,61 @@ class PriorityTokenBucket:
 
 _BUCKET_LOCK = threading.Lock()
 _SRCT_PRIORITY_BUCKET: PriorityTokenBucket | None = None
+_THIS_PROCESS_HOLDS_SERVE_LOCK = False
 
 
-def srct_priority_bucket() -> PriorityTokenBucket:
-    """Process-wide Source T global priority token bucket (30/min ceiling)."""
+def mark_serve_lock_held(held: bool = True) -> None:
+    """Record whether this process owns ``serve.lock`` (avoids self-throttling)."""
+    global _THIS_PROCESS_HOLDS_SERVE_LOCK  # noqa: PLW0603
+    with _BUCKET_LOCK:
+        _THIS_PROCESS_HOLDS_SERVE_LOCK = held
+
+
+def _default_serve_lock_candidates() -> tuple[Path, ...]:
+    from goalx_backend.config import get_settings  # noqa: PLC0415
+
+    settings = get_settings()
+    return (
+        settings.state_root / "runtime" / "serve.lock",
+        Path(".scratch") / "serve.lock",
+    )
+
+
+def _external_serve_lock_active(lock_paths: Sequence[Path] | None = None) -> bool:
+    if _THIS_PROCESS_HOLDS_SERVE_LOCK:
+        return False
+    candidates = (
+        lock_paths if lock_paths is not None else _default_serve_lock_candidates()
+    )
+    return any(_probe_flock_held(path) for path in candidates)
+
+
+def srct_priority_bucket(
+    *, lock_paths: Sequence[Path] | None = None
+) -> PriorityTokenBucket:
+    """
+    Process-wide Source T global priority token bucket.
+
+    Uses ``30.0/min`` normally; halves to ``15.0/min`` in CLI processes when
+    another active process holds an flock on ``serve.lock``.
+    """
     global _SRCT_PRIORITY_BUCKET  # noqa: PLW0603
     with _BUCKET_LOCK:
+        if lock_paths is not None:
+            rate = (
+                CLI_BACKOFF_SRCT_RATE_PER_MINUTE
+                if _external_serve_lock_active(lock_paths)
+                else DEFAULT_SRCT_RATE_PER_MINUTE
+            )
+            return PriorityTokenBucket(rate_per_minute=rate, capacity=1.0)
         if _SRCT_PRIORITY_BUCKET is None:
+            rate = (
+                CLI_BACKOFF_SRCT_RATE_PER_MINUTE
+                if _external_serve_lock_active()
+                else DEFAULT_SRCT_RATE_PER_MINUTE
+            )
             _SRCT_PRIORITY_BUCKET = PriorityTokenBucket(
-                rate_per_minute=30.0, capacity=1.0
+                rate_per_minute=rate, capacity=1.0
             )
         return _SRCT_PRIORITY_BUCKET
 
@@ -169,16 +294,18 @@ def reset_srct_priority_bucket(
 
 
 def throttle(
-    limiter: MovingWindowRateLimiter,
-    item: RateLimitItem,
+    limiter: SlidingWindowLimiter,
+    item: RateSpec,
     sleeper: Callable[[float], None] = time.sleep,
     *,
     priority_bucket: PriorityTokenBucket | None = None,
     priority: int = PRIORITY_BACKFILL,
 ) -> None:
-    """限流闸门：可选先过全局优先级令牌桶，满窗时睡到窗口滑出再打。"""
+    """Wait on optional priority bucket, then sleep monotonic sliding-window delay."""
     if priority_bucket is not None:
         priority_bucket.acquire(priority)
-    while not limiter.hit(item):
-        wait = float(limiter.get_window_stats(item).reset_time) - time.time()
-        sleeper(max(wait, 0.05))
+    while True:
+        allowed, wait_seconds = limiter.try_hit(item)
+        if allowed:
+            return
+        sleeper(wait_seconds)

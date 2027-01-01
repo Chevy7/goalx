@@ -5,7 +5,6 @@ from __future__ import annotations
 import math
 
 import pytest
-from penaltyblog.models import DixonColesGoalModel
 
 from goalx_backend.markets import CRS_EXACT_SCORES
 from goalx_backend.modelling.score_matrix import (
@@ -64,6 +63,7 @@ def test_dc_rho_adjusts_low_scores_only() -> None:
 
 def test_matches_penaltyblog_predict() -> None:
     # 纯函数矩阵构建与 penaltyblog 拟合输出逐位一致（票 26 工件复载前提）
+    pb_models = pytest.importorskip("penaltyblog.models")
     import numpy as np
 
     rng = np.random.default_rng(11)
@@ -84,7 +84,9 @@ def test_matches_penaltyblog_predict() -> None:
         goals_away.append(int(rng.poisson(lam_a)))
         teams_home.append(home)
         teams_away.append(away)
-    model = DixonColesGoalModel(goals_home, goals_away, teams_home, teams_away)
+    model = pb_models.DixonColesGoalModel(
+        goals_home, goals_away, teams_home, teams_away
+    )
     model.fit()
     params = model.params
     lam_h = math.exp(
@@ -146,7 +148,7 @@ def test_ttg_seven_plus_bucket_merges_tail() -> None:
     ttg = matrix.ttg()
     assert list(ttg) == [str(n) for n in range(8)]
     assert sums_to_one(ttg) == pytest.approx(1.0, abs=1e-12)
-    tail = sum(matrix.cell(h, a) for h in range(10) for a in range(10) if h + a >= 7)
+    tail = sum(matrix.cell(h, a) for h in range(13) for a in range(13) if h + a >= 7)
     assert ttg["7"] == pytest.approx(tail, abs=1e-12)
     # 中档手算：P(总进球=2)=Σ P(h+a=2)
     two = sum(matrix.cell(h, 2 - h) for h in range(3))

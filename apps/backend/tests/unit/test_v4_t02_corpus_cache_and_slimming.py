@@ -662,19 +662,18 @@ def test_today_api_cache_parity_invalidation_pit_bypass_and_slimming(  # noqa: P
         corpus_duckdb.reset_reader_pool()
 
 
-def test_live_pricing_reuses_read_book_kernel_at_most_one_solve_per_cut(  # noqa: PLR0915
+def test_live_pricing_reuses_read_book_kernel_at_most_one_solve_per_cut(
     tmp_path: Path, monkeypatch
 ) -> None:
     from datetime import UTC, datetime, timedelta
 
     import duckdb
 
-    from goalx_backend.betting import decision
+    from goalx_backend.betting import decision, live_pricing
     from goalx_backend.data import decision_supply as supply
     from goalx_backend.data import fixtures as fx_store
     from goalx_backend.data import today
     from goalx_backend.db import connect, migrate
-    from goalx_backend.evaluation import live_pricing
     from goalx_backend.modelling import pricing_kernel as pk
 
     db_path = tmp_path / "goalx.db"

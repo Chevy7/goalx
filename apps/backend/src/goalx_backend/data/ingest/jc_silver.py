@@ -322,14 +322,16 @@ def build_sp_change_events(  # noqa: C901 五玩法流出序逐段累加（含�
     """
     anchor = store.bronze_anchor(jc.JC_PROVIDER, jc.SP_DATASET)
     report = SilverJcSpReport(built_at=utc_now_iso(), bronze_anchor=anchor)
-    # 变量名避开循环里的 ``bronze``（逐场信封）：读前条目要留到写盘前复核
-    prefix = read_manifest.bronze_entry(
-        store.bronze_path(jc.JC_PROVIDER, jc.SP_DATASET), dataset=MANIFEST_BRONZE
-    )
+    bronze_files = store._bronze_files(jc.JC_PROVIDER, jc.SP_DATASET)
+    prefix_entries = [
+        e
+        for p in bronze_files
+        if (e := read_manifest.bronze_entry(p, dataset=MANIFEST_BRONZE)) is not None
+    ]
     kickoffs = _kickoff_ms(store)
     inputs = read_manifest.capture(
         MANIFEST_LABEL,
-        [] if prefix is None else [prefix],
+        prefix_entries,
         tables=[
             _table_entry(
                 MANIFEST_CATALOG, read_manifest.mapping_digest(kickoffs.items())
@@ -339,10 +341,11 @@ def build_sp_change_events(  # noqa: C901 五玩法流出序逐段累加（含�
                 read_manifest.mapping_digest((kickoff_overrides or {}).items()),
             ),
         ],
-        absent=[] if prefix is not None else [MANIFEST_BRONZE],
+        absent=[] if prefix_entries else [MANIFEST_BRONZE],
         taken_at=report.built_at,
     )
-    latest = _latest_bronze(store, limit_bytes=None if prefix is None else prefix.size)
+    total_bytes = sum(e.size for e in prefix_entries) if prefix_entries else None
+    latest = _latest_bronze(store, limit_bytes=total_bytes)
     if kickoff_overrides:
         kickoffs.update(kickoff_overrides)
     had_rows: list[dict[str, object]] = []
@@ -435,7 +438,7 @@ def build_sp_change_events(  # noqa: C901 五玩法流出序逐段累加（含�
     read_manifest.check_drift(
         MANIFEST_LABEL,
         {
-            MANIFEST_BRONZE: lambda: _bronze_drift(store, prefix),
+            MANIFEST_BRONZE: lambda: _bronze_drift(store, prefix_entries),
             MANIFEST_CATALOG: lambda: _catalog_drift(store, inputs),
         },
     )
@@ -472,15 +475,16 @@ def build_sp_change_events(  # noqa: C901 五玩法流出序逐段累加（含�
 
 
 def _bronze_drift(
-    store: CorpusStore, prefix: read_manifest.FileEntry | None
+    store: CorpusStore, prefixes: list[read_manifest.FileEntry]
 ) -> list[str]:
     """读后复核 Bronze 前缀：读前有文件而今前缀被改写/变短才算变（追加不算）。"""
-    if prefix is None:
+    if not prefixes:
         return []
-    path = store.bronze_path(jc.JC_PROVIDER, jc.SP_DATASET)
-    if read_manifest.prefix_unchanged(path, prefix):
-        return []
-    return [f"{MANIFEST_BRONZE}: prefix rewritten during build"]
+    parent = store.bronze_path(jc.JC_PROVIDER, jc.SP_DATASET).parent
+    for prefix in prefixes:
+        if not read_manifest.prefix_unchanged(parent / prefix.rel, prefix):
+            return [f"{MANIFEST_BRONZE}: prefix rewritten during build ({prefix.rel})"]
+    return []
 
 
 def _catalog_drift(store: CorpusStore, inputs: read_manifest.ReadManifest) -> list[str]:

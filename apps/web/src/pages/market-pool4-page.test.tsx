@@ -4,7 +4,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { expect, test } from "vitest";
-import type { PoolMatch } from "../api/goalx";
+import type { PoolMatch } from "../api/types";
 import { goals4PeriodDetailFixture } from "../mocks/handlers";
 import { server } from "../mocks/server";
 import { router } from "../router";

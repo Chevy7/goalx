@@ -66,6 +66,7 @@ def _sample(jc_cover: float | None) -> tuple[dict[str, float | None], str]:
 
 def test_feature_plane_identity_separated() -> None:
     """同一样本（JC 列有值 vs 缺）在扩展特征面下身份分离；off 面不含 jc 列。"""
+    pytest.importorskip("lightgbm")
     samples = [_sample(0.4), _sample(0.6)]
     extended = GBM_FEATURES + JC_GBM_FEATURES
     off_artifact = fit_gbm_model(samples, train_window_end="d")
@@ -77,6 +78,7 @@ def test_feature_plane_identity_separated() -> None:
 
 def test_extended_plane_predict_reads_jc_columns() -> None:
     """扩展面预测按名取 JC 列（缺=NaN 不炸），输出合法分布。"""
+    pytest.importorskip("lightgbm")
     samples = [_sample(0.2), _sample(0.7)] * 30
     extended = GBM_FEATURES + JC_GBM_FEATURES
     artifact = fit_gbm_model(samples, train_window_end="d", feature_names=extended)

@@ -229,8 +229,8 @@ def test_overdispersed_score_matrix_limit_and_marginal_closure() -> None:
     )
     base_mat = ScoreMatrix.from_lambdas(lam_h, lam_a, rho=rho)
     assert all(cell >= 0.0 for row in od_mat.grid for cell in row)
-    assert len(od_mat.grid) == 10
-    assert all(len(r) == 10 for r in od_mat.grid)
+    assert len(od_mat.grid) == 13
+    assert all(len(r) == 13 for r in od_mat.grid)
     assert sum(sum(r) for r in od_mat.grid) == pytest.approx(1.0, abs=1e-12)
     assert nb_mat.cell(0, 0) > base_mat.cell(0, 0)
     tail_nb = sum(v for k, v in nb_mat.ttg().items() if int(k) >= 6)

@@ -884,7 +884,16 @@ def test_rescan_annotation_future_timestamp_ignored(db: sqlite3.Connection) -> N
 
 
 def test_rescan_annotation_bad_ledger_rows_skipped(db: sqlite3.Connection) -> None:
-    """correctness F1：人写坏行（naive 时戳/缺键/坏 JSON）逐行跳过不炸。"""
+    """correctness F1：坏行（naive/缺键/非 dict JSON）跳过；坏 JSON 被 CHECK 拒。"""
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute(
+            """
+            INSERT OR REPLACE INTO edge_observations
+                (scanner, window_key, payload, created_at)
+            VALUES (?, 'bad-json-raw', '{not json', '2026-11-14T00:00:00+00:00')
+            """,
+            (h8_drift.RESCAN_LEDGER_SCANNER,),
+        )
     for key, payload in (
         (
             "bad-naive",
@@ -897,7 +906,7 @@ def test_rescan_annotation_bad_ledger_rows_skipped(db: sqlite3.Connection) -> No
             ),
         ),
         ("bad-missing", json.dumps({"executed_at": "2026-11-14T13:30:00+00:00"})),
-        ("bad-json", "{not json"),
+        ("bad-shape", json.dumps("not-a-dict")),
     ):
         db.execute(
             """

@@ -27,6 +27,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 import httpx
 from loguru import logger
@@ -411,46 +412,49 @@ def import_extra_leagues(
 
 def hist_team_names(conn: sqlite3.Connection, competition: str) -> list[str]:
     """某 fd 联赛在库的全部队名（别名匹配候选集）。"""
-    return [
-        str(r[0])
-        for r in conn.execute(
-            """
-            SELECT DISTINCT home_team FROM hist_matches WHERE competition = ?
-            UNION
-            SELECT DISTINCT away_team FROM hist_matches WHERE competition = ?
-            """,
-            (competition, competition),
-        )
-    ]
+    seen: set[str] = set()
+    for r in rs_store.hist_all_dicts(conn):
+        if r.get("competition") != competition:
+            continue
+        if r.get("home_team") is not None:
+            seen.add(str(r["home_team"]))
+        if r.get("away_team") is not None:
+            seen.add(str(r["away_team"]))
+    return sorted(seen)
 
 
 def recent_team_matches(
     conn: sqlite3.Connection, competition: str, team: str, *, limit: int = 6
-) -> list[sqlite3.Row]:
+) -> list[Any]:
     """某队最近 N 场已赛（当前赛季优先，跨季自然衔接）。"""
-    return conn.execute(
-        """
-        SELECT season, match_date, home_team, away_team, fthg, ftag, ftr
-        FROM hist_matches
-        WHERE competition = ? AND (home_team = ? OR away_team = ?)
-        ORDER BY match_date DESC LIMIT ?
-        """,
-        (competition, team, team, limit),
-    ).fetchall()
+    cols = ("season", "match_date", "home_team", "away_team", "fthg", "ftag", "ftr")
+    matched = [
+        r
+        for r in rs_store.hist_all_dicts(conn)
+        if r.get("competition") == competition
+        and (r.get("home_team") == team or r.get("away_team") == team)
+    ]
+    matched.sort(key=lambda r: str(r.get("match_date", "")), reverse=True)
+    return [
+        rs_store.HistRow(cols, tuple(r.get(c) for c in cols)) for r in matched[:limit]
+    ]
 
 
 def h2h_matches(
     conn: sqlite3.Connection, competition: str, home: str, away: str, *, limit: int = 6
-) -> list[sqlite3.Row]:
+) -> list[Any]:
     """两队最近 N 次同联赛交锋。"""
-    return conn.execute(
-        """
-        SELECT season, match_date, home_team, away_team, fthg, ftag, ftr
-        FROM hist_matches
-        WHERE competition = ?
-          AND ((home_team = ? AND away_team = ?)
-               OR (home_team = ? AND away_team = ?))
-        ORDER BY match_date DESC LIMIT ?
-        """,
-        (competition, home, away, away, home, limit),
-    ).fetchall()
+    cols = ("season", "match_date", "home_team", "away_team", "fthg", "ftag", "ftr")
+    matched = [
+        r
+        for r in rs_store.hist_all_dicts(conn)
+        if r.get("competition") == competition
+        and (
+            (r.get("home_team") == home and r.get("away_team") == away)
+            or (r.get("home_team") == away and r.get("away_team") == home)
+        )
+    ]
+    matched.sort(key=lambda r: str(r.get("match_date", "")), reverse=True)
+    return [
+        rs_store.HistRow(cols, tuple(r.get(c) for c in cols)) for r in matched[:limit]
+    ]

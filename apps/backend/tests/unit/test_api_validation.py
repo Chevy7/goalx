@@ -79,11 +79,11 @@ def seeded_client(tmp_path: Path) -> Iterator[TestClient]:
         ("lost", 50.0, -50.0, "a"),
     ):
         bet = conn.execute(
-            "INSERT INTO bets (mode, market_kind, stake, created_at, status,"
-            " profit, settled_at, purchased) VALUES ('paper','fixed',?,"
+            "INSERT INTO bets (mode, market_kind, stake_cents, created_at, status,"
+            " profit_cents, settled_at, purchased) VALUES ('paper','fixed',?,"
             " '2026-09-13T03:00:00"
             "+00:00', ?, ?, '2026-09-13T04:00:00+00:00', 1)",
-            (stake, status, profit),
+            (round(stake * 100), status, round(profit * 100)),
         ).lastrowid
         conn.execute(
             "INSERT INTO bet_legs (bet_id, fixture_id, market_code,"

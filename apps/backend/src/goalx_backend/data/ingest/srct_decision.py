@@ -7,7 +7,6 @@ import math
 import random
 import re
 import sqlite3
-import time
 from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -15,14 +14,17 @@ from datetime import UTC, datetime, timedelta
 from typing import cast
 
 import httpx
-from limits.strategies import MovingWindowRateLimiter
 
 from goalx_backend.config import Settings
 from goalx_backend.data import decision_supply as supply
 from goalx_backend.data import mapping
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import fotmob, srct, srct_market, srct_odds, team_news
-from goalx_backend.rate_limit import PRIORITY_LIVE, PriorityTokenBucket
+from goalx_backend.rate_limit import (
+    PRIORITY_LIVE,
+    PriorityTokenBucket,
+    SlidingWindowLimiter,
+)
 
 _DATASETS: dict[supply.FtMarket, str] = {
     "1x2": srct.ODDS_DATASET,
@@ -111,7 +113,7 @@ class Collector:
     conn: sqlite3.Connection
     store: CorpusStore
     fetchers: Mapping[str, Callable[[str], bytes]]
-    limiter: MovingWindowRateLimiter
+    limiter: SlidingWindowLimiter
     bucket: PriorityTokenBucket | None
     budget: srct.NightBudget
     sleep: Callable[[float], None]
@@ -130,16 +132,14 @@ class Collector:
             PRIORITY_LIVE, timeout=min(remain, _MAX_WAIT)
         ):
             return False
-        if not self.limiter.hit(srct.REQUEST_WINDOW):
-            wait = max(
-                0.05,
-                float(self.limiter.get_window_stats(srct.REQUEST_WINDOW).reset_time)
-                - time.time(),
-            )
+        allowed, wait = self.limiter.try_hit(srct.REQUEST_WINDOW)
+        if not allowed:
+            wait = max(0.05, wait)
             if wait >= min(remain, _MAX_WAIT):
                 return False
             self.sleep(wait)
-            if not self.limiter.hit(srct.REQUEST_WINDOW):
+            allowed, _ = self.limiter.try_hit(srct.REQUEST_WINDOW)
+            if not allowed:
                 return False
         return self.clock() + _BUFFER < deadline
 
@@ -172,6 +172,7 @@ class Collector:
                         "payload": payload,
                     }
                 ],
+                shard_monthly=True,
             )
         if (
             self.store.raw_sha(*args) != digest

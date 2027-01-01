@@ -540,6 +540,7 @@ def test_weekly_sentinel_ah_ou_ok_and_sign_flip_alert(
 def test_g1_option_a_outage_stays_unpriced_with_grayscale_propline_reference(
     db: sqlite3.Connection, tmp_path: Path
 ) -> None:
+    from goalx_backend.betting import live_pricing
     from goalx_backend.data.selection import (
         CanonicalSelectionValuation,
         Unpriced,
@@ -549,7 +550,6 @@ def test_g1_option_a_outage_stays_unpriced_with_grayscale_propline_reference(
         SelectionTriple,
         TodayFixtureView,
     )
-    from goalx_backend.evaluation import live_pricing
 
     ev = _sample_ah_ou_event(
         event_id="700001",
@@ -917,8 +917,8 @@ def test_ex_r4_intraday_stale_srct_failover_raw_verify_and_fresh_invariant(
 ) -> None:
     import gzip
 
+    from goalx_backend.betting import live_pricing
     from goalx_backend.db import connect, migrate
-    from goalx_backend.evaluation import live_pricing
 
     db_path = tmp_path / "ex_r4.db"
     obs_dir = tmp_path / "observations"
@@ -1070,8 +1070,8 @@ def test_propline_outage_diagnostic_enforces_salestop_cutoff_and_replay_isolatio
     tmp_path: Path,
 ) -> None:
     """F-2 regression: post-SaleStop PropLine quotes never leak; ?as_of= GET is pure."""
+    from goalx_backend.betting import live_pricing
     from goalx_backend.db import connect, migrate
-    from goalx_backend.evaluation import live_pricing
 
     db_path = tmp_path / "f2_salestop.db"
     obs_dir = tmp_path / "observations"

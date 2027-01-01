@@ -1,16 +1,18 @@
-import type { LegRef, PricedSelection } from "../api/goalx";
+import type { LegRef, PricedSelection } from "../api/types";
 import { jointParlayUncertainty } from "../lib/parlay-uncertainty";
 
 // Synthetic prices for UI interaction tests. The mock exchange only resolves references it issued.
 const book = new Map<string, PricedSelection>();
 export function mockSelection(
-	fixture_id: number,
-	market_code: LegRef["market_code"],
-	selection_code: string,
-	quoted_odds: number,
-	goal_line: number | null = null,
-	ev = 0.05,
-	single_eligible = true,
+	...[fixture_id, market_code, selection_code, quoted_odds, goal_line = null, ev = 0.05, single_eligible = true]: [
+		fixture_id: number,
+		market_code: LegRef["market_code"],
+		selection_code: string,
+		quoted_odds: number,
+		goal_line?: number | null,
+		ev?: number,
+		single_eligible?: boolean,
+	]
 ): PricedSelection {
 	const valuation_id = [
 		"demo",

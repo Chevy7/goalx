@@ -17,6 +17,7 @@ from goalx_backend.betting.tax_cliff import OpenLiveTaxBet, TaxLegRef
 from goalx_backend.data import fixtures as fx
 from goalx_backend.data.pool import pool_matches_for_period
 from goalx_backend.db import atomic, table_exists, utc_now_iso
+from goalx_backend.errors import GoalxError
 from goalx_backend.markets import BASE_TICKET_YUAN, GOALS4_CODES, POOL_HAD_CODES
 from goalx_backend.models import (
     BetMode,
@@ -24,6 +25,12 @@ from goalx_backend.models import (
     LegInput,
     MarketKind,
     SettlementInput,
+)
+from goalx_backend.money import (
+    cents_to_yuan,
+    cents_to_yuan_or_none,
+    yuan_to_cents,
+    yuan_to_cents_or_none,
 )
 from goalx_backend.settlement import base_ticket_win_payout
 
@@ -42,16 +49,25 @@ TTT14_LEGS = 14
 MAX_PICK9_BANKERS = 8
 
 
-class CombinationLimitExceeded(ValueError):
+class CombinationLimitExceeded(GoalxError, ValueError):
     """复式组合数超上限（票 07④）：API 层据此精确映射 422。"""
 
+    default_error_code = "COMBINATION_LIMIT_EXCEEDED"
+    default_http_status = 422
 
-class BetCancelConflictError(ValueError):
+
+class BetCancelConflictError(GoalxError, ValueError):
     """注单已锁定、已购、已结算或已作废，禁止作废（HTTP 409，WC-05 / Ex-A5）。"""
 
+    default_error_code = "BET_CANCEL_CONFLICT"
+    default_http_status = 409
 
-class InsufficientBankrollError(ValueError):
+
+class InsufficientBankrollError(GoalxError, ValueError):
     """出金金额超出当前可用真金余额（HTTP 422，WC-07 / Ex-A6）。"""
+
+    default_error_code = "INSUFFICIENT_BANKROLL"
+    default_http_status = 422
 
 
 @dataclass(frozen=True)
@@ -115,8 +131,10 @@ def paper_has_actual_terms(bet: sqlite3.Row) -> bool:
     list_bets/get_bet 口径（含 actual_stake 列与带 actual_odds 的 legs JSON）；
     旧库缺列/缺键按无 actuals（.get 回退）。
     """
+    row_dict = dict(bet)
     return str(bet["mode"]) == "paper" and (
-        dict(bet).get("actual_stake") is not None
+        row_dict.get("actual_stake") is not None
+        or row_dict.get("actual_stake_cents") is not None
         or any(leg.get("actual_odds") is not None for leg in json.loads(bet["legs"]))
     )
 
@@ -134,7 +152,8 @@ def settled_purchased_bets(conn: sqlite3.Connection) -> list[SettledBet]:
         """
         SELECT b.id AS bet_id, b.mode, b.status, b.market_kind, b.placed_at,
                b.settled_at, b.created_at,
-               COALESCE(b.actual_stake, b.stake) AS stake, b.profit,
+               COALESCE(b.actual_stake_cents, b.stake_cents) AS stake_cents,
+               b.profit_cents,
                l.fixture_id, l.market_code AS leg_market, l.selection_code,
                COALESCE(l.actual_odds, l.locked_odds) AS locked_odds
         FROM bets b
@@ -146,7 +165,7 @@ def settled_purchased_bets(conn: sqlite3.Connection) -> list[SettledBet]:
           )
           AND NOT (b.mode = 'paper' AND b.price_source IS 'manual_research')
           AND NOT (b.mode = 'paper' AND (
-                b.actual_stake IS NOT NULL
+                b.actual_stake_cents IS NOT NULL
                 OR EXISTS (SELECT 1 FROM bet_legs la
                            WHERE la.bet_id = b.id AND la.actual_odds IS NOT NULL)))
         ORDER BY b.settled_at, b.id, l.id
@@ -184,10 +203,10 @@ def settled_purchased_bets(conn: sqlite3.Connection) -> list[SettledBet]:
                 if entry["row"]["created_at"] is not None
                 else None
             ),
-            stake=float(entry["row"]["stake"]),
-            profit=(
-                float(entry["row"]["profit"])
-                if entry["row"]["profit"] is not None
+            stake=cents_to_yuan(int(entry["row"]["stake_cents"])),
+            profit=cents_to_yuan_or_none(
+                int(entry["row"]["profit_cents"])
+                if entry["row"]["profit_cents"] is not None
                 else None
             ),
             legs=tuple(entry["legs"]),
@@ -257,7 +276,7 @@ def settled_purchased_for_tax(conn: sqlite3.Connection) -> list[SettledForTax]:
     rows = {
         int(row["id"]): row
         for row in conn.execute(
-            f"SELECT id, payout FROM bets WHERE id IN ({marks})",  # noqa: S608 占位符拼接
+            f"SELECT id, payout_cents FROM bets WHERE id IN ({marks})",  # noqa: S608 占位符拼接
             ids,
         )
     }
@@ -277,7 +296,9 @@ def settled_purchased_for_tax(conn: sqlite3.Connection) -> list[SettledForTax]:
                 mode=bet.mode,
                 status=bet.status,
                 stake=bet.stake,
-                prize=float(rows[bet.bet_id]["payout"] or 0.0) if won else 0.0,
+                prize=cents_to_yuan(int(rows[bet.bet_id]["payout_cents"] or 0))
+                if won
+                else 0.0,
                 refund=bet.stake if void else 0.0,
                 game=JC_GAME,
                 period=period,
@@ -299,7 +320,7 @@ def open_live_fixed_bets_for_tax(conn: sqlite3.Connection) -> list[OpenLiveTaxBe
     rows = conn.execute(
         """
         SELECT b.id AS bet_id,
-               COALESCE(b.actual_stake, b.stake) AS stake,
+               ROUND(COALESCE(b.actual_stake_cents, b.stake_cents) / 100.0, 2) AS stake,
                l.fixture_id, l.market_code, l.selection_code,
                COALESCE(l.actual_odds, l.locked_odds) AS eff_odds,
                json_extract(l.meta, '$.goal_line') AS goal_line
@@ -388,13 +409,16 @@ def paper_ev_realization_rows(
     """
     return conn.execute(
         """
-        SELECT id, strategy_version, stake, profit, snap_ev_model, settled_at
+        SELECT id, strategy_version,
+               ROUND(stake_cents / 100.0, 2) AS stake,
+               ROUND(profit_cents / 100.0, 2) AS profit,
+               snap_ev_model, settled_at
         FROM bets
         WHERE mode = 'paper' AND snap_ev_model IS NOT NULL
           AND purchased = 0
           AND status IN ('won', 'lost')
           AND NOT (price_source IS 'manual_research')
-          AND NOT (actual_stake IS NOT NULL
+          AND NOT (actual_stake_cents IS NOT NULL
                    OR EXISTS (SELECT 1 FROM bet_legs la
                               WHERE la.bet_id = bets.id
                                 AND la.actual_odds IS NOT NULL))
@@ -483,8 +507,8 @@ def create_bet(  # noqa: PLR0913 - 仓储原始层, 参数即列
     cur = conn.execute(
         """
             INSERT INTO bets
-            (slip_id, mode, market_kind, purchased, decision_stage, stake, placed_at,
-            created_at, strategy_version, edge_source,
+            (slip_id, mode, market_kind, purchased, decision_stage, stake_cents,
+            placed_at, created_at, strategy_version, edge_source,
             snap_prob_consensus, snap_prob_model, snap_ev_consensus, snap_ev_model,
             price_source, client_request_id, intent_fingerprint)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -495,7 +519,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             market_kind.value,
             int(purchased),
             stage_value,
-            stake,
+            yuan_to_cents(stake),
             placed_at,
             utc_now_iso(),
             strategy_version,
@@ -699,9 +723,12 @@ def bets_for_fixture_between(
         """
         SELECT l.id AS leg_id, l.market_code, l.selection_code,
                b.id AS bet_id, b.mode, b.status AS bet_status, b.created_at,
-               b.settled_at, b.stake, b.profit,
+               b.settled_at,
+               ROUND(b.stake_cents / 100.0, 2) AS stake,
+               ROUND(b.profit_cents / 100.0, 2) AS profit,
                s.id AS settlement_id, s.status AS settlement_status,
-               s.computed_at, s.profit AS settlement_profit
+               s.computed_at,
+               ROUND(s.profit_cents / 100.0, 2) AS settlement_profit
         FROM bet_legs l
         JOIN bets b ON b.id = l.bet_id
         LEFT JOIN settlements s ON s.bet_id = b.id
@@ -728,10 +755,15 @@ def list_bets(
     """
     sql = """
             SELECT b.id, b.slip_id, b.mode, b.market_kind, b.purchased,
-            b.decision_stage, b.stake,
-            b.actual_stake, b.strategy_version, b.price_source, b.edge_source, b.clv,
+            b.decision_stage,
+            ROUND(b.stake_cents / 100.0, 2) AS stake,
+            ROUND(b.actual_stake_cents / 100.0, 2) AS actual_stake,
+            b.strategy_version, b.price_source, b.edge_source, b.clv,
             b.client_request_id,
-            b.placed_at, b.created_at, b.status, b.payout, b.profit, b.settled_at,
+            b.placed_at, b.created_at, b.status,
+            ROUND(b.payout_cents / 100.0, 2) AS payout,
+            ROUND(b.profit_cents / 100.0, 2) AS profit,
+            b.settled_at,
             b.cancelled_at, b.cancel_reason,
             b.snap_prob_consensus, b.snap_prob_model,
             b.snap_ev_consensus, b.snap_ev_model,
@@ -771,7 +803,12 @@ def get_bet(conn: sqlite3.Connection, bet_id: int) -> sqlite3.Row | None:
     """Fetch one bet with aggregated legs (含实际条款与服务器锁定时点)。"""
     return conn.execute(
         """
-            SELECT b.*, s.created_at AS locked_at,
+            SELECT b.*,
+            ROUND(b.stake_cents / 100.0, 2) AS stake,
+            ROUND(b.actual_stake_cents / 100.0, 2) AS actual_stake,
+            ROUND(b.payout_cents / 100.0, 2) AS payout,
+            ROUND(b.profit_cents / 100.0, 2) AS profit,
+            s.created_at AS locked_at,
 (SELECT json_group_array(json_object(
 'fixture_id', l.fixture_id,
             'market_code', l.market_code,
@@ -853,7 +890,10 @@ def set_actual_terms(
     odds_by_fixture: dict[int, float],
 ) -> None:
     """记录实际执行条款（真实回录）；不覆盖建议快照，结算读实际值。"""
-    conn.execute("UPDATE bets SET actual_stake = ? WHERE id = ?", (stake, bet_id))
+    conn.execute(
+        "UPDATE bets SET actual_stake_cents = ? WHERE id = ?",
+        (yuan_to_cents(stake), bet_id),
+    )
     for fixture_id, odds in odds_by_fixture.items():
         conn.execute(
             "UPDATE bet_legs SET actual_odds = ? WHERE bet_id = ? AND fixture_id = ?",
@@ -1227,14 +1267,14 @@ def materialize_combinations(
     conn.execute("DELETE FROM combinations WHERE slip_id = ?", (slip_id,))
     conn.executemany(
         """
-            INSERT INTO combinations (slip_id, seq, stake, selections)
+            INSERT INTO combinations (slip_id, seq, stake_cents, selections)
             VALUES (?, ?, ?, ?)
         """,
         (
             (
                 slip_id,
                 seq,
-                stake_per_combination,
+                yuan_to_cents(stake_per_combination),
                 json.dumps(selections, ensure_ascii=False, separators=(",", ":")),
             )
             for seq, selections in enumerate(
@@ -1256,17 +1296,18 @@ def _slip_aggregates() -> str:
         (SELECT COUNT(*) FROM bets b WHERE b.slip_id = s.id) AS bet_count,
         -- 票 03(a)：票金按有效执行金额聚合——live 回录 actual_stake 优先
         -- （缺失回退建议金额），paper 恒建议金额；注级 stake 原始建议快照保留
-        (SELECT COALESCE(SUM(CASE WHEN b.mode = 'live'
-                                  AND b.actual_stake IS NOT NULL
-                             THEN b.actual_stake ELSE b.stake END), 0)
+        (SELECT ROUND(COALESCE(SUM(CASE WHEN b.mode = 'live'
+                                  AND b.actual_stake_cents IS NOT NULL
+                             THEN b.actual_stake_cents
+                             ELSE b.stake_cents END), 0) / 100.0, 2)
          FROM bets b WHERE b.slip_id = s.id)
         AS stake_total,
-        (SELECT COALESCE(SUM(b.profit), 0) FROM bets b
+        (SELECT ROUND(COALESCE(SUM(b.profit_cents), 0) / 100.0, 2) FROM bets b
          WHERE b.slip_id = s.id AND b.status != 'open') AS profit_total,
         (SELECT COUNT(*) FROM combinations c
          WHERE c.slip_id = s.id AND c.quarantine_reason IS NULL)
         AS combination_count,
-        (SELECT COALESCE(SUM(c.stake), 0) FROM combinations c
+        (SELECT ROUND(COALESCE(SUM(c.stake_cents), 0) / 100.0, 2) FROM combinations c
          WHERE c.slip_id = s.id AND c.quarantine_reason IS NULL)
         AS pool_stake_total,
         (SELECT COUNT(*) FROM combinations c
@@ -1280,9 +1321,11 @@ def _slip_aggregates() -> str:
         AS sample_selections,
         (SELECT st.status FROM settlements st WHERE st.slip_id = s.id)
         AS settlement_status,
-        (SELECT st.payout FROM settlements st WHERE st.slip_id = s.id)
+        (SELECT ROUND(st.payout_cents / 100.0, 2)
+         FROM settlements st WHERE st.slip_id = s.id)
         AS settlement_payout,
-        (SELECT st.profit FROM settlements st WHERE st.slip_id = s.id)
+        (SELECT ROUND(st.profit_cents / 100.0, 2)
+         FROM settlements st WHERE st.slip_id = s.id)
         AS settlement_profit,
         (SELECT st.detail FROM settlements st WHERE st.slip_id = s.id)
         AS settlement_detail
@@ -1331,35 +1374,39 @@ def save_settlement(
     ).fetchone()
     payload = json.dumps(record.detail, ensure_ascii=False)
     at = utc_now_iso()
+    stake_cents = yuan_to_cents(record.stake)
+    payout_cents = yuan_to_cents(record.payout)
+    profit_cents = yuan_to_cents(record.profit)
     if record.bet_id is not None:
         conn.execute(
             """
                 INSERT INTO settlements
-(bet_id, slip_id, status, stake, payout, profit,
+(bet_id, slip_id, status, stake_cents, payout_cents, profit_cents,
                 detail, computed_at)
 VALUES (?, NULL, ?, ?, ?, ?, ?, ?)
 ON
                 CONFLICT(bet_id) DO UPDATE SET status=excluded.status,
-                stake=excluded.stake, payout=excluded.payout, profit=excluded.profit,
+                stake_cents=excluded.stake_cents, payout_cents=excluded.payout_cents,
+                profit_cents=excluded.profit_cents,
                 detail=excluded.detail, computed_at=excluded.computed_at
             """,
             (
                 record.bet_id,
                 record.status.value,
-                record.stake,
-                record.payout,
-                record.profit,
+                stake_cents,
+                payout_cents,
+                profit_cents,
                 payload,
                 at,
             ),
         )
         conn.execute(
             """
-                UPDATE bets SET status = ?, payout = ?, profit = ?, settled_at = ?
-WHERE
-                id = ?
+                UPDATE bets
+                SET status = ?, payout_cents = ?, profit_cents = ?, settled_at = ?
+                WHERE id = ?
             """,
-            (record.status.value, record.payout, record.profit, at, record.bet_id),
+            (record.status.value, payout_cents, profit_cents, at, record.bet_id),
         )
         row = conn.execute(
             "SELECT id FROM settlements WHERE bet_id = ?", (record.bet_id,)
@@ -1371,20 +1418,21 @@ WHERE
         conn.execute(
             """
                 INSERT INTO settlements
-(bet_id, slip_id, status, stake, payout, profit,
+(bet_id, slip_id, status, stake_cents, payout_cents, profit_cents,
                 detail, computed_at)
 VALUES (NULL, ?, ?, ?, ?, ?, ?, ?)
 ON
                 CONFLICT(slip_id) DO UPDATE SET status=excluded.status,
-                stake=excluded.stake, payout=excluded.payout, profit=excluded.profit,
+                stake_cents=excluded.stake_cents, payout_cents=excluded.payout_cents,
+                profit_cents=excluded.profit_cents,
                 detail=excluded.detail, computed_at=excluded.computed_at
             """,
             (
                 slip_id,
                 record.status.value,
-                record.stake,
-                record.payout,
-                record.profit,
+                stake_cents,
+                payout_cents,
+                profit_cents,
                 payload,
                 at,
             ),
@@ -1408,19 +1456,33 @@ ON
     )
     if record.bet_id is not None and record.detail.get("status") == "open":
         conn.execute(
-            """UPDATE bets SET status='open', payout=NULL, profit=NULL, settled_at=NULL
-               WHERE id=?""",
+            """UPDATE bets SET status='open', payout_cents=NULL, profit_cents=NULL,
+               settled_at=NULL WHERE id=?""",
             (record.bet_id,),
         )
     return int(row["id"])
 
 
-def bankroll_balance(conn: sqlite3.Connection) -> float | None:
-    """Current bankroll (None before the first event)."""
+_BANKROLL_EVENT_SELECT = (
+    "SELECT id, occurred_at, kind, amount_cents, balance_after_cents, "
+    "ROUND(amount_cents / 100.0, 2) AS amount_cny, "
+    "ROUND(balance_after_cents / 100.0, 2) AS balance_after, "
+    "bet_id, slip_id, note FROM bankroll_events"
+)
+
+
+def bankroll_balance_cents(conn: sqlite3.Connection) -> int | None:
+    """Current bankroll in exact integer cents (None before the first event)."""
     row = conn.execute(
-        "SELECT balance_after FROM bankroll_events ORDER BY id DESC LIMIT 1"
+        "SELECT balance_after_cents FROM bankroll_events ORDER BY id DESC LIMIT 1"
     ).fetchone()
-    return float(row["balance_after"]) if row is not None else None
+    return int(row["balance_after_cents"]) if row is not None else None
+
+
+def bankroll_balance(conn: sqlite3.Connection) -> float | None:
+    """Current bankroll in yuan (None before the first event)."""
+    cents = bankroll_balance_cents(conn)
+    return cents_to_yuan(cents) if cents is not None else None
 
 
 def record_bankroll_event(
@@ -1433,22 +1495,18 @@ def record_bankroll_event(
     note: str | None = None,
     occurred_at: str | None = None,
 ) -> int:
-    """
-    Append a bankroll movement (仅 live 结算/出入金调用，ADR 0002)。
-
-    票 04 D13：balance_after 逐笔 2 位舍入——流水和的裸浮点
-    （0.1+0.2 → 0.30000000000000004）曾直达 API。
-    """
+    """Append a bankroll movement using exact integer-cent arithmetic (Schema v2)."""
     at = occurred_at or utc_now_iso()
-    balance = bankroll_balance(conn) or 0.0
+    amount_cents = yuan_to_cents(amount_cny)
+    balance_cents = bankroll_balance_cents(conn) or 0
     cur = conn.execute(
         """
             INSERT INTO bankroll_events
-(occurred_at, kind, amount_cny, balance_after,
+(occurred_at, kind, amount_cents, balance_after_cents,
             bet_id, slip_id, note)
 VALUES (?, ?, ?, ?, ?, ?, ?)
         """,
-        (at, kind, amount_cny, round(balance + amount_cny, 2), bet_id, slip_id, note),
+        (at, kind, amount_cents, balance_cents + amount_cents, bet_id, slip_id, note),
     )
     return _insert_id(cur)
 
@@ -1458,7 +1516,7 @@ def list_bankroll_events(
 ) -> list[sqlite3.Row]:
     """Recent bankroll events (newest first)."""
     return conn.execute(
-        "SELECT * FROM bankroll_events ORDER BY id DESC LIMIT ?", (limit,)
+        f"{_BANKROLL_EVENT_SELECT} ORDER BY id DESC LIMIT ?", (limit,)
     ).fetchall()
 
 
@@ -1470,14 +1528,14 @@ def record_deposit(
     occurred_at: str | None = None,
 ) -> sqlite3.Row:
     """Record a deposit (kind=deposit)；返回新事件行。"""
-    if not amount_cny > 0:
+    if not amount_cny > 0 or yuan_to_cents(amount_cny) <= 0:
         raise ValueError("入金金额必须大于 0")
     with atomic(conn):
         event_id = record_bankroll_event(
             conn, "deposit", amount_cny, note=note, occurred_at=occurred_at
         )
         row = conn.execute(
-            "SELECT * FROM bankroll_events WHERE id = ?", (event_id,)
+            f"{_BANKROLL_EVENT_SELECT} WHERE id = ?", (event_id,)
         ).fetchone()
     if row is None:
         raise RuntimeError("deposit 落库后未找到行")
@@ -1497,23 +1555,25 @@ def record_withdrawal(
     在写锁内核验可用余额：``amount_cny > balance`` 抛 ``InsufficientBankrollError``
     （HTTP 422）；绝不触碰任何投注盈亏列。
     """
-    if not amount_cny > 0:
+    if not amount_cny > 0 or yuan_to_cents(amount_cny) <= 0:
         raise ValueError("出金金额必须大于 0")
     with atomic(conn):
-        current = bankroll_balance(conn) or 0.0
-        if round(amount_cny, 2) > round(current, 2):
+        current_cents = bankroll_balance_cents(conn) or 0
+        req_cents = yuan_to_cents(amount_cny)
+        if req_cents > current_cents:
             raise InsufficientBankrollError(
-                f"出金金额 ¥{amount_cny:.2f} 超出当前可用真金余额 ¥{current:.2f}"
+                f"出金金额 ¥{cents_to_yuan(req_cents):.2f} "
+                f"超出当前可用真金余额 ¥{cents_to_yuan(current_cents):.2f}"
             )
         event_id = record_bankroll_event(
             conn,
             "withdraw",
-            -round(amount_cny, 2),
+            -cents_to_yuan(req_cents),
             note=note,
             occurred_at=occurred_at,
         )
         row = conn.execute(
-            "SELECT * FROM bankroll_events WHERE id = ?", (event_id,)
+            f"{_BANKROLL_EVENT_SELECT} WHERE id = ?", (event_id,)
         ).fetchone()
     if row is None:
         raise RuntimeError("withdraw 落库后未找到行")
@@ -1553,8 +1613,8 @@ def cancel_bet_draft(
             SET status = 'void',
                 cancelled_at = ?,
                 cancel_reason = ?,
-                payout = 0.0,
-                profit = 0.0,
+                payout_cents = 0,
+                profit_cents = 0,
                 settled_at = NULL
             WHERE id = ?
               AND purchased = 0
@@ -1589,7 +1649,8 @@ def open_bet_fixture_ids(conn: sqlite3.Connection) -> set[int]:
 def bankroll_events_for_bet(conn: sqlite3.Connection, bet_id: int) -> list[sqlite3.Row]:
     """一注的全部资金流水（结算冲正的一致性核查用）。"""
     return conn.execute(
-        "SELECT kind, amount_cny, slip_id FROM bankroll_events WHERE bet_id = ?",
+        "SELECT kind, amount_cents, ROUND(amount_cents / 100.0, 2) AS amount_cny, "
+        "slip_id FROM bankroll_events WHERE bet_id = ?",
         (bet_id,),
     ).fetchall()
 
@@ -1630,7 +1691,7 @@ def list_pending_pool_slips(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     return conn.execute(
         """
         SELECT s.id, s.mode, s.pool_period_id, s.pool_market_code,
-               (SELECT c.stake FROM combinations c
+               (SELECT ROUND(c.stake_cents / 100.0, 2) FROM combinations c
                 WHERE c.slip_id = s.id AND c.quarantine_reason IS NULL
                 ORDER BY c.seq LIMIT 1) AS stake_per_combination,
                (SELECT c.selections FROM combinations c
@@ -1651,7 +1712,7 @@ def pool_slips_for_period(
     return conn.execute(
         """
         SELECT s.id, s.mode, s.pool_period_id, s.pool_market_code,
-               (SELECT c.stake FROM combinations c
+               (SELECT ROUND(c.stake_cents / 100.0, 2) FROM combinations c
                 WHERE c.slip_id = s.id AND c.quarantine_reason IS NULL
                 ORDER BY c.seq LIMIT 1) AS stake_per_combination,
                (SELECT c.selections FROM combinations c
@@ -1679,7 +1740,7 @@ def settled_pool_gross_by_period_game(
     """同 (pool_game, period) 计税组已结算池票的毛奖金合计（按票序幂等归集计税）。"""
     rows = conn.execute(
         """
-        SELECT s.id, st.payout, st.detail
+        SELECT s.id, ROUND(st.payout_cents / 100.0, 2) AS payout, st.detail
         FROM bet_slips s
         JOIN settlements st ON st.slip_id = s.id
         WHERE s.pool_period_id = ? AND s.mode = 'paper'
@@ -1741,6 +1802,16 @@ def pool_picks_by_slip_ids(
     return out
 
 
+_EXECUTION_RECEIPT_SELECT = (
+    "SELECT id, bet_id, slip_id, outcome, decision_joint_odds, walk_away_floor, "
+    "terminal_odds, slippage_odds, slippage_ev_delta, printed_stake_cents, "
+    "CASE WHEN printed_stake_cents IS NULL THEN NULL "
+    "ELSE ROUND(printed_stake_cents / 100.0, 2) END AS printed_stake, "
+    "printed_at, bankroll_delta_cents, "
+    "ROUND(bankroll_delta_cents / 100.0, 2) AS bankroll_delta, "
+    "note, recorded_at FROM bet_execution_receipts"
+)
+
 _EXECUTION_RECEIPTS_DDL = """
 CREATE TABLE IF NOT EXISTS bet_execution_receipts (
     id INTEGER PRIMARY KEY,
@@ -1752,9 +1823,11 @@ CREATE TABLE IF NOT EXISTS bet_execution_receipts (
     terminal_odds REAL NOT NULL CHECK (terminal_odds > 1),
     slippage_odds REAL NOT NULL,
     slippage_ev_delta REAL,
-    printed_stake REAL CHECK (printed_stake IS NULL OR printed_stake >= 2),
+    printed_stake_cents INTEGER CHECK (
+        printed_stake_cents IS NULL OR printed_stake_cents >= 200
+    ),
     printed_at TEXT,
-    bankroll_delta REAL NOT NULL DEFAULT 0,
+    bankroll_delta_cents INTEGER NOT NULL DEFAULT 0,
     note TEXT,
     recorded_at TEXT NOT NULL
 ) STRICT
@@ -1762,7 +1835,7 @@ CREATE TABLE IF NOT EXISTS bet_execution_receipts (
 
 
 def ensure_bet_execution_receipts(conn: sqlite3.Connection) -> None:
-    """幂等建表（STRICT append-only 执行回执表，不改 Wave 1 152 表基线清单）。"""
+    """幂等建表（STRICT append-only 执行回执表，Schema v2）。"""
     conn.execute(_EXECUTION_RECEIPTS_DDL)
 
 
@@ -1771,7 +1844,7 @@ def get_execution_receipt(conn: sqlite3.Connection, bet_id: int) -> sqlite3.Row 
     if not table_exists(conn, "bet_execution_receipts"):
         return None
     return conn.execute(
-        "SELECT * FROM bet_execution_receipts WHERE bet_id = ?",
+        f"{_EXECUTION_RECEIPT_SELECT} WHERE bet_id = ?",
         (bet_id,),
     ).fetchone()
 
@@ -1785,7 +1858,7 @@ def execution_receipts_by_bet_ids(
         return {}
     placeholders = ",".join("?" for _ in ids)
     rows = conn.execute(
-        f"SELECT * FROM bet_execution_receipts WHERE bet_id IN ({placeholders})",  # noqa: S608
+        f"{_EXECUTION_RECEIPT_SELECT} WHERE bet_id IN ({placeholders})",
         ids,
     ).fetchall()
     return {int(row["bet_id"]): row for row in rows}
@@ -1798,10 +1871,7 @@ def list_execution_receipts(
     if not table_exists(conn, "bet_execution_receipts"):
         return []
     return conn.execute(
-        (
-            "SELECT * FROM bet_execution_receipts "
-            "ORDER BY recorded_at DESC, id DESC LIMIT ?"
-        ),
+        f"{_EXECUTION_RECEIPT_SELECT} ORDER BY recorded_at DESC, id DESC LIMIT ?",
         (limit,),
     ).fetchall()
 
@@ -1834,8 +1904,8 @@ def insert_execution_receipt(
         """
         INSERT INTO bet_execution_receipts (
             bet_id, slip_id, outcome, decision_joint_odds, walk_away_floor,
-            terminal_odds, slippage_odds, slippage_ev_delta, printed_stake,
-            printed_at, bankroll_delta, note, recorded_at
+            terminal_odds, slippage_odds, slippage_ev_delta, printed_stake_cents,
+            printed_at, bankroll_delta_cents, note, recorded_at
         )
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
@@ -1848,15 +1918,15 @@ def insert_execution_receipt(
             record.terminal_odds,
             record.slippage_odds,
             record.slippage_ev_delta,
-            record.printed_stake,
+            yuan_to_cents_or_none(record.printed_stake),
             record.printed_at,
-            record.bankroll_delta,
+            yuan_to_cents(record.bankroll_delta),
             record.note,
             record.recorded_at,
         ),
     )
     row = conn.execute(
-        "SELECT * FROM bet_execution_receipts WHERE id = ?",
+        f"{_EXECUTION_RECEIPT_SELECT} WHERE id = ?",
         (_insert_id(cur),),
     ).fetchone()
     if row is None:  # pragma: no cover - defensive
@@ -1877,8 +1947,8 @@ def mark_bet_aborted_below_floor(
         UPDATE bets
         SET status = 'void',
             settled_at = ?,
-            payout = 0.0,
-            profit = 0.0
+            payout_cents = 0,
+            profit_cents = 0
         WHERE id = ?
           AND purchased = 0
           AND decision_stage = 'draft'

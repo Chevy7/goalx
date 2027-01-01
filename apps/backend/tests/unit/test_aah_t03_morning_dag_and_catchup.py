@@ -146,7 +146,7 @@ def test_schedule_registry_wires_morning_materialize_and_catchup_after(
     assert morning.name == "protocol-v1"
     assert morning.job_name == "morning-materialize"
     assert morning.entrypoint == "goalx_backend.flows:morning_materialize_flow"
-    assert morning.heavy is True
+    assert morning.heavy is False  # v4 Ticket 02: parent spawns per-stage workers
     assert morning.catchup is True
     assert morning.catchup_after == ("draw-results-sweep",)
     assert "morning-materialize" in schedules.RESUME_DEPLOYMENTS

@@ -330,37 +330,22 @@ def test_ex_e6_pit_playback_and_measured_priority(db: sqlite3.Connection) -> Non
 
 
 def test_public_shares_upgrade_migrates_legacy_check_constraint(tmp_path) -> None:
-    from goalx_backend.storage_schemas import (
-        _ensure_catalog_v1_additive_columns,
-        connect_domain,
-    )
+    """Schema v2 catalog creates public_shares natively with 'measured' allowed."""
+    from goalx_backend.storage_schemas import connect_domain, migrate_catalog
 
     db_path = tmp_path / "legacy_catalog.sqlite"
     conn = connect_domain("catalog", db_path)
     try:
-        conn.execute(
-            "CREATE TABLE pool_periods ("
-            " id INTEGER PRIMARY KEY, market_code TEXT NOT NULL,"
-            " period_no TEXT NOT NULL, sales_deadline TEXT,"
-            " UNIQUE (market_code, period_no)) STRICT"
-        )
-        conn.execute(
-            "CREATE TABLE public_shares ("
-            " id INTEGER PRIMARY KEY,"
-            " pool_period_id INTEGER NOT NULL REFERENCES pool_periods(id),"
-            " match_seq INTEGER NOT NULL,"
-            " selection_code TEXT NOT NULL,"
-            " share REAL NOT NULL,"
-            " origin TEXT NOT NULL CHECK (origin IN ('estimated', 'published')),"
-            " source TEXT NOT NULL,"
-            " captured_at TEXT NOT NULL, meta TEXT,"
-            " UNIQUE (pool_period_id, match_seq, selection_code,"
-            "  origin, source, captured_at)"
-            ") STRICT"
-        )
+        assert migrate_catalog(conn) == 2
         conn.execute(
             "INSERT INTO pool_periods (id, market_code, period_no, sales_deadline)"
             " VALUES (1, 'ttt14', '26190', '2026-12-31T13:30:00Z')"
+        )
+        conn.execute(
+            "INSERT INTO public_shares"
+            " (pool_period_id, match_seq, selection_code, share,"
+            "  origin, source, captured_at)"
+            " VALUES (1, 1, '3', 0.45, 'measured', 'feed', '2026-12-31T11:30:00Z')"
         )
         conn.execute(
             "INSERT INTO public_shares"
@@ -370,23 +355,14 @@ def test_public_shares_upgrade_migrates_legacy_check_constraint(tmp_path) -> Non
             "  '2026-12-31T10:00:00Z')"
         )
         conn.commit()
-
-        _ensure_catalog_v1_additive_columns(conn)
-        conn.commit()
-
-        old = conn.execute("SELECT id, origin, share FROM public_shares").fetchall()
-        assert [(r[0], r[1], r[2]) for r in old] == [(7, "estimated", 0.5)]
-
-        conn.execute(
-            "INSERT INTO public_shares"
-            " (pool_period_id, match_seq, selection_code, share,"
-            "  origin, source, captured_at)"
-            " VALUES (1, 1, '3', 0.45, 'measured', 'feed', '2026-12-31T11:30:00Z')"
-        )
         strict_flag = conn.execute(
             "SELECT strict FROM pragma_table_list WHERE name = 'public_shares'"
         ).fetchone()[0]
         assert strict_flag == 1
+        origins = {
+            r[0] for r in conn.execute("SELECT origin FROM public_shares").fetchall()
+        }
+        assert origins == {"measured", "estimated"}
     finally:
         conn.close()
 
@@ -395,8 +371,8 @@ def test_public_shares_upgrade_recovers_from_interrupted_migration(tmp_path) -> 
     """Leftover public_shares__new from an interrupted upgrade must be dropped."""
     from goalx_backend.migrations import ensure_v80_post_iteration_schema
     from goalx_backend.storage_schemas import (
-        _ensure_catalog_v1_additive_columns,
         connect_domain,
+        migrate_catalog,
     )
 
     for use_strict in (True, False):
@@ -446,7 +422,9 @@ def test_public_shares_upgrade_recovers_from_interrupted_migration(tmp_path) -> 
             conn.commit()
 
             if use_strict:
-                _ensure_catalog_v1_additive_columns(conn)
+                conn.execute("PRAGMA user_version = 1")
+                conn.commit()
+                migrate_catalog(conn)
             else:
                 # Minimal tables referenced by ensure_v80_post_iteration_schema
                 for tbl, cols in (

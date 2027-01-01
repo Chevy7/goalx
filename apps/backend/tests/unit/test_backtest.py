@@ -312,7 +312,7 @@ def test_run_backtest_end_to_end(gold_env) -> None:
         assert run_params["price_model"] == "simulated_jc"
         # 票 06：运行指纹随 run 入档（git/deps/db/corpus 四面齐备）
         run_fp = run_params["run_fingerprint"]
-        assert run_fp["db"]["schema_version"] >= 31
+        assert run_fp["db"]["schema_version"] >= 2
         assert "fixtures" in run_fp["db"]["tables"]
         assert run_fp["corpus"]["gold_version"] == gold_mod.GOLD_VERSION
         assert run_fp["git"]["sha"]

@@ -268,17 +268,18 @@ def _native_payload() -> dict[str, object]:
 def test_catalog_registers_strict_srct_player_impact_without_version_bump(
     tmp_path: Path,
 ) -> None:
-    """Table is STRICT in catalog, additive on v1 DB, and keeps RPO=0 versions at 1."""
-    assert schemas.WORKSTATION_SCHEMA_VERSION == 1
-    assert schemas.REFERENCE_SCHEMA_VERSION == 1
-    assert schemas.CATALOG_SCHEMA_VERSION == 1
+    """Table is STRICT in catalog and matches v2 schema versions."""
+    assert schemas.WORKSTATION_SCHEMA_VERSION == 2
+    assert schemas.REFERENCE_SCHEMA_VERSION == 2
+    assert schemas.CATALOG_SCHEMA_VERSION == 2
     assert "srct_player_impact" in schemas.DOMAIN_TABLES["catalog"]
 
     cat_conn = _open_catalog(tmp_path)
     try:
         cat_conn.execute("DROP TABLE srct_player_impact")
+        cat_conn.execute("PRAGMA user_version = 1")
         cat_conn.commit()
-        assert schemas.migrate_catalog(cat_conn) == 1
+        assert schemas.migrate_catalog(cat_conn) == 2
         assert schemas.verify_strict_tables(cat_conn) == []
         tbls = {
             str(r[0])

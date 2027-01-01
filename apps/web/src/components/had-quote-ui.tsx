@@ -1,4 +1,4 @@
-import type { HadQuoteStatus, TodayFixture } from "../api/goalx";
+import type { HadQuoteStatus, TodayFixture } from "../api/types";
 import { newRequestId } from "../lib/basket-store";
 import type { Leg, ProbabilitySnapshot, ProbabilitySource } from "../lib/basket-types";
 import { formatFixtureScore, localTime, SELECTION_LABELS, SELECTIONS, type Selection, TABULAR_NUMS } from "../lib/ui";

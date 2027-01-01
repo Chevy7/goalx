@@ -28,8 +28,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from goalx_backend.data.leagues import TM_LEAGUES
+from goalx_backend.data.team_aliases import NameIndex, alias_index
 from goalx_backend.db import atomic, utc_now_iso
-from goalx_backend.modelling.team_align import NameIndex, alias_index
 
 #: 换帅后样本窗（票面：新帅首 1-3 场）
 SAMPLE_WINDOW = 3
@@ -101,6 +101,12 @@ def _load_memberships(conn: sqlite3.Connection) -> dict[int, set[str]]:
 
 def _load_hist(conn: sqlite3.Connection) -> list[_HistMatch]:
     """全量 hist 场次（比赛日+id 稳定序；fd 面 2016-2026 全覆盖）。"""
+    from goalx_backend.data.results import hist_all_dicts  # noqa: PLC0415
+
+    ordered = sorted(
+        hist_all_dicts(conn),
+        key=lambda r: (str(r.get("match_date", "")), int(r.get("id") or 0)),
+    )
     return [
         _HistMatch(
             id=int(r["id"]),
@@ -110,13 +116,7 @@ def _load_hist(conn: sqlite3.Connection) -> list[_HistMatch]:
             home_team=str(r["home_team"]),
             away_team=str(r["away_team"]),
         )
-        for r in conn.execute(
-            """
-            SELECT id, competition, season, match_date, home_team, away_team
-            FROM hist_matches
-            ORDER BY match_date, id
-            """
-        ).fetchall()
+        for r in ordered
     ]
 
 

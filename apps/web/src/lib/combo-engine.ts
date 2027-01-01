@@ -1,4 +1,4 @@
-import type { GoalsFixture, GoalsSelection, TodayFixture } from "../api/goalx";
+import type { GoalsFixture, GoalsSelection, TodayFixture } from "../api/types";
 import { jointParlayUncertainty } from "./parlay-uncertainty";
 import { eligible, selectionSnapshot } from "./selection-valuation";
 import { SELECTIONS, type Selection, signedCny } from "./ui";

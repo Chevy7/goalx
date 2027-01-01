@@ -6,18 +6,18 @@ import json
 
 import numpy as np
 import pytest
-from penaltyblog.metrics import multiclass_brier_score, rps_average
 
 from goalx_backend.evaluation import backtest as bt
 from goalx_backend.evaluation import metrics as ev
 
 
 def test_rps_matches_penaltyblog() -> None:
+    pb_metrics = pytest.importorskip("penaltyblog.metrics")
     rng = np.random.default_rng(3)
     probs = rng.dirichlet([2, 1, 1], size=40)
     outcomes = rng.integers(0, 3, size=40)
     ours = [ev.rps(list(p), int(o)) for p, o in zip(probs, outcomes, strict=True)]
-    reference = rps_average(probs, outcomes)
+    reference = pb_metrics.rps_average(probs, outcomes)
     assert sum(ours) / len(ours) == pytest.approx(reference, abs=1e-12)
     # 手算样例：完美预测 RPS=0；反序预测最差
     assert ev.rps([1.0, 0.0, 0.0], 0) == pytest.approx(0.0)
@@ -25,6 +25,7 @@ def test_rps_matches_penaltyblog() -> None:
 
 
 def test_brier_matches_penaltyblog() -> None:
+    pb_metrics = pytest.importorskip("penaltyblog.metrics")
     rng = np.random.default_rng(4)
     probs = rng.dirichlet([1, 1, 1], size=30)
     outcomes = rng.integers(0, 3, size=30)
@@ -32,7 +33,7 @@ def test_brier_matches_penaltyblog() -> None:
         ev.multiclass_brier(list(p), int(o))
         for p, o in zip(probs, outcomes, strict=True)
     )
-    reference = multiclass_brier_score(probs, outcomes) * len(outcomes)
+    reference = pb_metrics.multiclass_brier_score(probs, outcomes) * len(outcomes)
     assert ours == pytest.approx(reference, abs=1e-9)
 
 

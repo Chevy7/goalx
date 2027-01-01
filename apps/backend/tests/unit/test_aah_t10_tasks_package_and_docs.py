@@ -86,7 +86,7 @@ def _resolve_entrypoints_in_spawn(
 
 def test_all_build_job_entrypoints_resolve_in_spawn() -> None:
     jobs = schedules.build_jobs()
-    assert len(jobs) == 48
+    assert len(jobs) == 49
     entrypoints = [(key, job.entrypoint) for key, job in jobs.items()]
 
     ctx = multiprocessing.get_context("spawn")

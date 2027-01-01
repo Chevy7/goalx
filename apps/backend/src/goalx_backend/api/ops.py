@@ -101,6 +101,19 @@ class DiskStatusView(BaseModel):
     status: Literal["ok", "low", "degraded"]
 
 
+class BackupVolumeIsolationView(BaseModel):
+    """Physical volume isolation status between state_root and backup_dir."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["ok", "warn"]
+    reason: str | None = None
+    state_root: str
+    backup_dir: str
+    state_root_dev: int
+    backup_dir_dev: int
+
+
 class OpsFindingView(BaseModel):
     """Active health check finding."""
 
@@ -172,6 +185,7 @@ class OpsSentinelView(BaseModel):
     watermarks: list[WatermarkItemView]
     quarantine: QuarantineSummaryView
     disk: DiskStatusView
+    backup_volume_isolation: BackupVolumeIsolationView | None = None
     calibration: CalibrationHealthView
     channels: AlertChannelsView
     recent_alerts: list[OpsAlertEventView]

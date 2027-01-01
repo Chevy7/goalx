@@ -1,10 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { type EvidenceMatch, fetchPoolEvidenceSummary } from "../../api/goalx";
+import type { EvidenceMatch } from "../../api/types";
 import { EmptyState } from "../../components/empty-state";
 import { IntelLine } from "../../components/intel-line";
-import { poolEvidenceSummaryKey } from "../../lib/query-keys";
 import { pct, shortTime, TABULAR_NUMS } from "../../lib/ui";
+import { poolEvidenceSummaryQueryOptions } from "./queries";
 
 /**
  * 票 14 V1 证据卡：彩池页"AI 证据总结"存量渲染。
@@ -100,12 +100,7 @@ function MatchEvidenceCard({ match }: { match: EvidenceMatch }) {
 
 /** 期次证据卡区块（activePeriod 变化随取；失败/无数据诚实降级）。 */
 export function EvidenceCardSection({ periodNo }: { periodNo: string }) {
-	const query = useQuery({
-		queryKey: poolEvidenceSummaryKey(periodNo),
-		queryFn: () => fetchPoolEvidenceSummary(periodNo),
-		retry: false,
-		enabled: periodNo !== "",
-	});
+	const query = useQuery(poolEvidenceSummaryQueryOptions({ periodNo, enabled: periodNo !== "", retry: false }));
 	if (query.isPending) {
 		return <p className="text-xs text-muted-foreground">证据卡加载中…</p>;
 	}

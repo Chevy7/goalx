@@ -41,7 +41,7 @@ from dataclasses import dataclass
 
 from goalx_backend.data.coach_changes import Tenure
 from goalx_backend.data.results import hist_team_names
-from goalx_backend.modelling.team_align import NameIndex
+from goalx_backend.data.team_aliases import NameIndex
 
 #: 源T 顶级联赛 id（matchResult league_id；英超=36。英冠=37 为二级。
 #: 批量扩域采集新联赛时在此补行——tier 语义是受控词表，语料内无可推）

@@ -1,12 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
-import { type DailyEquityPoint, fetchPaperAccount, type PaperAccount, type StrategyFace } from "../api/goalx";
+import type { DailyEquityPoint, PaperAccount, StrategyFace } from "../api/types";
 import { PageFrame } from "../components/app-shell";
 import { PortfolioAttributionChart } from "../components/charts/portfolio-attribution-chart";
 import { computeFourStepAttribution, type EquityCurvePoint } from "../components/charts/portfolio-attribution-option";
 import { EmptyState } from "../components/empty-state";
 import { StatusToast } from "../components/status-toast";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
-import { paperAccountKey } from "../lib/query-keys";
+import { paperAccountQueryOptions } from "../features/betting";
 import { pnlClass, signedCny, TABULAR_NUMS } from "../lib/ui";
 
 /**
@@ -39,7 +39,7 @@ export function evGapText(face: StrategyFace): string {
 }
 
 export function PaperAccountPage({ embedded = false }: { embedded?: boolean } = {}) {
-	const accountQuery = useQuery({ queryKey: paperAccountKey, queryFn: fetchPaperAccount });
+	const accountQuery = useQuery(paperAccountQueryOptions());
 
 	return (
 		<PageFrame title="纸面账户" embedded={embedded}>

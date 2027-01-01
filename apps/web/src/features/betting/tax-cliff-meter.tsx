@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, ShieldAlert } from "lucide-react";
-import { evaluateTaxCliff, type TaxCliffEvaluation } from "../../api/goalx";
-import { taxCliffKey } from "../../lib/query-keys";
+import type { TaxCliffEvaluation } from "../../api/types";
 import { TABULAR_NUMS } from "../../lib/ui";
+import { taxCliffQueryOptions } from "./queries";
 
 const SCALE_MAX = 15_000;
 const TAX_FREE_PCT = (10_000 / SCALE_MAX) * 100;
@@ -63,23 +63,18 @@ export function TaxCliffMeter({
 		Number.isFinite(stake) && stake >= 0 && (stake === 0 || (stake >= 2 && Number.isInteger(stake) && stake % 2 === 0));
 	const enabled = validOdds && isEvenOrZero;
 
-	const query = useQuery({
-		queryKey: taxCliffKey({
-			leg_odds: legOdds,
-			stake,
-			same_group_existing_prize: sameGroupExistingPrize,
-			conservative_prob: conservativeProb,
-		}),
-		queryFn: () =>
-			evaluateTaxCliff({
+	const query = useQuery(
+		taxCliffQueryOptions({
+			payload: {
 				leg_odds: legOdds,
 				stake,
 				same_group_existing_prize: sameGroupExistingPrize,
 				conservative_prob: conservativeProb ?? null,
-			}),
-		enabled: enabled && authoritative === undefined,
-		staleTime: 10_000,
-	});
+			},
+			enabled: enabled && authoritative === undefined,
+			staleTime: 10_000,
+		}),
+	);
 
 	if (!validOdds) {
 		return null;

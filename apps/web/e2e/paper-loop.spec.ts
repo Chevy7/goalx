@@ -480,7 +480,7 @@ test("票 09：响应丢失改单重提 → 409 恢复原结果，新键另建�
 	const message = page.getByTestId("unified-slip-notice");
 	await expect(message).toContainText("原提交其实已成功");
 	expect(betPosts[1]?.["client_request_id"]).toBe(originalKey);
-	const conflictBet = dbRows(`SELECT id, mode, stake FROM bets WHERE client_request_id = '${originalKey}'`);
+	const conflictBet = dbRows(`SELECT id, mode, stake_cents FROM bets WHERE client_request_id = '${originalKey}'`);
 	expect(conflictBet).toHaveLength(1);
 
 	await page.getByTestId("unified-slip-rekey-conflict").click();
@@ -490,12 +490,12 @@ test("票 09：响应丢失改单重提 → 409 恢复原结果，新键另建�
 	expect(typeof newKey).toBe("string");
 	expect(newKey).not.toBe(originalKey);
 	const finalRows = dbRows(
-		`SELECT client_request_id, mode, stake FROM bets WHERE client_request_id IN ('${originalKey}', '${newKey}')`,
+		`SELECT client_request_id, mode, stake_cents FROM bets WHERE client_request_id IN ('${originalKey}', '${newKey}')`,
 	);
 	expect(finalRows).toHaveLength(2);
 	const liveRow = finalRows.find((row) => row["client_request_id"] === newKey);
 	expect(liveRow?.["mode"]).toBe("live");
-	expect(Number(liveRow?.["stake"])).toBe(200);
+	expect(Number(liveRow?.["stake_cents"])).toBe(20000);
 });
 
 test("浏览器、API 与 DB 最终状态一致", async ({ page }) => {

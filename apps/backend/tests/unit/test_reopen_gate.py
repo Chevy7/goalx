@@ -92,8 +92,8 @@ def test_reopen_gate_detects_live_bankroll_breach(tmp_path: Path) -> None:
     try:
         conn.execute(
             "INSERT INTO bankroll_events "
-            "(occurred_at, kind, amount_cny, balance_after) "
-            "VALUES ('2026-12-29T00:00:00+00:00', 'deposit', 100.0, 100.0)"
+            "(occurred_at, kind, amount_cents, balance_after_cents) "
+            "VALUES ('2026-12-29T00:00:00+00:00', 'deposit', 10000, 10000)"
         )
         conn.commit()
     finally:

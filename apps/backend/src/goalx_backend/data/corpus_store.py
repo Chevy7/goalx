@@ -1204,10 +1204,28 @@ class CorpusStore:
         if attested_repair_key is not None:
             pre_seq = self.record_bronze_repair(provider, dataset, attested_repair_key)
         targets: list[tuple[Path, bytes]] = []
-        if shard_monthly:
+        existing_shards = self._bronze_shard_paths(provider, dataset)
+        effective_shard = shard_monthly or bool(existing_shards)
+        max_existing_month = (
+            existing_shards[-1].name.split(".")[-3] if existing_shards else None
+        )
+        if effective_shard:
             grouped: dict[str, list[dict[str, object]]] = {}
             for row in rows:
-                month = self._bronze_utc_month(row.get("fetched_at"))
+                fetched_at = row.get("fetched_at")
+                if (
+                    not shard_monthly
+                    and max_existing_month is not None
+                    and (not isinstance(fetched_at, str) or not fetched_at.strip())
+                ):
+                    row_month = max_existing_month
+                else:
+                    row_month = self._bronze_utc_month(fetched_at)
+                month = (
+                    max(row_month, max_existing_month)
+                    if max_existing_month is not None
+                    else row_month
+                )
                 grouped.setdefault(month, []).append(row)
             for month in sorted(grouped):
                 targets.append(
@@ -1489,10 +1507,11 @@ class CorpusStore:
         if not files:
             return [], None
         legacy = self.bronze_path(provider, dataset)
-        dedupe = len(files) > 1 or files[0] != legacy
-        seen_keys: set[tuple[str, str, str, str]] = set()
+        has_legacy_and_shards = files[0] == legacy and len(files) > 1
+        legacy_hashes: set[bytes] = set()
         intact: list[str] = []
         for path in files:
+            is_legacy = path == legacy
             try:
                 with gzip.open(path, mode="rb") as fh:
                     for raw_line in fh:
@@ -1505,12 +1524,12 @@ class CorpusStore:
                                 intact,
                                 "ValueError: bronze line is not a JSON object",
                             )
-                        if dedupe:
-                            key = self._bronze_envelope_dedupe_key(text)
-                            if key is not None:
-                                if key in seen_keys:
-                                    continue
-                                seen_keys.add(key)
+                        if has_legacy_and_shards:
+                            digest = self._bronze_line_digest(text)
+                            if is_legacy:
+                                legacy_hashes.add(digest)
+                            elif digest in legacy_hashes:
+                                continue
                         intact.append(text)
             except (
                 EOFError,
@@ -1778,6 +1797,7 @@ class CorpusStore:
             if legacy in grouped:
                 grouped[legacy] = all_candidates
             return grouped
+        fallback_target = sorted(grouped)[-1] if grouped else None
         for cand in all_candidates:
             ts = cand[4]
             month_shard = self.bronze_shard_path(
@@ -1787,6 +1807,8 @@ class CorpusStore:
                 grouped[month_shard].append(cand)
             elif legacy in grouped and not month_shard.exists():
                 grouped[legacy].append(cand)
+            elif fallback_target is not None:
+                grouped[fallback_target].append(cand)
         return grouped
 
     def _heal_one_corrupt_bronze_file(  # noqa: PLR0913
@@ -2113,26 +2135,32 @@ class CorpusStore:
             str(raw_sha),
         )
 
+    @staticmethod
+    def _bronze_line_digest(line: str) -> bytes:
+        """Exact full-line blake2b digest for legacy-to-shard overlap dedup."""
+        return hashlib.blake2b(line.encode("utf-8"), digest_size=16).digest()
+
     def iter_bronze_lines(
         self, provider: str, dataset: str, *, limit_bytes: int | None = None
     ) -> Iterator[str]:
         """
         逐行流式读 bronze NDJSON 原文（内存有界遍历；文件不存在静默空）。
 
-        透明按序串联 ``[存量单文件（若存在）] + [按 UTC YYYY-MM 排序的月度分片]``；
-        存在月度分片时按 ``(sid, fetched_at, parser_version, raw_sha)`` 幂等去重
-        （存量单文件无分片时保持零额外内存开销的原始流式透传）。
+        透明按序串联 ``[存量单文件（若存在）] + [按 UTC YYYY-MM 排序的月度分片]``。
+        仅当存量单文件与月度分片同时存在时，按整行 ``blake2b`` 摘要消除跨存量/
+        分片的逐字重复；同一文件内或分片间的同 ``raw_sha`` 多书商/重写信封全量保留。
         """
         files = self._bronze_files(provider, dataset)
         if not files:
             return
         legacy = self.bronze_path(provider, dataset)
-        dedupe = len(files) > 1 or files[0] != legacy
-        seen_keys: set[tuple[str, str, str, str]] = set()
+        has_legacy_and_shards = files[0] == legacy and len(files) > 1
+        legacy_hashes: set[bytes] = set()
         remaining = limit_bytes
         for path in files:
             if remaining is not None and remaining <= 0:
                 break
+            is_legacy = path == legacy
             with path.open("rb") as raw:
                 stream: IO[bytes] = (
                     raw
@@ -2144,12 +2172,12 @@ class CorpusStore:
                         if not line.strip():
                             continue
                         text = line.rstrip("\n")
-                        if dedupe:
-                            key = self._bronze_envelope_dedupe_key(text)
-                            if key is not None:
-                                if key in seen_keys:
-                                    continue
-                                seen_keys.add(key)
+                        if has_legacy_and_shards:
+                            digest = self._bronze_line_digest(text)
+                            if is_legacy:
+                                legacy_hashes.add(digest)
+                            elif digest in legacy_hashes:
+                                continue
                         yield text
                 if remaining is not None:
                     remaining -= raw.tell()

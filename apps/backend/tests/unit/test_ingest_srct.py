@@ -30,9 +30,9 @@ def _wide_rate_window(monkeypatch: pytest.MonkeyPatch) -> None:
     防封语义本身在 jitter/预算测试里钉死（JITTER_RANGE/请求计数），这里
     只测采集闭环（同 test_ingest_srct_night 先例）。
     """
-    from limits import RateLimitItemPerMinute
+    from goalx_backend.rate_limit import RateSpec
 
-    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateLimitItemPerMinute(10**6))
+    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateSpec.per_minute(10**6))
 
 
 _ROW_EPL = """<tr height=18 align=center bgColor=#FFFDF3 id='tr1_375' name='36,1' infoid='1' sId='2789205'><td bgcolor=#FF3333 style='color:white' id='ls_375'><span>英超</span><span></span></td><td>18日19:30</td><td class=style1>完</td><td align=right><span name='yellow'><img src='/bf_img/yellow2.gif'></span><span name='order'><font color=#888888>[17]</font></span>诺丁汉森林</td><td class=style1 style='cursor:pointer;' onclick='showgoallist(2789205)'><font color=blue>0</font>-<font color=red>3</font></td><td align=left>切尔西<span name='order'><font color=#888888>[7]</font></span> <span name='red'><img src='/bf_img/redcard1.gif'></span> <span name='yellow'><img src='/bf_img/yellow4.gif'></span></td><td><font color=red>0</font>-<font color=red>0</font></td><td id='hdp_375' val='-0.5' style="color:green;">*半球</td><td id='ou_375' val='2.75'>2.5/3</td><td style='word-spacing:-3px' align=left class="icons2"> <a href=javascript: onclick='analysis(2789205)'>析</a><a href=javascript: onclick='AsianOdds(2789205)' style='margin-left:3px;'>亚</a> <a href=javascript: onclick='EuropeOdds(2789205)' style='margin-left:3px;'>欧</a><a href='javascript:advices(2789205)'><img src='/image/fx2.gif' alt='网友情报' style='margin-left:3px;'></a><img src='/image/zd.gif' alt='走地' style='margin-left:3px;'></td></tr>"""  # noqa: E501 实测样本整行
@@ -1541,7 +1541,10 @@ def test_bronze_repair_after_loss_zero_refetch(tmp_path: Path) -> None:
     """kill 落在 raw 落盘后、bronze 追加前：次跑本地重解析回补，零重抓。"""
     _collect(tmp_path, *_transport_spy(), jitter=None)
     store = CorpusStore(_settings(tmp_path).corpus_root)
-    store.bronze_path("srct", "odds_1x2d").unlink()  # 模拟 bronze 丢失
+    for shard in store.bronze_path("srct", "odds_1x2d").parent.glob(
+        "odds_1x2d*.ndjson.gz"
+    ):
+        shard.unlink()  # 模拟 bronze 丢失
 
     def no_network(_: httpx.Request) -> httpx.Response:
         raise AssertionError("回补不应重抓")
@@ -1957,9 +1960,15 @@ def test_backfill_detail_lineups_batches_appends(
     orig_append = store.append_bronze
     batch_sizes: list[int] = []
 
-    def _record(provider: str, dataset: str, rows: list[dict[str, object]]) -> int:
+    def _record(
+        provider: str,
+        dataset: str,
+        rows: list[dict[str, object]],
+        *,
+        shard_monthly: bool = False,
+    ) -> int:
         batch_sizes.append(len(rows))
-        return orig_append(provider, dataset, rows)
+        return orig_append(provider, dataset, rows, shard_monthly=shard_monthly)
 
     monkeypatch.setattr(store, "append_bronze", _record)
     try:
@@ -1985,11 +1994,17 @@ def test_backfill_detail_lineups_crash_midway_idempotent(
     orig_append = store.append_bronze
     calls = {"n": 0}
 
-    def _flaky(provider: str, dataset: str, rows: list[dict[str, object]]) -> int:
+    def _flaky(
+        provider: str,
+        dataset: str,
+        rows: list[dict[str, object]],
+        *,
+        shard_monthly: bool = False,
+    ) -> int:
         calls["n"] += 1
         if calls["n"] == 2:
             raise OSError("gzip member truncated (simulated crash window)")
-        return orig_append(provider, dataset, rows)
+        return orig_append(provider, dataset, rows, shard_monthly=shard_monthly)
 
     monkeypatch.setattr(store, "append_bronze", _flaky)
     with pytest.raises(OSError, match="truncated"):
@@ -2751,7 +2766,10 @@ def test_cached_raw_bronze_repair_uses_ledger_fetch_time(
     fresh = store.read_bronze("srct", "odds_1x2d")
     assert len(fresh) == 4
     assert all(r["fetched_at"] != seen_at for r in fresh)  # 新抓=当拍真实时钟
-    store.bronze_path("srct", "odds_1x2d").unlink()  # 模拟 bronze 丢失
+    for shard in store.bronze_path("srct", "odds_1x2d").parent.glob(
+        "odds_1x2d*.ndjson.gz"
+    ):
+        shard.unlink()  # 模拟 bronze 丢失
     store.close()
 
     def no_network(_: httpx.Request) -> httpx.Response:

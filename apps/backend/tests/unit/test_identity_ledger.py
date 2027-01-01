@@ -129,7 +129,7 @@ def test_failed_http_requests_without_quotes_count_as_attempts() -> None:
     conn = connect(":memory:")
     migrate(conn)
     conn.execute(
-        "INSERT INTO cost_ledger (occurred_at, category, units, amount_cny, note)"
+        "INSERT INTO cost_ledger (occurred_at, category, units, amount_cents, note)"
         " VALUES (?, 'odds_api_credit', 1, 0, 'sport=x'),"
         " ('2026-11-25T02:00:05+00:00', 'odds_api_credit', -1, 0, 'refund: sport=x')",
         (IN_WINDOW,),

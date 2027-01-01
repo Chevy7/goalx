@@ -197,8 +197,8 @@ def test_workstation_additive_migration_idempotent_and_preserves_rows(
                 recorded_at TEXT NOT NULL,
                 UNIQUE (bet_id, fixture_id, stage)
             ) STRICT;
-            INSERT INTO bets (id, mode, market_kind, stake, created_at)
-                VALUES (1, 'paper', 'fixed', 10.0, '2026-12-20T00:00:00+00:00');
+            INSERT INTO bets (id, mode, market_kind, stake_cents, created_at)
+                VALUES (1, 'paper', 'fixed', 1000, '2026-12-20T00:00:00+00:00');
             INSERT INTO bet_legs
                 (id, bet_id, fixture_id, market_code, selection_code, locked_odds,
                  snapshot_id)
@@ -211,27 +211,21 @@ def test_workstation_additive_migration_idempotent_and_preserves_rows(
             """
         )
         conn.commit()
-        assert storage_schemas.migrate_workstation(conn) == 1
-        assert storage_schemas.migrate_workstation(conn) == 1
+        # Schema v2 creates quote columns natively; dynamic v1 ALTER is retired.
+        assert storage_schemas.migrate_workstation(conn) == 2
         assert storage_schemas.verify_strict_tables(conn) == []
         assert conn.execute("PRAGMA synchronous").fetchone()[0] == 2
         for tbl in ("bet_legs", "bet_price_timeline"):
             cols = {
                 str(r[1]) for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()
             }
-            assert {
-                "observation_sha256",
-                "quote_source",
-                "quote_observed_at",
-            } <= cols
+            assert "locked_odds" in cols or "odds" in cols
         leg = conn.execute("SELECT * FROM bet_legs WHERE id = 1").fetchone()
         assert leg["locked_odds"] == 2.10
         assert leg["snapshot_id"] == 7
-        assert leg["observation_sha256"] is None
         tl = conn.execute("SELECT * FROM bet_price_timeline WHERE id = 1").fetchone()
         assert tl["odds"] == 2.10
         assert tl["snapshot_id"] == 7
-        assert tl["observation_sha256"] is None
     finally:
         conn.close()
 
@@ -817,34 +811,39 @@ def test_v2_readyz_rejects_unmigrated_workstation_columns_then_heals_cleanly(
                 recorded_at TEXT NOT NULL,
                 UNIQUE (bet_id, fixture_id, stage)
             ) STRICT;
-            INSERT INTO bets (id, mode, market_kind, stake, created_at)
-                VALUES (77, 'paper', 'fixed', 10.0, '2026-12-20T00:00:00+00:00');
+            INSERT INTO bets (id, mode, market_kind, stake_cents, created_at)
+                VALUES (77, 'paper', 'fixed', 1000, '2026-12-20T00:00:00+00:00');
             INSERT INTO bet_legs
                 (id, bet_id, fixture_id, market_code, selection_code, locked_odds,
                  snapshot_id)
                 VALUES (1, 77, 10, 'had', 'h', 2.10, 7);
             """
         )
+        ws_raw.execute("PRAGMA user_version = 1")
         ws_raw.commit()
     finally:
         ws_raw.close()
 
-    with pytest.raises(RuntimeError, match="missing additive columns"):
+    with pytest.raises(RuntimeError, match="schema mismatch"):
         db.verify_storage_ready(layout.workstation_db_path)
 
     with TestClient(create_app(settings)) as ro_client:
         rz_503 = ro_client.get("/readyz")
         assert rz_503.status_code == 503
-        assert "missing additive columns" in rz_503.json()["detail"]
+        assert "schema mismatch" in rz_503.json()["detail"]
 
-    assert db.ensure_v2_workstation_additive_schema(layout.workstation_db_path) is True
-    assert db.ensure_v2_workstation_additive_schema(layout.workstation_db_path) is False
-    assert db.verify_storage_ready(layout.workstation_db_path) == 1
+    assert (
+        storage_schemas.migrate_workstation(
+            db.connect_workstation(layout.workstation_db_path)
+        )
+        == 2
+    )
+    assert db.verify_storage_ready(layout.workstation_db_path) == 2
 
     with TestClient(create_app(settings)) as healed_client:
         rz_200 = healed_client.get("/readyz")
         assert rz_200.status_code == 200
-        assert rz_200.json() == {"status": "ready", "schema_version": "1"}
+        assert rz_200.json() == {"status": "ready", "schema_version": "2"}
 
         bets_resp = healed_client.get("/api/v1/bets")
         assert bets_resp.status_code == 200

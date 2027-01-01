@@ -181,7 +181,7 @@ def test_v80_backfill_and_locked_paper_enters_denominator_without_bankroll(
 ) -> None:
     """auto-v2 自动锁单纸面注进 CLV/验证分母且零 Bankroll 影响。"""
     conn = connect(tmp_path / "b2.db")
-    assert migrate(conn) == 80
+    assert migrate(conn) == 2
     fid = _seed_fixture(conn)
     leg = LegInput(
         fixture_id=fid,
@@ -232,7 +232,7 @@ def test_sqlite_busy_timeout_and_readonly_query_only(tmp_path: Path) -> None:
     db_path = tmp_path / "ro test.db"  # 含空格测试 URI 转义
     rw = connect(db_path)
     assert rw.execute("PRAGMA busy_timeout").fetchone()[0] == 15_000
-    assert migrate(rw) == 80
+    assert migrate(rw) == 2
     rw.close()
 
     ro = connect(db_path, readonly=True)

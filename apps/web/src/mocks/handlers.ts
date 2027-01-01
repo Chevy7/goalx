@@ -16,7 +16,7 @@ import type {
 	Slip,
 	TodayFixture,
 	ValidationProgress,
-} from "../api/goalx";
+} from "../api/types";
 import { COLD_SHARE_MAX, POOL_RETURN_RATE } from "../components/pool-slots";
 import { beijingBusinessDate } from "../lib/ui";
 import { filterSettledHistoryBets, summarizeBets } from "./bets-summary";
@@ -320,7 +320,85 @@ export const attributionFixture = {
 	},
 	freshness_shadow_date: beijingBusinessDate(Date.now()),
 	caliber: "六桶=报告措辞；桶判定与 quote_evidence 裁决原因一一对应。",
+	empty_state_kind: "has_candidates",
+	blocking_reasons: [],
+	priced_fixture_count: 2,
+	admitted_candidate_count: 1,
+	best_ev_lower: 0.042,
+	closest_threshold_gap: null,
 } as const satisfies DeepReadonly<components["schemas"]["NoCandidateAttribution"]>;
+
+export const kernelHealthFixture = {
+	as_of: new Date().toISOString(),
+	track: "canonical",
+	markets: [
+		{
+			market: "had",
+			sample_size: 42,
+			ece: 0.021,
+			rps_or_brier: 0.198,
+			logloss: 0.94,
+			calibration_bins: [],
+			track_source: "canonical",
+		},
+		{
+			market: "hhad",
+			sample_size: 28,
+			ece: 0.029,
+			rps_or_brier: 0.212,
+			logloss: 0.99,
+			calibration_bins: [],
+			track_source: "canonical",
+		},
+		{
+			market: "ttg",
+			sample_size: 16,
+			ece: null,
+			rps_or_brier: 0.114,
+			logloss: 1.62,
+			calibration_bins: [],
+			track_source: "canonical",
+		},
+		{
+			market: "crs",
+			sample_size: 12,
+			ece: null,
+			rps_or_brier: 0.088,
+			logloss: 2.31,
+			calibration_bins: [],
+			track_source: "canonical",
+		},
+		{
+			market: "hafu",
+			sample_size: 0,
+			ece: null,
+			rps_or_brier: null,
+			logloss: null,
+			calibration_bins: [],
+			track_source: "canonical",
+		},
+	],
+	interval_coverage: {
+		empirical_coverage: null,
+		nominal_coverage: 0.9,
+		sample_size: 42,
+		status: "accumulating",
+	},
+	clv_distribution: {
+		sample_size: 36,
+		mean_clv: 0.014,
+		median_clv: 0.011,
+		beat_rate: 0.611,
+		buckets: [],
+	},
+	artifact_status: {
+		artifact_version: "cal-2026-12-31",
+		diagnostic_only: false,
+		expires_at: hoursFromNow(24 * 14),
+		remaining_hours: 24 * 14,
+		status: "active",
+	},
+} as const satisfies DeepReadonly<components["schemas"]["PricingKernelHealthView"]>;
 
 /**
  * 票 38 poolList 口径样例：比赛级 bettingSingle=0（is_single=false）但
@@ -629,6 +707,7 @@ export const handlers = [
 	// 票 07：六桶归因 mock——与 todayFixture 单日行同口径推导
 	// （1=valid 正 EV 候选面；2=valid 无正 EV→无优势；3=停售→脚注面）
 	http.get("*/api/v1/fixtures/today/attribution", () => HttpResponse.json(attributionFixture)),
+	http.get("*/api/v1/validation/kernel-health", () => HttpResponse.json(kernelHealthFixture)),
 	// 票 wb-06：建议仓位端点 mock——与后端 betting/staking.py 同规则的最小镜像
 	// （EV≤0→¥0；paper flat 2% 截断 1–5% 下限 ¥2；live ¼Kelly 截断 1–cap%；
 	//   特殊场景用 server.use 覆盖）。bankroll 恒用请求值（mock 无账本）。
@@ -2391,20 +2470,19 @@ handlers.push(
 	http.get("*/api/v1/review/queue", () => HttpResponse.json(reviewQueueFixture)),
 	http.post("*/api/v1/review/items/:itemId/verdict", () => HttpResponse.json({ recorded: true })),
 	http.post("*/api/v1/blind-reviews", () => HttpResponse.json({ recorded: true })),
-	// 票 15：AG-UI 追问（mock SSE——完整事件序列一次返回，客户端流式解析）；
-	// 有情报场次 = 逐字增量 + 证据弱点声明；无情报场次（fixture 2）= 诚实降级话术
+	// v4 Ticket 04：原生 SSE 追问帧（delta / done / error）
 	http.post("*/api/v1/fixtures/:id/ask", async ({ request }) => {
-		const body = (await request.json()) as { messages?: Array<{ role?: string; content?: string }> };
-		const last = body.messages?.at(-1)?.content ?? "";
+		const body = (await request.json()) as {
+			question?: string;
+			messages?: Array<{ role?: string; content?: string }>;
+		};
+		const last = body.question ?? body.messages?.at(-1)?.content ?? "";
 		const sse =
-			'data: {"type":"RUN_STARTED","threadId":"fixture-1","runId":"r1"}\n\n' +
-			'data: {"type":"TEXT_MESSAGE_START","messageId":"a1","role":"assistant"}\n\n' +
-			'data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"a1","delta":"依据伤停情报，"}\n\n' +
-			'data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"a1","delta":"主队胜率承压。证据弱点：情报仅一条，时点为昨日。"}\n\n' +
-			'data: {"type":"TEXT_MESSAGE_END","messageId":"a1"}\n\n' +
-			'data: {"type":"RUN_FINISHED","threadId":"fixture-1","runId":"r1"}\n\n';
+			'data: {"type":"delta","delta":"依据伤停情报，"}\n\n' +
+			'data: {"type":"delta","delta":"主队胜率承压。证据弱点：情报仅一条，时点为昨日。"}\n\n' +
+			'data: {"type":"done","recorded_at":"2026-09-26T10:00:00+00:00"}\n\n';
 		if (last === "触发错误") {
-			return new HttpResponse('data: {"type":"RUN_ERROR","message":"GLM 不可达"}\n\n', {
+			return new HttpResponse('data: {"type":"error","message":"GLM 不可达"}\n\n', {
 				headers: { "content-type": "text/event-stream" },
 			});
 		}

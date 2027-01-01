@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
-import { fetchOpsSentinel, fetchPoolPeriods } from "../../api/goalx";
-import { activePoolSummaryKey, opsSentinelKey } from "../../lib/query-keys";
 import { workstationActions } from "../../lib/workstation-store";
+import { poolPeriodsQueryOptions } from "../pool";
+import { opsSentinelQueryOptions } from "./queries";
 
 /**
  * Background status-bar health & active pool period sync mounted in RootLayout.
@@ -10,19 +10,10 @@ import { workstationActions } from "../../lib/workstation-store";
  * real active pool state or closed status (never shows static "彩池待接").
  */
 export function OpsSentinelSync() {
-	const query = useQuery({
-		queryKey: opsSentinelKey,
-		queryFn: fetchOpsSentinel,
-		retry: false,
-		staleTime: 30_000,
-		refetchInterval: 60_000,
-	});
-	const poolQuery = useQuery({
-		queryKey: activePoolSummaryKey,
-		queryFn: () => fetchPoolPeriods({ status: "on_sale", limit: 1, summary_only: true }),
-		retry: false,
-		staleTime: 60_000,
-	});
+	const query = useQuery(opsSentinelQueryOptions({ staleTime: 30_000, refetchInterval: 60_000, retry: false }));
+	const poolQuery = useQuery(
+		poolPeriodsQueryOptions({ status: "on_sale", limit: 1, summaryOnly: true, staleTime: 60_000, retry: false }),
+	);
 
 	useEffect(() => {
 		if (query.isError) {

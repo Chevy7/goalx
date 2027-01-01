@@ -1,4 +1,4 @@
-import type { PricedSelection } from "../api/goalx";
+import type { PricedSelection } from "../api/types";
 export type GoalsMarket = "ttg" | "crs";
 
 import type { Selection } from "./ui";

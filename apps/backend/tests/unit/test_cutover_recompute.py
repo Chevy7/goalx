@@ -707,7 +707,7 @@ def test_bet_settlement_is_reprojected_and_pool_bets_are_named(
     (named,) = clean.to_dict()["unresolvable_keys"]
     assert named["key"] == cr.key_of("bet", pool)
     assert "池票" in str(named["reason"])
-    db.execute("UPDATE bets SET payout = payout + 1 WHERE id = ?", (bet,))
+    db.execute("UPDATE bets SET payout_cents = payout_cents + 100 WHERE id = ?", (bet,))
     db.commit()
     broken = _audit(db).layers["decision"]
     assert (broken.matched, broken.mismatched) == (0, 1)

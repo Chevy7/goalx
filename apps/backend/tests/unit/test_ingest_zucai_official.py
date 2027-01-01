@@ -119,6 +119,7 @@ _DRAW_VALUE: dict[str, Any] = {
 def _mock_client(
     *,
     jqc_on_sale: bool = False,
+    bqc_on_sale: bool = False,
     draw_values: dict[str, dict[str, Any]] | None = None,
     seen: list[httpx.Request] | None = None,
 ) -> httpx.Client:
@@ -147,6 +148,25 @@ def _mock_client(
         }
         # 官方 2026-07 起按 game 下发：90,0 的 jqcFace 恒空，94,0 独供
         jqc_current = {"jqcMatch": jqc_face}
+    bqc_current: dict[str, Any] = {}
+    if bqc_on_sale:
+        bqc_current = {
+            "bqcMatch": {
+                "lotteryDrawNum": "26333",
+                "lotteryGameName": "6场半全场",
+                "lotterySaleEndtime": "2026-09-26 20:30:00",
+                "matchList": [
+                    {
+                        "matchNum": 1,
+                        "matchName": "英超",
+                        "masterTeamAllName": "阿森纳",
+                        "guestTeamAllName": "热刺",
+                        "infohubMatchId": 2041801,
+                        "startTime": "2026-09-28",
+                    }
+                ],
+            }
+        }
 
     def handler(request: httpx.Request) -> httpx.Response:
         if seen is not None:
@@ -156,6 +176,8 @@ def _mock_client(
             param = str(request.url.params["param"])
             if param.startswith("94,"):
                 return httpx.Response(200, json={"success": True, "value": jqc_current})
+            if param.startswith("98,"):
+                return httpx.Response(200, json={"success": True, "value": bqc_current})
             return httpx.Response(200, json={"success": True, "value": current})
         if path.endswith("getFootBallDrawInfoByDrawNumV2.qry"):
             game = str(request.url.params["lotteryGameNum"])
@@ -242,9 +264,9 @@ def test_sync_current_persists_and_keeps_deadline(db) -> None:
     stats = zucai_official.sync_current(db, Settings(), _mock_client())
     assert set(stats.period_nos) == {"26133", "26131"}
     assert stats.matches == 2
-    # 断供修复（票 ingest-orchestration/02）：双请求 + jqc 面空留缺账
-    assert stats.pages == 2
-    assert stats.empty_markets == ["jqc"]
+    # v4 Ex-C9: 三请求（90/94/98）+ jqc/bqc 面空留缺账
+    assert stats.pages == 3
+    assert stats.empty_markets == ["jqc", "bqc"]
     # 在售期：期次+对阵+截止
     pid = pool_store.pool_period_id(db, "ttt14", "26133")
     assert pid is not None
@@ -268,8 +290,8 @@ def test_sync_current_discovers_jqc_on_sale(db) -> None:
     pid = pool_store.pool_period_id(db, "goals4", "26233")
     assert pid is not None
     assert len(pool_store.pool_matches_for_period(db, pid)) == 1
-    assert stats.empty_markets == []
-    assert stats.pages == 2
+    assert stats.empty_markets == ["bqc"]
+    assert stats.pages == 3
 
 
 def test_backfill_per_game_period_sequences(db) -> None:
@@ -294,8 +316,8 @@ def test_backfill_per_game_period_sequences(db) -> None:
     assert pool_store.pool_period_id(db, "goals4", "26232") is not None
     # sfc 序列不会给 goals4 落期
     assert pool_store.pool_period_id(db, "goals4", "26132") is None
-    # 2 起 V1（双玩法当期）+ 2×2 期 V2
-    assert stats.pages == 6
+    # 3 起 V1（90/94/98 当期）+ 2×2 期 V2
+    assert stats.pages == 7
 
 
 def test_backfill_draws_lands_official_state_and_skips(db) -> None:
@@ -361,8 +383,11 @@ def test_sync_current_jqc_hard_failure_degrades_not_kills(db) -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         if str(request.url.path).endswith("getFootBallMatchV1.qry"):
-            if str(request.url.params["param"]).startswith("94,"):
+            param = str(request.url.params["param"])
+            if param.startswith("94,"):
                 return httpx.Response(500, text="boom")
+            if param.startswith("98,"):
+                return httpx.Response(200, json={"success": True, "value": {}})
             return httpx.Response(200, json={"success": True, "value": _CURRENT_VALUE})
         return httpx.Response(200, json={"success": True, "value": {}})
 
@@ -370,9 +395,9 @@ def test_sync_current_jqc_hard_failure_degrades_not_kills(db) -> None:
         db, Settings(), httpx.Client(transport=httpx.MockTransport(handler))
     )
     assert pool_store.pool_period_id(db, "ttt14", "26133") is not None
-    assert stats.empty_markets == ["jqc"]
+    assert stats.empty_markets == ["jqc", "bqc"]
     row = db.execute("SELECT empty_markets FROM pool_sync_runs").fetchone()
-    assert json.loads(row["empty_markets"]) == ["jqc"]
+    assert json.loads(row["empty_markets"]) == ["jqc", "bqc"]
 
 
 # —— 票 03 缺账：上期彩果面 + 回填空期/缺起点玩法 ——
@@ -571,7 +596,7 @@ def test_backfill_htft6_without_start_skips_honestly(db) -> None:
         sleeper=0,
     )
     assert stats.skipped_games == 1
-    assert stats.pages == 2  # fetch_current 双面（90/94）；98 无当期请求
+    assert stats.pages == 3  # fetch_current 三面（90/94/98）；98 无动态回填起点
     assert stats.empty_periods == 1
     assert (
         db.execute(

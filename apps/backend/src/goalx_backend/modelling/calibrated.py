@@ -198,6 +198,7 @@ class Cell:
     insufficient_support: bool = False
     calibration_slope: float | None = None
     calibration_intercept: float = 0.0
+    baseline_micro_sigma: float = 0.0
 
     def applicable(self, bucket: Bucket, policy: str, cutoff: datetime) -> bool:
         """A missing or expired certification yields diagnostic probabilities only."""
@@ -218,7 +219,7 @@ class Cell:
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize cell deterministically."""
-        return {
+        out: dict[str, Any] = {
             "version": self.version,
             "model": self.model,
             "policy": self.policy,
@@ -242,6 +243,9 @@ class Cell:
             ),
             "calibration_intercept": float(self.calibration_intercept),
         }
+        if self.baseline_micro_sigma > 0.0:
+            out["baseline_micro_sigma"] = float(self.baseline_micro_sigma)
+        return out
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> Cell:
@@ -272,6 +276,9 @@ class Cell:
         intercept = float(raw.get("calibration_intercept", 0.0))
         if not math.isfinite(intercept):
             raise ValueError("invalid calibration_intercept")
+        baseline_micro = float(raw.get("baseline_micro_sigma", 0.0))
+        if not math.isfinite(baseline_micro) or baseline_micro < 0.0:
+            raise ValueError("invalid baseline_micro_sigma")
         return cls(
             version=str(raw["version"]),
             model=str(raw["model"]),
@@ -289,6 +296,7 @@ class Cell:
             insufficient_support=bool(raw.get("insufficient_support", False)),
             calibration_slope=slope,
             calibration_intercept=intercept,
+            baseline_micro_sigma=baseline_micro,
         )
 
 
@@ -719,12 +727,29 @@ class Estimate:
         return min(1.0, self.point + DEFAULT_K_CONSERVATIVE * self.sigma)
 
 
+def effective_sigma(
+    sigma_oof: float,
+    sigma_micro: float,
+    baseline_micro_sigma: float = 0.0,
+) -> float:
+    """
+    Orthogonally combine OOF cell sigma with excess per-fixture micro uncertainty.
+
+    ``sqrt(sigma_oof^2 + max(0, sigma_micro^2 - baseline_micro_sigma^2))``:
+    calm fixtures (``sigma_micro <= baseline``) incur zero double deduction.
+    """
+    excess_var = max(0.0, sigma_micro * sigma_micro - baseline_micro_sigma**2)
+    return math.sqrt(sigma_oof * sigma_oof + excess_var)
+
+
 def estimate(
     kernel: PricingKernelResult,
     cell: Cell,
     code: str,
     line: float | None,
     feasible_min: float,
+    *,
+    kernel_micro_sigma: float | None = None,
 ) -> Estimate | None:
     """Propagate covariance with log-intensity central perturbations of ScoreMatrix."""
     market = cell.bucket.market
@@ -763,7 +788,20 @@ def estimate(
             )
             ends.append(projection(grid, split, market, line)[code])
         variance += ((ends[1] - ends[0]) / 2) ** 2
-    sigma = max(math.sqrt(variance), cell.floor)
+    sigma_oof = max(math.sqrt(variance), cell.floor)
+    micro = (
+        kernel_micro_sigma
+        if kernel_micro_sigma is not None
+        else (
+            math.hypot(kernel.cross_book_dispersion, kernel.fit_rmse)
+            if cell.baseline_micro_sigma > 0.0
+            else None
+        )
+    )
+    if micro is not None and math.isfinite(micro):
+        sigma = effective_sigma(sigma_oof, max(0.0, micro), cell.baseline_micro_sigma)
+    else:
+        sigma = sigma_oof
     if not 0 < sigma <= _MAX_SIGMA:
         return None
     return Estimate(p, sigma, feasible_min)

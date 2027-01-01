@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { TodayFixture } from "../api/goalx";
+import type { TodayFixture } from "../api/types";
 import {
 	applyDeskFilters,
 	buildCompetitionFacets,

@@ -39,6 +39,7 @@ from goalx_backend.betting.versioning import (
 )
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.db import atomic, utc_now_iso
+from goalx_backend.errors import GoalxError
 from goalx_backend.evaluation import bounded_clv, edge_scan, h8_drift, jc_overround
 
 # ---- prereg 常数（附录 D 节冻结值；调整=改代码=PR 人审） ----
@@ -190,8 +191,10 @@ def deployment_plan(level: ContractionLevel) -> DeploymentPlan:
 # ---- 级别账（contraction_transitions，v52 append-only；变更恒人 CLI）----
 
 
-class InvalidLevelTransition(ValueError):
+class InvalidLevelTransition(GoalxError, ValueError):
     """非法级别转移（谓词拒绝或非人 actor；转移零写入）。"""
+
+    default_http_status = 409
 
 
 def current_level(conn: sqlite3.Connection) -> ContractionLevel:

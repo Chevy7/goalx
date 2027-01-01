@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import resource
 import sqlite3
 import time
@@ -187,34 +188,86 @@ def fd_history_import() -> fdhist.HistImportStats:
         return fdhist.import_history(conn, settings, client)
 
 
-def odds_anchor_dense() -> dict[str, object]:
-    """
-    停售加密探测 + 开售锚轮询（票 47/04；feed-cutover 票 01 收窄）。
+def _has_closing_fixture(
+    conn: sqlite3.Connection, now_utc: datetime, *, horizon_minutes: int
+) -> bool:
+    """True if any on-sale fixture is within ``horizon_minutes`` of SaleStop."""
+    from goalx_backend.data import sale_clock  # noqa: PLC0415
 
-    原双锚的 odds_api 拉取双腿已拔（2026-11-07）：三源停采后零候选
-    零产出空转，锚真值已由源T as-of 永久承担（CLV=srct_closing_prob、
-    陈盘=sharp as-of，2026-09-25 裁决）。本任务唯一活腿=探针——候选面
-    已切广义已链（odds_api ∪ 源T 链），停售加密采样与显式 stopped
-    迁移检测自此复活。零候选零请求（开售轮询带内除外，票 04）；探测
-    异常降级留痕不炸拍（票 04 F1：让位一拍，不丢跨拍状态）。
-    """
-    settings = pkg_attr("get_settings", get_settings)()
-    with (
-        pkg_attr("task_conn", task_conn)() as conn,
-        pkg_attr("polite_client", polite_client)() as client,
-    ):
+    kickoffs = fx_store.on_sale_kickoffs(conn)
+    now_ms = int(now_utc.timestamp() * 1000)
+    horizon_ms = horizon_minutes * 60 * 1000
+    for ko_raw in kickoffs:
         try:
-            probe = sporttery.probe_sale_stops(
-                conn, settings, client, raw_root=settings.observations_dir
+            ko = datetime.fromisoformat(ko_raw.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if ko.tzinfo is None:
+            ko = ko.replace(tzinfo=UTC)
+        stop_ms = sale_clock.sale_stop_ms(int(ko.timestamp() * 1000))
+        if 0 <= stop_ms - now_ms <= horizon_ms:
+            return True
+    return False
+
+
+def _in_golden_sale_window(conn: sqlite3.Connection, now_utc: datetime) -> bool:
+    """True during 19:30–22:05 CST or when any on-sale fixture is ≤90m from SaleStop."""
+    from zoneinfo import ZoneInfo  # noqa: PLC0415
+
+    cst = now_utc.astimezone(ZoneInfo("Asia/Shanghai"))
+    hm = cst.hour * 60 + cst.minute
+    if 19 * 60 + 30 <= hm <= 22 * 60 + 5:
+        return True
+    return _has_closing_fixture(conn, now_utc, horizon_minutes=90)
+
+
+def odds_anchor_dense(*, now: datetime | None = None) -> dict[str, object]:
+    """
+    停售加密探测 + 开售锚轮询（v4 Ticket 02 黄金窗 */2 节能节流）。
+
+    黄金窗（北京时间 19:30–22:05）或任一在售场次距有效 SaleStop ≤ 90m 时
+    每 2 分钟执行一拍；空窗仅在 minute % 10 == 0 执行，其余拍跳过零请求。
+    """
+    from zoneinfo import ZoneInfo  # noqa: PLC0415
+
+    resolved_now = (now or datetime.now(UTC)).astimezone(UTC)
+    cst = resolved_now.astimezone(ZoneInfo("Asia/Shanghai"))
+    settings = pkg_attr("get_settings", get_settings)()
+    with pkg_attr("task_conn", task_conn)() as conn:
+        if cst.minute % 10 != 0 and not _in_golden_sale_window(conn, resolved_now):
+            return {
+                "skipped": "off_peak_beat",
+                "sale_stop_probe": {"candidates": 0, "stopped": 0},
+            }
+        with pkg_attr("polite_client", polite_client)() as client:
+            try:
+                probe = sporttery.probe_sale_stops(
+                    conn, settings, client, raw_root=settings.observations_dir
+                )
+            except (httpx.HTTPError, ValueError, sqlite3.Error) as exc:
+                logger.warning(
+                    "sale probe degraded（{}）：本拍停售检测/开售轮询让位", exc
+                )
+                probe = sporttery.SaleStopProbe()
+        canonical_frozen = 0
+        if _has_closing_fixture(conn, resolved_now, horizon_minutes=10):
+            from goalx_backend.tasks.evaluation import (  # noqa: PLC0415
+                _freeze_canonical_at_anchor,
             )
-        except (httpx.HTTPError, ValueError, sqlite3.Error) as exc:
-            logger.warning("sale probe degraded（{}）：本拍停售检测/开售轮询让位", exc)
-            probe = sporttery.SaleStopProbe()
+
+            try:
+                canonical_stats = _freeze_canonical_at_anchor(
+                    conn, cutoff_at=resolved_now.isoformat(timespec="seconds")
+                )
+                canonical_frozen = canonical_stats["frozen"]
+            except (sqlite3.Error, ValueError) as exc:
+                logger.warning("pre-SaleStop canonical freeze skipped: {}", exc)
     return {
         "sale_stop_probe": {
             "candidates": probe.candidates,
             "stopped": len(probe.stopped),
         },
+        "canonical_frozen": canonical_frozen,
     }
 
 
@@ -245,6 +298,19 @@ def _isolated_anchor_pull(
     except (oddsapi.CreditBudgetExceeded, httpx.HTTPError) as exc:
         logger.warning("anchor pull {} failed (leg degraded): {}", anchor, exc)
         return oddsapi.OddsIngestStats()
+
+
+def compact_silver(*, today_utc: date | None = None) -> dict[str, object]:
+    """Atomically compact completed ``obs_date < today_utc`` Silver partitions."""
+    from goalx_backend.data import silver_compaction  # noqa: PLC0415
+
+    settings = pkg_attr("get_settings", get_settings)()
+    store = CorpusStore(settings.corpus_root)
+    try:
+        report = silver_compaction.compact_silver_partitions(store, today_utc=today_utc)
+        return report.as_dict()
+    finally:
+        store.close()
 
 
 def srcb_collect() -> dict[str, object]:
@@ -464,7 +530,7 @@ def srct_pre_salestop_fastlane(
     store = CorpusStore(resolved.corpus_root)
     try:
         with pkg_attr("task_conn", task_conn)(resolved) as conn:
-            return srct_shift.run_pre_salestop_fastlane(
+            result = srct_shift.run_pre_salestop_fastlane(
                 store,
                 resolved,
                 client,
@@ -479,8 +545,108 @@ def srct_pre_salestop_fastlane(
                     else lambda: httpx.Client(verify=browser_ssl_context())
                 ),
             )
+            raw_new_val = result.get("raw_new")
+            if isinstance(raw_new_val, int) and raw_new_val > 0:
+                _notify_fastlane_admitted_safe(
+                    conn,
+                    resolved,
+                    now=(now_fn() if now_fn is not None else datetime.now(UTC)),
+                )
+            return result
     finally:
         store.close()
+
+
+def _notify_fastlane_admitted_safe(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    now: datetime,
+) -> None:
+    """Fault-isolated hook sending cooldown-deduped alerts for admitted +EV picks."""
+    try:
+        from goalx_backend.data import ops_alerts  # noqa: PLC0415
+
+        admitted = _collect_fastlane_admitted_candidates(conn, settings, now=now)
+        if admitted:
+            ops_alerts.notify_fastlane_admitted_candidates(
+                conn, settings, admitted, now=now
+            )
+    except Exception as exc:
+        logger.warning("fastlane admitted notification degraded: {}", exc)
+
+
+def _collect_fastlane_admitted_candidates(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    now: datetime,
+) -> list[Any]:
+    """Read-only scan of upcoming on-sale fixtures for newly admitted +EV picks."""
+    from goalx_backend.data import ops_alerts, today  # noqa: PLC0415
+    from goalx_backend.data.selection import (  # noqa: PLC0415
+        CanonicalSelectionValuation,
+    )
+    from goalx_backend.modelling import calibrated  # noqa: PLC0415
+
+    if not settings.alert_macos_enabled:
+        return []
+    cal = calibrated.inspect_calibration_artifact(
+        settings.calibration_artifact_path, now=now
+    )
+    if cal.diagnostic_only:
+        return []
+    bdate = fx_store.beijing_business_date(now)
+    with corpus_duckdb.reader(settings) as duck_con:
+        if duck_con is None:
+            return []
+        rows = today.build_today_view(
+            conn,
+            bdate,
+            days=1,
+            as_of=now.isoformat(timespec="seconds"),
+            duck_con=duck_con,
+            sporttery_only=True,
+        )
+        from goalx_backend.betting import live_pricing  # noqa: PLC0415
+
+        loaded_cal = calibrated.load_calibration_artifact(
+            settings.calibration_artifact_path, expected_model=calibrated.MODEL
+        )
+        live_pricing.enrich_today_fixtures_with_kernel(
+            conn,
+            duck_con,
+            rows,
+            as_of=now,
+            loaded_calibration=loaded_cal,
+            raw_root=settings.observations_dir,
+            record_outage_alerts=False,
+        )
+    out: list[ops_alerts.FastlaneAdmittedCandidate] = []
+    for row in rows:
+        for val in row.valuations or ():
+            if (
+                isinstance(val, CanonicalSelectionValuation)
+                and (val.single_eligible or val.parlay_eligible)
+                and val.ev_lower > 0.0
+                and val.p_lower > 0.0
+            ):
+                floor = math.ceil((1.0 / val.p_lower) * 100.0) / 100.0
+                ttl_s = max(0, int((val.effective_salestop_utc - now).total_seconds()))
+                out.append(
+                    ops_alerts.FastlaneAdmittedCandidate(
+                        fixture_id=row.fixture_id,
+                        match_label=f"{row.home_team} vs {row.away_team}",
+                        market=val.market_code,
+                        selection=val.selection_code,
+                        odds=val.quoted_odds,
+                        walk_away_floor=floor,
+                        ev_lower=val.ev_lower,
+                        ttl_seconds=ttl_s,
+                        goal_line=val.goal_line,
+                    )
+                )
+    return out
 
 
 def _run_srct_shift_post_beat(resolved: Settings, payload: dict[str, object]) -> None:
@@ -1489,20 +1655,28 @@ def fotmob_sync(
     *,
     settings: Settings | None = None,
     client: httpx.Client | None = None,
+    now: datetime | None = None,
 ) -> dict[str, object]:
-    """Supplemental FotMob expected lineup/injury/xG fetch + zero-network Silver."""
+    """Supplemental FotMob schedule auto-link + lineup/injury/xG fetch + Silver."""
     resolved = (
         settings if settings is not None else pkg_attr("get_settings", get_settings)()
     )
+    current = now if now is not None else datetime.now(UTC)
     store = CorpusStore(resolved.corpus_root)
-    sid_map: dict[str, str] = {}
+    schedule_dates: list[str] = []
     try:
-        with pkg_attr("task_conn", task_conn)() as conn:
-            sid_map = mapping.confirmed_external_links(
-                conn, "fotmob", at=datetime.now(UTC)
-            )
+        with pkg_attr("task_conn", task_conn)(resolved) as conn:
+            schedule_dates = mapping.unlinked_fotmob_schedule_dates(conn, at=current)
     except sqlite3.Error as exc:
-        logger.warning("fotmob link lookup degraded: {}", exc)
+        logger.warning("fotmob schedule date lookup degraded: {}", exc)
+    auto_link_stats: dict[str, int] = {
+        "linked": 0,
+        "ambiguous": 0,
+        "skipped_existing": 0,
+        "unmatched": 0,
+    }
+    match_ids: list[str] = []
+    sid_map: dict[str, str] = {}
     try:
         fm_datasets = (
             (fotmob.FOTMOB_PROVIDER, fotmob.EXPECTED_LINEUPS_DATASET),
@@ -1520,11 +1694,36 @@ def fotmob_sync(
                 if client is not None
                 else stack.enter_context(httpx.Client(verify=browser_ssl_context()))
             )
+            schedule_items: list[dict[str, str]] = []
+            if resolved.fotmob_enabled and schedule_dates:
+                for day_str in schedule_dates:
+                    try:
+                        schedule_items.extend(
+                            fotmob.fetch_daily_schedule(run_client, resolved, day_str)
+                        )
+                    except (httpx.HTTPError, ValueError) as exc:
+                        logger.warning(
+                            "fotmob schedule fetch degraded for {}: {}", day_str, exc
+                        )
+            try:
+                with pkg_attr("task_conn", task_conn)(resolved) as conn:
+                    if schedule_items:
+                        auto_link_stats = mapping.auto_link_fotmob_schedule(
+                            conn,
+                            schedule_items,
+                            now=current.isoformat(timespec="seconds"),
+                        )
+                        conn.commit()
+                    match_ids, sid_map = mapping.confirmed_fotmob_targets(
+                        conn, at=current
+                    )
+            except sqlite3.Error as exc:
+                logger.warning("fotmob link lookup/auto-link degraded: {}", exc)
             fetch_stats = fotmob.collect_match_details(
                 store,
                 resolved,
                 run_client,
-                sorted(sid_map),
+                match_ids,
                 sid_map=sid_map,
             )
         silver_report = fotmob.build_fotmob_silver(store, sid_map=sid_map)
@@ -1537,6 +1736,7 @@ def fotmob_sync(
             store, transitioned_datasets=transitioned
         )
         return {
+            "auto_link": auto_link_stats,
             "fetch": asdict(fetch_stats),
             "silver": asdict(silver_report),
         }

@@ -22,9 +22,9 @@ from goalx_backend.rate_limit import default_limiter
 
 @pytest.fixture(autouse=True)
 def _wide_rate_window(monkeypatch: pytest.MonkeyPatch) -> None:
-    from limits import RateLimitItemPerMinute
+    from goalx_backend.rate_limit import RateSpec
 
-    monkeypatch.setattr(srct, "REQUEST_WINDOW", RateLimitItemPerMinute(10**6))
+    monkeypatch.setattr(srct, "REQUEST_WINDOW", RateSpec.per_minute(10**6))
 
 
 # —— calculator 发现样本（subMatchList 行形状照实测裁剪）———

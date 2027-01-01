@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { ArrowRight, BookOpen, Compass, Search } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import type { TodayFixture } from "../api/goalx";
+import type { TodayFixture } from "../api/types";
 import { GLOSSARY } from "../lib/glossary";
 import { todayFixturesPrefixKey } from "../lib/query-keys";
 

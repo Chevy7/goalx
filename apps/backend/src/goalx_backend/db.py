@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,14 +13,6 @@ from pathlib import Path
 from loguru import logger
 
 from goalx_backend.config import Settings, get_settings
-from goalx_backend.migrations import (
-    CURRENT_SCHEMA_VERSION,
-    MIGRATIONS,
-    RESEARCH_MIGRATIONS,
-    MigrationFn,
-    ensure_v80_post_iteration_schema,
-    v80_post_iteration_needs_upgrade,
-)
 from goalx_backend.storage_layout import (
     ALL_STORAGE_DOMAINS,
     StorageDomain,
@@ -36,10 +28,10 @@ from goalx_backend.storage_schemas import (
     DOMAIN_SCHEMA_VERSIONS,
     init_storage_v2,
     migrate_catalog,
+    migrate_combined_v2_test_db,
     migrate_reference,
     migrate_workstation,
     read_user_version,
-    workstation_missing_additive_columns,
 )
 
 __all__ = [
@@ -53,7 +45,6 @@ __all__ = [
     "connect_research",
     "connect_workstation",
     "current_version",
-    "ensure_v2_workstation_additive_schema",
     "is_v2_domain_db_path",
     "migrate",
     "migrate_research",
@@ -125,21 +116,32 @@ def _peer_domains(primary: StorageDomain) -> tuple[StorageDomain, ...]:
     return ()
 
 
-def _ensure_v2_domain_migrated(domain: StorageDomain, db_path: Path) -> None:
+def _ensure_v2_domain_migrated(
+    domain: StorageDomain,
+    db_path: Path,
+    *,
+    layout: StorageLayout | None = None,
+    skip_backup: bool = False,
+) -> None:
     resolved = db_path.resolve(strict=False)
     with _VERIFIED_V2_LOCK:
         if resolved.is_file() and _domain_cache_key(domain, resolved) in (
             _VERIFIED_V2_DOMAINS
         ):
             return
+        resolved_layout = layout
+        if resolved_layout is None:
+            inferred = infer_domain_layout(resolved)
+            if inferred is not None:
+                resolved_layout = inferred[1]
         c = open_domain_sqlite(domain, resolved, readonly=False)
         try:
             if domain == "workstation":
-                migrate_workstation(c)
+                migrate_workstation(c, layout=resolved_layout, skip_backup=skip_backup)
             elif domain == "reference":
-                migrate_reference(c)
+                migrate_reference(c, layout=resolved_layout, skip_backup=skip_backup)
             else:
-                migrate_catalog(c)
+                migrate_catalog(c, layout=resolved_layout, skip_backup=skip_backup)
         finally:
             c.close()
         if len(_VERIFIED_V2_DOMAINS) >= _MAX_VERIFIED_V2_ENTRIES:
@@ -159,7 +161,7 @@ def _peer_is_at_target_version(domain: StorageDomain, db_path: Path) -> bool:
         conn.close()
 
 
-def _ensure_v2_layout_ready(
+def _ensure_v2_layout_ready(  # noqa: C901
     primary: StorageDomain,
     peers: tuple[StorageDomain, ...],
     layout: StorageLayout,
@@ -177,12 +179,28 @@ def _ensure_v2_layout_ready(
                 p = layout.db_path(dom).resolve(strict=False)
                 _VERIFIED_V2_DOMAINS.add(_domain_cache_key(dom, p))
         return
-    _ensure_v2_domain_migrated(primary, layout.db_path(primary))
+    # Check if any domain needs 1 -> 2 upgrade so catalog migrates before workstation.
+    need_v2_upgrade = False
+    for dom in ALL_STORAGE_DOMAINS:
+        p = layout.db_path(dom)
+        if p.is_file() and not _peer_is_at_target_version(dom, p):
+            need_v2_upgrade = True
+            break
+    if need_v2_upgrade:
+        with _VERIFIED_V2_LOCK:
+            init_storage_v2(layout)
+            if len(_VERIFIED_V2_DOMAINS) >= _MAX_VERIFIED_V2_ENTRIES:
+                _VERIFIED_V2_DOMAINS.clear()
+            for dom in ALL_STORAGE_DOMAINS:
+                p = layout.db_path(dom).resolve(strict=False)
+                _VERIFIED_V2_DOMAINS.add(_domain_cache_key(dom, p))
+        return
+    _ensure_v2_domain_migrated(primary, layout.db_path(primary), layout=layout)
     for peer in peers:
         peer_path = layout.db_path(peer)
         if not writable_peers and _peer_is_at_target_version(peer, peer_path):
             continue
-        _ensure_v2_domain_migrated(peer, peer_path)
+        _ensure_v2_domain_migrated(peer, peer_path, layout=layout)
 
 
 def _connect_v2_attached(
@@ -293,6 +311,46 @@ def table_exists(conn: sqlite3.Connection, name: str) -> bool:
     return hit is not None
 
 
+def _apply_chain(
+    conn: sqlite3.Connection,
+    chain: tuple[tuple[int, Callable[[sqlite3.Connection], object]], ...],
+) -> int:
+    """Apply ``(version, fn)`` steps serially under ``BEGIN IMMEDIATE``."""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS schema_migrations "
+        "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+    )
+    conn.commit()
+    version = current_version(conn)
+    for target, fn in chain:
+        for attempt in range(5):
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                break
+            except sqlite3.OperationalError as exc:
+                msg = str(exc).lower()
+                if ("locked" not in msg and "busy" not in msg) or attempt == 4:  # noqa: PLR2004
+                    raise
+                time.sleep(0.02 * (attempt + 1))
+        try:
+            row = conn.execute(
+                "SELECT 1 FROM schema_migrations WHERE version = ?", (target,)
+            ).fetchone()
+            if row is None:
+                fn(conn)
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                    (target, utc_now_iso()),
+                )
+            conn.commit()
+            version = max(version, target)
+        except BaseException:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+    return version
+
+
 def current_version(conn: sqlite3.Connection) -> int:
     """Latest applied schema version (0 on a fresh database)."""
     row = conn.execute(
@@ -307,7 +365,7 @@ def current_version(conn: sqlite3.Connection) -> int:
 
 
 def migrate(conn: sqlite3.Connection) -> int:
-    """Apply pending migrations in order; return the resulting version."""
+    """Apply pure STRICT Schema v2 baseline/upgrade; return the resulting version."""
     v2_domain = _v2_connection_domain(conn)
     if v2_domain == "workstation":
         return migrate_workstation(conn)
@@ -317,71 +375,17 @@ def migrate(conn: sqlite3.Connection) -> int:
         raise RuntimeError(
             "db.migrate() cannot run on v2 catalog.sqlite; use migrate_research()"
         )
-    version = _apply_chain(conn, MIGRATIONS)
-    if version >= CURRENT_SCHEMA_VERSION and v80_post_iteration_needs_upgrade(conn):
-        with atomic(conn):
-            if v80_post_iteration_needs_upgrade(conn):
-                ensure_v80_post_iteration_schema(conn)
-    return version
+    return migrate_combined_v2_test_db(conn)
 
 
 def migrate_research(conn: sqlite3.Connection) -> int:
-    """
-    研究库迁移（boundary-hardening 票 07②）：连接时即席执行。
-
-    链内幂等 CREATE IF NOT EXISTS 为主；v2 起含一次性 DDL（append-only
-    trigger、v4 的 ALTER 加列）——非幂等步由 _apply_chain 写锁内
-    check+apply+记账原子保护（audit 批C #11 机制，feature-mining 票 08
-    correctness F9 注记）。研究库无部署方迁移步骤，免一个运维前置
-    （运行面库迁移由部署方/CLI 执行的既有约定不变）。
-    """
+    """Initialize pure STRICT v2 catalog/combined schema on a connection."""
     v2_domain = _v2_connection_domain(conn)
     if v2_domain == "catalog":
         return migrate_catalog(conn)
     if v2_domain is not None:
         raise RuntimeError(f"db.migrate_research() cannot run on v2 {v2_domain}.sqlite")
-    return _apply_chain(conn, RESEARCH_MIGRATIONS)
-
-
-def _apply_chain(
-    conn: sqlite3.Connection, chain: tuple[tuple[int, MigrationFn], ...]
-) -> int:
-    current = current_version(conn)
-    if chain and 0 < current < chain[0][0]:
-        raise UnsupportedHistoricalSchemaVersionError(
-            current_version=current, required_version=chain[0][0]
-        )
-    conn.execute(
-        """
-            CREATE TABLE IF NOT EXISTS schema_migrations (
-version INTEGER PRIMARY KEY,
-            applied_at TEXT NOT NULL)
-        """
-    )
-    applied = {
-        int(row["version"])
-        for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
-    }
-    for version, apply_fn in chain:
-        if version in applied:
-            continue
-        # 并发迁移竞态（审计批C #11）：applied 集在事务外读——定拍多任务同
-        # 分钟各自 migrate 时双双过检、都执行非幂等 ALTER，输家 duplicate
-        # column 崩一次。每版本 check+apply+记账包 BEGIN IMMEDIATE（atomic
-        # 先例），写锁内复查未记账才施用；applied 集只是免开写事务的快道。
-        with atomic(conn):
-            done = conn.execute(
-                "SELECT 1 FROM schema_migrations WHERE version = ?", (version,)
-            ).fetchone()
-            if done is not None:
-                continue
-            apply_fn(conn)
-            conn.execute(
-                "INSERT OR IGNORE INTO schema_migrations (version, applied_at)"  # noqa: S608
-                + " VALUES (?, ?)",
-                (version, utc_now_iso()),
-            )
-    return current_version(conn)
+    return migrate_combined_v2_test_db(conn)
 
 
 def connect_research(
@@ -522,39 +526,8 @@ def read_revision(conn: sqlite3.Connection) -> int:
     return int(conn.execute("PRAGMA data_version").fetchone()[0])
 
 
-def ensure_v2_workstation_additive_schema(db_path: str | Path) -> bool:
-    """
-    Idempotently heal missing additive columns on an existing v2 workstation DB.
-
-    Returns ``True`` when additive columns were applied, ``False`` when no action
-    was needed or when ``db_path`` is not an existing initialized v2 layout.
-    """
-    inferred = infer_domain_layout(db_path)
-    if inferred is None:
-        return False
-    _dom, layout = inferred
-    if any(not layout.db_path(dom).is_file() for dom in ALL_STORAGE_DOMAINS):
-        return False
-    expected = DOMAIN_SCHEMA_VERSIONS["workstation"]
-    ro = connect_domain("workstation", layout.workstation_db_path, readonly=True)
-    try:
-        uv = read_user_version(ro)
-        sv = current_version(ro)
-        missing = workstation_missing_additive_columns(ro)
-    finally:
-        ro.close()
-    if uv != expected or sv != expected or not missing:
-        return False
-    rw = connect_domain("workstation", layout.workstation_db_path, readonly=False)
-    try:
-        migrate_workstation(rw)
-    finally:
-        rw.close()
-    return True
-
-
 def verify_storage_ready(db_path: str | Path) -> int:
-    """Verify legacy DB or all three v2 domain DBs are readable and at version."""
+    """Verify single test DB or all three v2 domain DBs are readable and at v2."""
     inferred = infer_domain_layout(db_path)
     if get_settings().storage_mode == "v2" and inferred is None:
         raise RuntimeError(
@@ -569,11 +542,6 @@ def verify_storage_ready(db_path: str | Path) -> int:
             try:
                 uv = read_user_version(c)
                 sv = current_version(c)
-                missing = (
-                    workstation_missing_additive_columns(c)
-                    if dom == "workstation"
-                    else []
-                )
             finally:
                 c.close()
             if uv != expected or sv != expected:
@@ -581,25 +549,20 @@ def verify_storage_ready(db_path: str | Path) -> int:
                     f"{dom}.sqlite schema mismatch: "
                     f"user_version={uv} migrations={sv} expected={expected}"
                 )
-            if missing:
-                cols_desc = ", ".join(f"{tbl}.{col}" for tbl, col, _ddl in missing)
-                raise RuntimeError(
-                    "workstation.sqlite missing additive columns "
-                    f"({cols_desc})——先跑迁移"
-                )
         return DOMAIN_SCHEMA_VERSIONS["workstation"]
-    expected = MIGRATIONS[-1][0]
+    expected = DOMAIN_SCHEMA_VERSIONS["workstation"]
     conn = connect(db_path, readonly=True)
     try:
-        version = current_version(conn)
-        needs_post = version == expected and v80_post_iteration_needs_upgrade(conn)
+        uv = read_user_version(conn)
+        sv = current_version(conn)
     finally:
         conn.close()
-    if version != expected or needs_post:
+    if expected not in {uv, sv}:
         raise RuntimeError(
-            f"schema 版本不一致: db={version} deployed={expected}——先跑迁移"
+            f"schema 版本不一致: db={sv} user_version={uv} "
+            f"deployed={expected}——先跑迁移"
         )
-    return version
+    return expected
 
 
 def is_v2_domain_db_path(path: str | Path) -> bool:

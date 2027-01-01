@@ -53,12 +53,12 @@ from goalx_backend.data.srct_identity import (
     fold_name_ids,
     fold_tenures_by_team,
 )
-from goalx_backend.db import utc_now_iso
-from goalx_backend.modelling.team_align import (
+from goalx_backend.data.team_aliases import (
     NameIndex,
     normalize_team_name,
     transfermarkt_aliases_by_team,
 )
+from goalx_backend.db import utc_now_iso
 
 if TYPE_CHECKING:
     import duckdb

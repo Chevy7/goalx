@@ -14,11 +14,11 @@ from unittest.mock import patch
 import duckdb
 import pytest
 
+from goalx_backend.betting import clv
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import mapping, quote_evidence, today
 from goalx_backend.data.ingest import srct_results
 from goalx_backend.data.ingest.results import import_draw_results
-from goalx_backend.evaluation import clv
 from goalx_backend.modelling import team_align
 from goalx_backend.models import DrawResultInput, Tier
 

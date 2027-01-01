@@ -2596,6 +2596,86 @@ def listed_polymarket_srct_sids(conn: sqlite3.Connection) -> frozenset[str]:
     return frozenset(str(row["sid"]) for row in rows if row["sid"])
 
 
+def unlinked_fotmob_schedule_dates(
+    conn: sqlite3.Connection,
+    *,
+    at: datetime,
+    horizon_days: int = 3,
+) -> list[str]:
+    """Return sorted ``YYYYMMDD`` UTC dates for upcoming fixtures unlinked in fotmob."""
+    lo = at - timedelta(hours=6)
+    hi = at + timedelta(days=horizon_days)
+    rows = conn.execute(
+        """
+        SELECT f.id, f.kickoff_utc
+        FROM fixtures f
+        LEFT JOIN source_match_links fm
+          ON fm.fixture_id = f.id AND fm.source = 'fotmob' AND fm.status = 'linked'
+        WHERE fm.fixture_id IS NULL
+        """,
+    ).fetchall()
+    dates: set[str] = set()
+    for row in rows:
+        ko_dt = fx_store.kickoff_to_utc(str(row["kickoff_utc"]))
+        if ko_dt is not None and lo <= ko_dt <= hi:
+            dates.add(ko_dt.strftime("%Y%m%d"))
+    return sorted(dates)
+
+
+def confirmed_fotmob_targets(
+    conn: sqlite3.Connection,
+    *,
+    at: datetime | None = None,
+) -> tuple[list[str], dict[str, str]]:
+    """Return ``(fotmob_match_ids, {fotmob_id: srct_sid})`` for linked fixtures."""
+    rows = conn.execute(
+        """
+        SELECT ext.source_match_id AS ext_id,
+               ext.confirmed_at AS ext_confirmed_at,
+               f.kickoff_utc AS kickoff_utc,
+               sr.source_match_id AS sid,
+               sr.confirmed_at AS sr_confirmed_at
+        FROM source_match_links ext
+        JOIN fixtures f ON f.id = ext.fixture_id
+        LEFT JOIN source_match_links sr
+          ON sr.fixture_id = ext.fixture_id
+         AND sr.source = 'srct'
+         AND sr.status = 'linked'
+         AND sr.confirmed_at IS NOT NULL
+         AND sr.source_match_id IS NOT NULL
+        WHERE ext.source = 'fotmob'
+          AND ext.status = 'linked'
+          AND ext.confirmed_at IS NOT NULL
+          AND ext.source_match_id IS NOT NULL
+        """,
+    ).fetchall()
+    hi = at + timedelta(days=2) if at is not None else None
+    match_ids: set[str] = set()
+    sids_by_ext: dict[str, set[str]] = {}
+    for row in rows:
+        if at is not None and hi is not None:
+            ko_dt = fx_store.kickoff_to_utc(str(row["kickoff_utc"]))
+            ext_dt = fx_store.kickoff_to_utc(str(row["ext_confirmed_at"]))
+            if ko_dt is None or ext_dt is None or ext_dt > at or not (at < ko_dt <= hi):
+                continue
+        ext_id = str(row["ext_id"])
+        match_ids.add(ext_id)
+        if row["sid"] is not None:
+            if at is not None:
+                sr_dt = (
+                    fx_store.kickoff_to_utc(str(row["sr_confirmed_at"]))
+                    if row["sr_confirmed_at"] is not None
+                    else None
+                )
+                if sr_dt is None or sr_dt > at:
+                    continue
+            sids_by_ext.setdefault(ext_id, set()).add(str(row["sid"]))
+    sid_map = {
+        mid: next(iter(sids)) for mid, sids in sids_by_ext.items() if len(sids) == 1
+    }
+    return sorted(match_ids), sid_map
+
+
 def confirmed_external_links(
     conn: sqlite3.Connection, source: str, *, at: datetime | None = None
 ) -> dict[str, str]:
@@ -2706,6 +2786,157 @@ def materialize_controlled_shift_fixtures(  # noqa: C901
     return created
 
 
+def _fotmob_team_name_index(conn: sqlite3.Connection) -> dict[str, set[int]]:
+    """Build normalized team-name -> team_id set from ``teams`` and ``team_aliases``."""
+    index: dict[str, set[int]] = {}
+    for row in conn.execute("SELECT id, canonical_name FROM teams").fetchall():
+        norm = str(row[1]).strip().lower()
+        if norm:
+            index.setdefault(norm, set()).add(int(row[0]))
+    for row in conn.execute(
+        "SELECT team_id, alias FROM team_aliases "
+        "WHERE source IN ('srct_en', 'srct', 'odds_api', 'manual', 'fotmob')"
+    ).fetchall():
+        norm = str(row[1]).strip().lower()
+        if norm:
+            index.setdefault(norm, set()).add(int(row[0]))
+    return index
+
+
+def _collect_fotmob_candidates(
+    schedule_matches: Sequence[MappingABC[str, Any]],
+    fixtures: Sequence[tuple[int, int, int, datetime | None]],
+    name_idx: MappingABC[str, set[int]],
+    tol_seconds: float,
+) -> tuple[dict[int, list[str]], int]:
+    candidates_by_fixture: dict[int, list[str]] = {}
+    unmatched = 0
+    for item in schedule_matches:
+        mid = str(item.get("id") or item.get("match_id") or "").strip()
+        home_raw = str(item.get("home_name") or item.get("home") or "").strip().lower()
+        away_raw = str(item.get("away_name") or item.get("away") or "").strip().lower()
+        ko_raw = item.get("kickoff_utc") or item.get("kickoff")
+        ko_dt = fx_store.kickoff_to_utc(str(ko_raw)) if ko_raw else None
+        home_ids = name_idx.get(home_raw, set())
+        away_ids = name_idx.get(away_raw, set())
+        if not mid or ko_dt is None or len(home_ids) != 1 or len(away_ids) != 1:
+            unmatched += 1
+            continue
+        hid, aid = next(iter(home_ids)), next(iter(away_ids))
+        hits = [
+            fid
+            for fid, f_hid, f_aid, f_ko in fixtures
+            if f_hid == hid
+            and f_aid == aid
+            and f_ko is not None
+            and abs((f_ko - ko_dt).total_seconds()) <= tol_seconds
+        ]
+        if not hits:
+            unmatched += 1
+            continue
+        for fid in hits:
+            candidates_by_fixture.setdefault(fid, []).append(mid)
+    return candidates_by_fixture, unmatched
+
+
+def auto_link_fotmob_schedule(
+    conn: sqlite3.Connection,
+    schedule_matches: Sequence[MappingABC[str, Any]],
+    *,
+    tolerance_minutes: int = 10,
+    now: str | None = None,
+) -> dict[str, int]:
+    """
+    Auto-link FotMob daily schedule items via deterministic ``srct_en`` + ``±10m`` gate.
+
+    - Multi-candidate collisions (e.g. youth/women's team within window) are written
+      as ``status='ambiguous'`` for human review, never force-linked.
+    - Existing ``linked`` or ``manual`` links are strictly preserved.
+    """
+    ts = now or utc_now_iso()
+    name_idx = _fotmob_team_name_index(conn)
+    fixtures = [
+        (int(r[0]), int(r[1]), int(r[2]), fx_store.kickoff_to_utc(str(r[3])))
+        for r in conn.execute(
+            "SELECT id, home_team_id, away_team_id, kickoff_utc FROM fixtures"
+        ).fetchall()
+    ]
+    existing_links: dict[int, tuple[str, str | None]] = {
+        int(r[0]): (str(r[1]), str(r[2]) if r[2] is not None else None)
+        for r in conn.execute(
+            "SELECT fixture_id, status, method FROM source_match_links "
+            "WHERE source = 'fotmob'"
+        ).fetchall()
+    }
+    candidates_by_fixture, unmatched = _collect_fotmob_candidates(
+        schedule_matches, fixtures, name_idx, float(tolerance_minutes) * 60.0
+    )
+    stats = {
+        "linked": 0,
+        "ambiguous": 0,
+        "skipped_existing": 0,
+        "unmatched": unmatched,
+    }
+
+    for fid, mids in candidates_by_fixture.items():
+        prev = existing_links.get(fid)
+        if prev is not None and (prev[0] == "linked" or prev[1] == "manual"):
+            stats["skipped_existing"] += 1
+            continue
+        uniq_mids = list(dict.fromkeys(mids))
+        if len(uniq_mids) == 1:
+            conn.execute(
+                """
+                INSERT INTO source_match_links (
+                    fixture_id, source, source_match_id, method, status,
+                    meta, mapped_at, confirmed_at, evidence
+                ) VALUES (?, 'fotmob', ?, 'kickoff_exact', 'linked', ?, ?, ?, ?)
+                ON CONFLICT(fixture_id, source) DO UPDATE SET
+                    source_match_id = excluded.source_match_id,
+                    method = excluded.method,
+                    status = excluded.status,
+                    meta = excluded.meta,
+                    mapped_at = excluded.mapped_at,
+                    confirmed_at = excluded.confirmed_at,
+                    evidence = excluded.evidence
+                """,
+                (
+                    fid,
+                    uniq_mids[0],
+                    json.dumps({"auto_linker": "srct_en_kickoff_10m"}),
+                    ts,
+                    ts,
+                    "fotmob_schedule_auto",
+                ),
+            )
+            stats["linked"] += 1
+        else:
+            conn.execute(
+                """
+                INSERT INTO source_match_links (
+                    fixture_id, source, source_match_id, method, status,
+                    meta, mapped_at, confirmed_at, evidence
+                ) VALUES (?, 'fotmob', NULL, NULL, 'ambiguous', ?, ?, NULL, ?)
+                ON CONFLICT(fixture_id, source) DO UPDATE SET
+                    source_match_id = NULL,
+                    method = NULL,
+                    status = 'ambiguous',
+                    meta = excluded.meta,
+                    mapped_at = excluded.mapped_at,
+                    confirmed_at = NULL,
+                    evidence = excluded.evidence
+                """,
+                (
+                    fid,
+                    json.dumps({"candidates": uniq_mids}),
+                    ts,
+                    "fotmob_schedule_ambiguous",
+                ),
+            )
+            stats["ambiguous"] += 1
+    return stats
+
+
 __all__ = [
     "META_COMPETITION_CONFLICT",
     "UNIVERSE_EMPTY_MANUAL_LIVE_ONLY",
@@ -2719,8 +2950,10 @@ __all__ = [
     "UniverseResultRow",
     "UniverseRow",
     "audit_mapping",
+    "auto_link_fotmob_schedule",
     "competition_verdict",
     "confirmed_external_links",
+    "confirmed_fotmob_targets",
     "confirmed_polymarket_links",
     "confirmed_sid_for_fixture_key",
     "confirmed_sid_resolver",
@@ -2747,5 +2980,6 @@ __all__ = [
     "srct_sid_for_fixture_strict",
     "srct_sid_for_research",
     "sync_fixture_links",
+    "unlinked_fotmob_schedule_dates",
     "verify_link_evidence",
 ]

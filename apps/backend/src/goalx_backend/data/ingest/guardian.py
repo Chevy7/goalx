@@ -39,6 +39,7 @@ from loguru import logger
 from goalx_backend.config import Settings
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.db import utc_now_iso
+from goalx_backend.errors import GoalxError
 
 PROVIDER = "guardian"
 RAW_DATASET = "search"
@@ -176,8 +177,10 @@ def _window(state: State, today: date, phase: str) -> tuple[str, str, int, bool]
     return from_date, to_date, page, False
 
 
-class PagingCapReached(Exception):
+class PagingCapReached(GoalxError):
     """Content API 深翻页上限（400 "paging this far"）——需切日期窗口。"""
+
+    default_http_status = 429
 
 
 @dataclass(frozen=True)

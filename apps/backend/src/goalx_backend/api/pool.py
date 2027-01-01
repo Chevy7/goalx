@@ -40,9 +40,8 @@ from goalx_backend.betting.pool_strategy import (
 )
 from goalx_backend.data import pool as pool_store
 from goalx_backend.data.ingest import zucai_official
-from goalx_backend.data.pool import PoolMatchView
+from goalx_backend.data.pool import PoolMatchView, evaluate_pool_regime
 from goalx_backend.db import utc_now_iso
-from goalx_backend.evaluation.pricing_confirmation import evaluate_pool_regime
 from goalx_backend.models import IsoTimestamp
 
 router = APIRouter(tags=["pool"])
@@ -59,6 +58,16 @@ class PoolStateView(BaseModel):
     source: str | None = None
 
 
+class SalesVolumePriorView(BaseModel):
+    """售前销量区间先验（Pre-G3 历史均值 + 高滚存温和加成）。"""
+
+    low_yuan: float
+    median_yuan: float
+    high_yuan: float
+    rollover_boost_factor: float
+    source: str
+
+
 class PoolPeriodView(BaseModel):
     """期次列表一行。"""
 
@@ -73,6 +82,7 @@ class PoolPeriodView(BaseModel):
     pool_regime: Literal["dormant", "active"] = "dormant"
     effective_return_ratio: float | None = None
     bonus_yuan: float | None = None
+    sales_volume_prior: SalesVolumePriorView | None = None
 
 
 class PoolPeriodDetailView(BaseModel):
@@ -91,6 +101,7 @@ class PoolPeriodDetailView(BaseModel):
     share_snapshot_count: int = 0
     share_drift: dict[str, dict[str, float]] = Field(default_factory=dict)
     state_is_pre_sale_safe: bool = False
+    sales_volume_prior: SalesVolumePriorView | None = None
 
 
 CALIBER_TEXT = (
@@ -242,6 +253,52 @@ def _bonus_from_list_row(row: sqlite3.Row, *, summary_only: bool) -> float:
     return 0.0
 
 
+def _prior_view_for_presale(
+    market_code: str,
+    *,
+    sales_deadline: str | None,
+    rollover_in: float,
+) -> SalesVolumePriorView:
+    prior = pool_store.estimate_presale_sales_volume(
+        market_code,
+        sales_deadline_utc=sales_deadline,
+        rollover_in=rollover_in,
+    )
+    return SalesVolumePriorView(
+        low_yuan=prior.low_yuan,
+        median_yuan=prior.median_yuan,
+        high_yuan=prior.high_yuan,
+        rollover_boost_factor=prior.rollover_boost_factor,
+        source=prior.source,
+    )
+
+
+def _effective_sales_and_prior(
+    market_code: str,
+    state: PoolStateView | None,
+    *,
+    sales_deadline: str | None,
+    bonus_yuan: float,
+    allow_prior: bool,
+) -> tuple[float | None, SalesVolumePriorView | None]:
+    has_live_sales = (
+        state is not None and state.sales_amount is not None and state.sales_amount > 0
+    )
+    if has_live_sales and state is not None:
+        return state.sales_amount, None
+    if not allow_prior:
+        return (state.sales_amount if state is not None else None), None
+    roll = float(state.rollover_in or 0.0) if state is not None else 0.0
+    prior_view = _prior_view_for_presale(
+        market_code,
+        sales_deadline=sales_deadline,
+        rollover_in=roll,
+    )
+    if roll > 0.0 or bonus_yuan > 0.0:
+        return prior_view.median_yuan, prior_view
+    return (state.sales_amount if state is not None else None), prior_view
+
+
 @router.get(
     "/api/v1/pool/periods",
     summary="彩池期次列表(传统足彩)",
@@ -271,8 +328,16 @@ def list_pool_periods(
     ):
         state = _state_view_from_list(row, summary_only=summary_only)
         bonus_yuan = _bonus_from_list_row(row, summary_only=summary_only)
+        period_status = _status_for(row["first_kickoff"], row["last_kickoff"], now)
+        eff_sales, prior_view = _effective_sales_and_prior(
+            market_code,
+            state,
+            sales_deadline=row["sales_deadline"],
+            bonus_yuan=bonus_yuan,
+            allow_prior=period_status == "on_sale",
+        )
         regime, eff_ratio = evaluate_pool_regime(
-            state.sales_amount if state is not None else None,
+            eff_sales,
             state.rollover_in if state is not None else None,
             bonus_yuan=bonus_yuan,
         )
@@ -285,12 +350,13 @@ def list_pool_periods(
                 last_kickoff=row["last_kickoff"],
                 shares_captured_at=row["shares_captured_at"],
                 state=state,
-                status=_status_for(row["first_kickoff"], row["last_kickoff"], now),
+                status=period_status,
                 pool_regime=regime,
                 effective_return_ratio=(
                     round(eff_ratio, 4) if eff_ratio is not None else None
                 ),
                 bonus_yuan=bonus_yuan if bonus_yuan > 0 else None,
+                sales_volume_prior=prior_view,
             )
         )
     return periods
@@ -323,11 +389,6 @@ def get_pool_period(
         if state_row is not None
         else 0.0
     )
-    regime, eff_ratio = evaluate_pool_regime(
-        state.sales_amount if state is not None else None,
-        state.rollover_in if state is not None else None,
-        bonus_yuan=bonus_yuan,
-    )
     drift_by_seq = pool_store.public_share_drift_by_match(
         db, pool_period_id, cutoff_utc=deadline
     )
@@ -336,6 +397,18 @@ def get_pool_period(
         pool_store.is_pool_state_visible_asof(state_row, cutoff)
         if state_row is not None
         else False
+    )
+    eff_sales, prior_view = _effective_sales_and_prior(
+        market_code,
+        state,
+        sales_deadline=deadline,
+        bonus_yuan=bonus_yuan,
+        allow_prior=state_is_pre_sale_safe,
+    )
+    regime, eff_ratio = evaluate_pool_regime(
+        eff_sales,
+        state.rollover_in if state is not None else None,
+        bonus_yuan=bonus_yuan,
     )
     return PoolPeriodDetailView(
         period_no=period_no,
@@ -353,6 +426,7 @@ def get_pool_period(
         ),
         share_drift={str(seq): d for seq, d in drift_by_seq.items()},
         state_is_pre_sale_safe=state_is_pre_sale_safe,
+        sales_volume_prior=prior_view,
     )
 
 
@@ -403,6 +477,13 @@ def _resolve_actuarial_params(
             bonus_1_cap = split["bonus_1_cap"]
         if bonus_2_cap is None:
             bonus_2_cap = split["bonus_2_cap"]
+    if (sales is None or sales <= 0.0) and pit_state is not None:
+        m_code = pool_store.market_code_for_period(db, pool_period_id) or "ttt14"
+        sales = pool_store.estimate_presale_sales_volume(
+            m_code,
+            sales_deadline_utc=deadline,
+            rollover_in=float(rollover or 0.0),
+        ).median_yuan
     if sales is None or sales <= 0.0:
         return None
     return PoolActuarialParams(

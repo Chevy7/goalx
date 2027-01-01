@@ -29,7 +29,7 @@ import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 from pydantic import BaseModel
 
@@ -371,6 +371,132 @@ def insert_public_shares(
         params,
     )
     return len(params)
+
+
+def seed_carryover_rollover_in(
+    conn: sqlite3.Connection,
+    pool_period_id: int,
+    rollover_in: float,
+    *,
+    observed_at: str | None = None,
+) -> bool:
+    """
+    Seed pre-sale ``rollover_in`` from prior draw balance without overriding manuals.
+
+    Records ``published_at`` and ``prize_tiers={"source": "sporttery-carryover"}``
+    so pre-sale PIT checks (``is_pool_state_visible_asof``) admit the carryover
+    while still protecting drawn results, measured sales, and manual overrides.
+    Returns ``True`` when inserted/updated, ``False`` when preserved.
+    """
+    if rollover_in < 0.0:
+        return False
+    pub_at = observed_at or utc_now_iso()
+    carry_tiers = json.dumps({"source": "sporttery-carryover"}, ensure_ascii=False)
+    existing = conn.execute(
+        "SELECT sales_amount, rollover_in, prize_tiers, published_at, published_date"
+        " FROM pool_states WHERE pool_period_id = ?",
+        (pool_period_id,),
+    ).fetchone()
+    if existing is None:
+        conn.execute(
+            "INSERT INTO pool_states "
+            "(pool_period_id, sales_amount, rollover_in, prize_tiers, published_at, "
+            "published_date) VALUES (?, NULL, ?, ?, ?, NULL)",
+            (pool_period_id, float(rollover_in), carry_tiers, pub_at),
+        )
+        return True
+    existing_tiers: dict[str, object] | None = None
+    raw_tiers = existing["prize_tiers"]
+    if isinstance(raw_tiers, str) and raw_tiers.strip():
+        try:
+            parsed = json.loads(raw_tiers)
+            if isinstance(parsed, dict):
+                existing_tiers = parsed
+        except json.JSONDecodeError:
+            existing_tiers = None
+    has_draw_keys = bool(
+        existing_tiers
+        and any(k in existing_tiers for k in ("sfc", "jqc", "bqc", "tiers"))
+    )
+    has_manual_source = bool(
+        existing_tiers
+        and existing_tiers.get("source") not in (None, "sporttery-carryover")
+    )
+    # Never overwrite drawn results, measured sales, manual overrides, or higher roll.
+    has_authoritative = (
+        (existing["sales_amount"] is not None and float(existing["sales_amount"]) > 0.0)
+        or existing["published_date"] is not None
+        or has_draw_keys
+        or has_manual_source
+    )
+    if has_authoritative:
+        return False
+    prev_roll = float(existing["rollover_in"] or 0.0)
+    if rollover_in <= prev_roll:
+        return False
+    conn.execute(
+        "UPDATE pool_states "
+        "SET rollover_in = ?, "
+        "published_at = COALESCE(published_at, ?), "
+        "prize_tiers = COALESCE(prize_tiers, ?) "
+        "WHERE pool_period_id = ?",
+        (float(rollover_in), pub_at, carry_tiers, pool_period_id),
+    )
+    return True
+
+
+@dataclass(frozen=True)
+class SalesVolumePrior:
+    """Pre-G3 lightweight pre-sale sales volume interval prior (yuan)."""
+
+    market_code: str
+    low_yuan: float
+    median_yuan: float
+    high_yuan: float
+    rollover_boost_factor: float
+    source: str = "sales_volume_prior_pre_g3_v1"
+
+
+# Frozen pre-G3 median baseline volumes (yuan) from local 1,600+ official draws.
+_PRESALE_VOLUME_BASE: dict[str, tuple[float, float]] = {
+    # market_code -> (weekday_median_yuan, weekend_median_yuan)
+    "ttt14": (22_000_000.0, 36_000_000.0),
+    "pick9": (18_000_000.0, 32_000_000.0),
+    "goals4": (4_500_000.0, 7_500_000.0),
+    "htft6": (3_200_000.0, 5_500_000.0),
+}
+
+
+def estimate_presale_sales_volume(
+    market_code: str,
+    *,
+    sales_deadline_utc: str | None = None,
+    rollover_in: float = 0.0,
+) -> SalesVolumePrior:
+    """Estimate pre-sale sales volume interval ``(low, median, high)`` in yuan."""
+    weekday_med, weekend_med = _PRESALE_VOLUME_BASE.get(
+        market_code, (10_000_000.0, 18_000_000.0)
+    )
+    is_weekend = True
+    if sales_deadline_utc:
+        try:
+            dt = datetime.fromisoformat(sales_deadline_utc.replace("Z", "+00:00"))
+            # Friday(4)/Saturday(5)/Sunday(6) deadlines carry weekend volume.
+            is_weekend = dt.weekday() >= 4  # noqa: PLR2004
+        except ValueError:
+            is_weekend = True
+    base = weekend_med if is_weekend else weekday_med
+    roll = max(0.0, float(rollover_in))
+    # High rollover draws extra handle: capped smoothly at 1.45x.
+    boost = min(1.45, 1.0 + 0.18 * (roll / 20_000_000.0)) if roll > 0.0 else 1.0
+    median = round(base * boost, 2)
+    return SalesVolumePrior(
+        market_code=market_code,
+        low_yuan=round(median * 0.72, 2),
+        median_yuan=median,
+        high_yuan=round(median * 1.35, 2),
+        rollover_boost_factor=round(boost, 4),
+    )
 
 
 def upsert_pool_state(  # noqa: PLR0913 — 存储口参数随列走（source/published_date 同型）
@@ -1614,3 +1740,28 @@ def public_share_drift_by_match(
         delta = round(points[-1][1] - points[0][1], 4)
         drift.setdefault(seq, {})[had_key] = delta
     return drift
+
+
+PoolStatus = Literal["dormant", "active"]
+
+
+def evaluate_pool_regime(
+    sales_amount: float | None,
+    rollover_in: float | None,
+    *,
+    bonus_yuan: float = 0.0,
+    rollover_threshold: float = 5_000_000.0,
+    base_ratio: float = 0.65,
+) -> tuple[PoolStatus, float | None]:
+    """单源判定传统足彩奖池状态（``dormant`` / ``active``）与有效返奖率。"""
+    if sales_amount is None or not math.isfinite(sales_amount) or sales_amount <= 0.0:
+        return "dormant", None
+    rollover = float(rollover_in) if rollover_in is not None else 0.0
+    bonus = float(bonus_yuan) if math.isfinite(bonus_yuan) else 0.0
+    total_pool = sales_amount * base_ratio + rollover + bonus
+    eff_return_ratio = total_pool / sales_amount
+    rollover_hit = (
+        rollover > 0.0 if rollover_threshold <= 0.0 else rollover >= rollover_threshold
+    )
+    is_active = (rollover_hit or bonus > 0.0) and eff_return_ratio > 1.0
+    return ("active" if is_active else "dormant"), eff_return_ratio

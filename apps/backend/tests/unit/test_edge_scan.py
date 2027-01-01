@@ -1595,17 +1595,17 @@ def _seed_paper_bet(
 ) -> None:
     db.execute(
         """
-        INSERT INTO bets (mode, market_kind, purchased, stake, created_at,
-                          status, profit, settled_at, strategy_version,
+        INSERT INTO bets (mode, market_kind, purchased, stake_cents, created_at,
+                          status, profit_cents, settled_at, strategy_version,
                           snap_ev_model, price_source)
         VALUES ('paper', 'fixed', ?, ?, '2026-11-09T05:00:00+00:00',
                 ?, ?, ?, ?, ?, ?)
         """,
         (
             purchased,
-            stake,
+            round(stake * 100),
             status,
-            profit,
+            round(profit * 100) if profit is not None else None,
             settled_at,
             strategy_version,
             snap_ev_model,
@@ -1723,7 +1723,8 @@ def test_s2_ev_gate_and_exclusions(
         settled_at="2026-11-08T21:14:00+00:00",
     )
     db.execute(
-        "UPDATE bets SET actual_stake = 3.0 WHERE rowid = (SELECT MAX(rowid) FROM bets)"
+        "UPDATE bets SET actual_stake_cents = 300 "
+        "WHERE rowid = (SELECT MAX(rowid) FROM bets)"
     )
     db.commit()
     _seed_paper_bet(  # 无策略版本 → manual 段（非 manual_research 价源行）

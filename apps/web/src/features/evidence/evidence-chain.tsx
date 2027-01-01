@@ -2,12 +2,12 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { useState } from "react";
-import { type FixtureEvidence, fetchFixtureEvidence, type TrackTriple } from "../../api/goalx";
+import type { FixtureEvidence, TrackTriple } from "../../api/types";
 import { EmptyState } from "../../components/empty-state";
 import { IntelLine } from "../../components/intel-line";
-import { fixtureEvidenceKey } from "../../lib/query-keys";
 import { pct, shortTime, TABULAR_NUMS } from "../../lib/ui";
 import { AskAnalystPanel } from "./ask-analyst";
+import { fixtureEvidenceQueryOptions } from "./queries";
 
 /**
  * 票 14 V2 证据链区块：挂 fixture-research 页底部（方案 A，票 06 定案）。
@@ -45,11 +45,7 @@ function TableCell({ children, className }: { children: ReactNode; className?: s
 }
 
 export function EvidenceChainSection({ fixtureId }: { fixtureId: number }) {
-	const query = useQuery({
-		queryKey: fixtureEvidenceKey(fixtureId),
-		queryFn: () => fetchFixtureEvidence(fixtureId),
-		retry: false,
-	});
+	const query = useQuery(fixtureEvidenceQueryOptions({ fixtureId, retry: false }));
 	// 区块骨架常驻（降级态也带标题——e2e 双路径断言同一 testid）
 	return (
 		<section aria-labelledby="research-chain-heading" data-testid="research-chain">

@@ -46,8 +46,8 @@ from goalx_backend.data.srct_identity import (
     srct_hist_name_index,
     srct_season_year,
 )
+from goalx_backend.data.team_aliases import normalize_team_name
 from goalx_backend.db import atomic, utc_now_iso
-from goalx_backend.modelling.team_align import normalize_team_name
 
 FACE_NAME = "club_pedigree"
 #: 近 5 季窗口（票面：近 5 季积分百分位）
@@ -363,6 +363,12 @@ def _load_hist(
     conn: sqlite3.Connection,
 ) -> list[tuple[str, str, str, str, int, int]]:
     """Hist 全量 (comp, season, home, away, fthg, ftag)（match_date 序稳定）。"""
+    from goalx_backend.data.results import hist_all_dicts  # noqa: PLC0415
+
+    ordered = sorted(
+        hist_all_dicts(conn),
+        key=lambda r: (str(r.get("match_date", "")), int(r.get("id") or 0)),
+    )
     return [
         (
             str(r["competition"]),
@@ -372,13 +378,7 @@ def _load_hist(
             int(r["fthg"]),
             int(r["ftag"]),
         )
-        for r in conn.execute(
-            """
-            SELECT competition, season, home_team, away_team, fthg, ftag
-            FROM hist_matches
-            ORDER BY match_date, id
-            """
-        ).fetchall()
+        for r in ordered
     ]
 
 

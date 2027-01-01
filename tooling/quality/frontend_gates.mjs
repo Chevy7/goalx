@@ -59,6 +59,9 @@ const COLOR_ZONE = /^src\/lib\/oklch\.ts$/u;
 const QUAL_NET = /\b(?:window|globalThis|self)\??\.(?:fetch|EventSource|XMLHttpRequest|WebSocket)\b/u;
 const COMP_NET = /\b(?:window|globalThis|self|navigator)\??\.?\[\s*([^\]]*)\]/gu;
 const FEATURE_BARREL_PATH = /^src\/features\/[^/]+\/index\.tsx?$/u;
+const FEATURE_QUERIES_PATH = /^src\/features\/[^/]+\/queries\.tsx?$/u;
+const API_DIR_PATH = /^src\/api\//u;
+const QUERY_HOOK_NAMES = new Set(["useQuery", "useSuspenseQuery", "useInfiniteQuery"]);
 // Heuristic suffix check for raw OpenAPI wire DTOs alongside wildcard re-exports;
 // full provenance checks are handled by dependency-cruiser's generated-schema rule.
 const LEAKED_WIRE_DTO_EXPORT = /(?:Request|Response)$/u;
@@ -115,9 +118,13 @@ export function findLeakedFeatureBarrelExports(source, ext = ".ts") {
 	return leaked;
 }
 
-function hasTsImportType(source, ext) {
-	if (!TS_EXTS.has(ext) || !source.includes("import")) return false;
-	const stack = [parseSwcSync(source, { syntax: "typescript", tsx: ext === ".tsx" })];
+export function findAstPolicyViolations(source, rel, ext = ".ts") {
+	if (!TS_EXTS.has(ext)) return [];
+	const ast = parseSwcSync(source, { syntax: "typescript", tsx: ext === ".tsx" });
+	const violations = [];
+	const allowInlineQuery = FEATURE_QUERIES_PATH.test(rel);
+	const allowDoubleCast = API_DIR_PATH.test(rel);
+	const stack = [ast];
 	while (stack.length > 0) {
 		const node = stack.pop();
 		if (!node || typeof node !== "object") continue;
@@ -125,12 +132,34 @@ function hasTsImportType(source, ext) {
 			stack.push(...node);
 			continue;
 		}
-		if (node.type === "TsImportType") return true;
+		if (node.type === "TsImportType") {
+			violations.push(`${rel}: inline import() type queries are forbidden; use top-level import type`);
+		}
+		if (
+			!allowInlineQuery &&
+			node.type === "CallExpression" &&
+			node.callee?.type === "Identifier" &&
+			QUERY_HOOK_NAMES.has(node.callee.value) &&
+			node.arguments?.[0]?.expression?.type === "ObjectExpression"
+		) {
+			violations.push(
+				`${rel}: inline ${node.callee.value}({...}) is forbidden outside src/features/*/queries.ts; use queryOptions()`,
+			);
+		}
+		if (
+			!allowDoubleCast &&
+			node.type === "TsAsExpression" &&
+			node.expression?.type === "TsAsExpression" &&
+			node.expression.typeAnnotation?.type === "TsKeywordType" &&
+			(node.expression.typeAnnotation.kind === "unknown" || node.expression.typeAnnotation.kind === "any")
+		) {
+			violations.push(`${rel}: double unsafe cast (as unknown/any as T) is forbidden outside src/api/`);
+		}
 		for (const value of Object.values(node)) {
 			if (value && typeof value === "object") stack.push(value);
 		}
 	}
-	return false;
+	return violations;
 }
 
 function reportsQualifiedNetworkAccess(code) {
@@ -173,9 +202,7 @@ export async function runFrontendGates(webRoot = WEB_ROOT) {
 		if (TEST_MOD.test(file)) continue;
 		if (SUPPRESSION.test(text)) errors.push(`${loc}: TypeScript suppression is forbidden`);
 		try {
-			if (hasTsImportType(text, path.extname(file))) {
-				errors.push(`${loc}: inline import() type queries are forbidden; use top-level import type`);
-			}
+			errors.push(...findAstPolicyViolations(text, rel, path.extname(file)));
 			if (FEATURE_BARREL_PATH.test(rel)) {
 				for (const name of findLeakedFeatureBarrelExports(text, path.extname(file))) {
 					errors.push(`${loc}: feature public barrel must not re-export wire DTO type '${name}'`);

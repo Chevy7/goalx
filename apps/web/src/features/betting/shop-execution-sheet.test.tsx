@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { Bet } from "../../api/goalx";
+import type { Bet } from "../../api/types";
 import { ShopExecutionSheet } from "./shop-execution-sheet";
 
 const SAMPLE_BET: Bet = {

@@ -166,8 +166,8 @@ def _seed_facts(conn: sqlite3.Connection, fid: int, home: int, at: str) -> None:
         (fid, at),
     )
     conn.execute(
-        "INSERT INTO bets (mode, market_kind, stake, created_at)"
-        " VALUES ('paper', 'fixed', 1.0, ?)",
+        "INSERT INTO bets (mode, market_kind, stake_cents, created_at)"
+        " VALUES ('paper', 'fixed', 100, ?)",
         (at,),
     )
     conn.execute(

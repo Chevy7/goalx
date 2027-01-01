@@ -19,14 +19,17 @@ import time
 from dataclasses import dataclass, field
 
 import httpx
-from limits import RateLimitItemPerMinute
-from limits.strategies import MovingWindowRateLimiter
 from loguru import logger
 
 from goalx_backend.data import pool as pool_store
 from goalx_backend.db import atomic, utc_now_iso
 from goalx_backend.llm.store import IntelDraft, insert_intel_observation
-from goalx_backend.rate_limit import default_limiter, throttle
+from goalx_backend.rate_limit import (
+    RateSpec,
+    SlidingWindowLimiter,
+    default_limiter,
+    throttle,
+)
 
 _BASE = "https://www.okooo.com"
 _FORMATION_PATH = "/soccer/match/{match_id}/formation/"
@@ -34,7 +37,7 @@ _COLLECTOR = "okooo-formation"
 _KIND = "伤停"
 _SLEEP_SECONDS = 0.3
 # 滑动窗口加顶（票 57）：0.3s 间距≈200/min 持续，300/min 纯加顶零行为变化
-_RATE_CEILING = RateLimitItemPerMinute(300)
+_RATE_CEILING = RateSpec.per_minute(300)
 _MAX_LISTED = 6  # 单侧摘要最多列出的伤停人数
 
 _HEADERS = {
@@ -183,7 +186,7 @@ def _draft_for(injuries: FormationInjuries, moment: str) -> IntelDraft:
 
 def _fetch_injury_draft(
     client: httpx.Client,
-    limiter: MovingWindowRateLimiter,
+    limiter: SlidingWindowLimiter,
     source_id: str,
     stats: InjuryStats,
     moment: str,

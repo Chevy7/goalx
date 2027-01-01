@@ -197,15 +197,26 @@ def english_links(
     ]
     day_min = min(f.kickoff_day for f in fixtures)
     day_max = max(f.kickoff_day for f in fixtures)
-    rows = duck_con.execute(
+    rows = []
+    for sql in (
+        """
+        SELECT competition, match_date, home_team, away_team, fthg, ftag
+        FROM hist_matches
+        WHERE competition = ? AND match_date BETWEEN ? AND ?
+        ORDER BY match_date, home_team
+        """,
         """
         SELECT competition, match_date, home_team, away_team, fthg, ftag
         FROM goalx.hist_matches
         WHERE competition = ? AND match_date BETWEEN ? AND ?
         ORDER BY match_date, home_team
         """,
-        [competition, day_min, day_max],
-    ).fetchall()
+    ):
+        try:
+            rows = duck_con.execute(sql, [competition, day_min, day_max]).fetchall()
+            break
+        except duckdb.CatalogException:
+            continue
     hists = [
         HistRow(
             league_key=str(r[0]),

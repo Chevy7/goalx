@@ -193,7 +193,9 @@ def _strategy_rows(conn: sqlite3.Connection, strategy: str) -> list[sqlite3.Row]
     where = _paper_attribution(strategy)
     return conn.execute(
         f"""
-        SELECT b.stake, b.status, b.profit, b.settled_at, b.snap_ev_model,
+        SELECT ROUND(b.stake_cents / 100.0, 2) AS stake, b.status,
+               ROUND(b.profit_cents / 100.0, 2) AS profit,
+               b.settled_at, b.snap_ev_model,
                (SELECT COUNT(*) FROM bet_legs l WHERE l.bet_id = b.id) AS leg_count
         FROM bets b WHERE b.mode = 'paper' AND b.cancelled_at IS NULL AND {where}
         ORDER BY b.settled_at, b.id
@@ -233,7 +235,8 @@ def _roi_per_match(conn: sqlite3.Connection, strategy: str) -> float | None:
     where = _paper_attribution(strategy)
     rows = conn.execute(
         f"""
-        SELECT b.stake, b.profit,
+        SELECT ROUND(b.stake_cents / 100.0, 2) AS stake,
+               ROUND(b.profit_cents / 100.0, 2) AS profit,
                (SELECT GROUP_CONCAT(DISTINCT l.fixture_id) FROM bet_legs l
                 WHERE l.bet_id = b.id) AS fixtures
         FROM bets b
@@ -304,7 +307,10 @@ def _settled_paper_pool_slips(
     rows = conn.execute(
         """
         SELECT s.id AS slip_id, s.pool_period_id, s.pool_market_code,
-               st.status, st.stake, st.payout, st.detail, st.computed_at AS settled_at
+               st.status,
+               ROUND(st.stake_cents / 100.0, 2) AS stake,
+               ROUND(st.payout_cents / 100.0, 2) AS payout,
+               st.detail, st.computed_at AS settled_at
         FROM bet_slips s
         JOIN settlements st ON st.slip_id = s.id
         WHERE st.bet_id IS NULL AND s.mode = 'paper'
@@ -354,7 +360,9 @@ def _per_market(conn: sqlite3.Connection) -> list[dict[str, float | int | str]]:
     """分玩法盈亏：单腿注=其玩法；多腿=parlay；彩池票=pool（组合面）。"""
     rows = conn.execute(
         """
-        SELECT b.id, b.profit, b.status,
+        SELECT b.id,
+               ROUND(b.profit_cents / 100.0, 2) AS profit,
+               b.status,
                (SELECT COUNT(*) FROM bet_legs l WHERE l.bet_id = b.id) AS leg_count,
                (SELECT l.market_code FROM bet_legs l WHERE l.bet_id = b.id LIMIT 1)
                    AS first_market
@@ -363,7 +371,8 @@ def _per_market(conn: sqlite3.Connection) -> list[dict[str, float | int | str]]:
     ).fetchall()
     pool_rows = conn.execute(
         """
-        SELECT COALESCE(SUM(c.stake), 0) AS stake FROM combinations c
+        SELECT ROUND(COALESCE(SUM(c.stake_cents), 0) / 100.0, 2) AS stake
+        FROM combinations c
         JOIN bet_slips s ON s.id = c.slip_id
         WHERE c.hit IS NULL AND c.quarantine_reason IS NULL
           AND NOT EXISTS (SELECT 1 FROM settlements st WHERE st.slip_id = s.id)
@@ -397,13 +406,14 @@ def _floating(conn: sqlite3.Connection) -> tuple[float, float]:
     """待结算浮仓：open 注 stake + 彩池未开奖组合 stake。"""
     fixed = conn.execute(
         """
-        SELECT COALESCE(SUM(stake), 0) AS s FROM bets
+        SELECT ROUND(COALESCE(SUM(stake_cents), 0) / 100.0, 2) AS s FROM bets
         WHERE mode = 'paper' AND status = 'open' AND cancelled_at IS NULL
         """
     ).fetchone()
     pool = conn.execute(
         """
-        SELECT COALESCE(SUM(c.stake), 0) AS s FROM combinations c
+        SELECT ROUND(COALESCE(SUM(c.stake_cents), 0) / 100.0, 2) AS s
+        FROM combinations c
         JOIN bet_slips s ON s.id = c.slip_id
         WHERE c.hit IS NULL AND c.quarantine_reason IS NULL
           AND NOT EXISTS (SELECT 1 FROM settlements st WHERE st.slip_id = s.id)
@@ -458,7 +468,11 @@ def _settled_bet_context(conn: sqlite3.Connection) -> dict[int, _SettledBetCtx]:
     """已结算（含 void，剔除作废草稿）纸面注 → {bet_id: 归集上下文}（只读）。"""
     bets = conn.execute(
         """
-        SELECT b.id, b.status, b.stake, b.payout, b.profit, b.settled_at,
+        SELECT b.id, b.status,
+               ROUND(b.stake_cents / 100.0, 2) AS stake,
+               ROUND(b.payout_cents / 100.0, 2) AS payout,
+               ROUND(b.profit_cents / 100.0, 2) AS profit,
+               b.settled_at,
                b.market_kind, b.slip_id
         FROM bets b
         WHERE b.mode = 'paper' AND b.status != 'open' AND b.cancelled_at IS NULL
@@ -669,7 +683,9 @@ def _live_slippage_summary(
     marks = ",".join("?" for _ in bet_ids)
     r_rows = conn.execute(
         f"""
-        SELECT COALESCE(b.actual_stake, b.stake) AS eff_stake,
+        SELECT ROUND(
+            COALESCE(b.actual_stake_cents, b.stake_cents) / 100.0, 2
+        ) AS eff_stake,
                r.decision_joint_odds, r.terminal_odds, r.slippage_ev_delta
         FROM bets b
         JOIN bet_execution_receipts r ON r.bet_id = b.id
@@ -712,7 +728,11 @@ def live_trading_and_attribution_face(
     """真金实盘纯交易净盈亏、回撤曲线与四步税后归因瀑布（WC-07 / Ex-A6）。"""
     rows = conn.execute(
         """
-        SELECT b.id, b.status, b.stake, b.actual_stake, b.payout, b.profit,
+        SELECT b.id, b.status,
+               ROUND(b.stake_cents / 100.0, 2) AS stake,
+               ROUND(b.actual_stake_cents / 100.0, 2) AS actual_stake,
+               ROUND(b.payout_cents / 100.0, 2) AS payout,
+               ROUND(b.profit_cents / 100.0, 2) AS profit,
                b.settled_at, b.clv, b.snap_ev_consensus, b.snap_ev_model
         FROM bets b
         WHERE b.mode = 'live'
@@ -833,7 +853,8 @@ def _slippage_and_clv_totals(
     if table_exists(conn, "bet_execution_receipts"):
         rows = conn.execute(
             """
-            SELECT b.stake, r.decision_joint_odds, r.terminal_odds,
+            SELECT ROUND(b.stake_cents / 100.0, 2) AS stake,
+                   r.decision_joint_odds, r.terminal_odds,
                    r.slippage_ev_delta
             FROM bets b
             JOIN bet_execution_receipts r ON r.bet_id = b.id
@@ -858,7 +879,7 @@ def _slippage_and_clv_totals(
     clv_bets_n = 0
     clv_rows = conn.execute(
         """
-        SELECT b.id, b.stake, b.clv
+        SELECT b.id, ROUND(b.stake_cents / 100.0, 2) AS stake, b.clv
         FROM bets b
         WHERE b.mode = 'paper'
           AND b.status IN ('won', 'lost')
@@ -1016,7 +1037,10 @@ def edge_source_faces(conn: sqlite3.Connection) -> list[EdgeSourceFace]:
     """分来源聚合（只读派生）：edge_source 非空的纸面注按来源成行。"""
     rows = conn.execute(
         """
-        SELECT b.id, b.edge_source AS source, b.status, b.stake, b.profit, b.clv,
+        SELECT b.id, b.edge_source AS source, b.status,
+               ROUND(b.stake_cents / 100.0, 2) AS stake,
+               ROUND(b.profit_cents / 100.0, 2) AS profit,
+               b.clv,
                (SELECT GROUP_CONCAT(DISTINCT l.fixture_id) FROM bet_legs l
                 WHERE l.bet_id = b.id) AS fixtures
         FROM bets b

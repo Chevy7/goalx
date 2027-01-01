@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import type { GoalsFixture, GoalsSelection } from "../api/goalx";
-import { fetchBankroll, fetchGoalsMarket } from "../api/goalx";
+import type { GoalsFixture, GoalsSelection } from "../api/types";
 import { PageFrame } from "../components/app-shell";
 import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
@@ -9,7 +8,8 @@ import { GoalsMarketCard, goalsLabel } from "../components/goals-ui";
 import { evClass } from "../components/had-quote-ui";
 import { MarketTabs } from "../components/market-tabs";
 import { StatusToast } from "../components/status-toast";
-import { bankrollForAdvice, StakeAdviceNote, UnifiedSlipDock } from "../features/betting";
+import { bankrollForAdvice, bankrollQueryOptions, StakeAdviceNote, UnifiedSlipDock } from "../features/betting";
+import { goalsMarketQueryOptions } from "../features/desk";
 import { basketActions, newRequestId, useBasket } from "../lib/basket-store";
 import {
 	buildGoalsCombo,
@@ -19,7 +19,6 @@ import {
 	rankGoalsFixturesForFeed,
 } from "../lib/combo-engine";
 import { allocateDutchingStakes } from "../lib/dutching";
-import { bankrollKey, goalsMarketKey } from "../lib/query-keys";
 import { eligible, selectionSnapshot } from "../lib/selection-valuation";
 import { dayNoteOf, signedCny, TABULAR_NUMS } from "../lib/ui";
 import { useNow } from "../lib/use-now";
@@ -43,11 +42,8 @@ const MAX_GOALS_LEGS = GOALS_COMBO_CONFIG.maxPicks;
 const MAX_SAME_FIXTURE_DUTCHING_LEGS = 8;
 
 export function MarketGoalsPage({ embedded = false, asOf }: { embedded?: boolean; asOf?: string | undefined } = {}) {
-	const goalsQuery = useQuery({
-		queryKey: goalsMarketKey(GOALS_WINDOW_DAYS, asOf),
-		queryFn: () => fetchGoalsMarket(undefined, GOALS_WINDOW_DAYS, asOf),
-	});
-	const bankrollQuery = useQuery({ queryKey: bankrollKey, queryFn: fetchBankroll });
+	const goalsQuery = useQuery(goalsMarketQueryOptions({ days: GOALS_WINDOW_DAYS, asOf }));
+	const bankrollQuery = useQuery(bankrollQueryOptions());
 	const [market, setMarket] = useState<GoalsMarket>("ttg");
 	const [rankMode, setRankMode] = useState<GoalsEvRankMode>("ev_lower");
 	const [dutchingBudget, setDutchingBudget] = useState<string>("100");

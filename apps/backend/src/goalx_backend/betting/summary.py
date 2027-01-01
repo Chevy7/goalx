@@ -319,7 +319,10 @@ def bets_summary_filtered(
     rows = conn.execute(
         """
         SELECT id, mode, purchased, decision_stage, status, settled_at, placed_at,
-               profit, stake, actual_stake, strategy_version, cancelled_at,
+               ROUND(profit_cents / 100.0, 2) AS profit,
+               ROUND(stake_cents / 100.0, 2) AS stake,
+               ROUND(actual_stake_cents / 100.0, 2) AS actual_stake,
+               strategy_version, cancelled_at,
                snap_ev_consensus, snap_ev_model
         FROM bets
         WHERE cancelled_at IS NULL
@@ -464,9 +467,14 @@ def query_settled_history_page(
     rows = conn.execute(
         f"""
         SELECT b.id, b.slip_id, b.mode, b.market_kind, b.purchased,
-               b.decision_stage, b.stake, b.actual_stake, b.strategy_version,
+               b.decision_stage,
+               ROUND(b.stake_cents / 100.0, 2) AS stake,
+               ROUND(b.actual_stake_cents / 100.0, 2) AS actual_stake,
+               b.strategy_version,
                b.price_source, b.edge_source, b.clv, b.client_request_id,
-               b.placed_at, b.created_at, b.status, b.payout, b.profit,
+               b.placed_at, b.created_at, b.status,
+               ROUND(b.payout_cents / 100.0, 2) AS payout,
+               ROUND(b.profit_cents / 100.0, 2) AS profit,
                b.settled_at, b.cancelled_at, b.cancel_reason,
                b.snap_prob_consensus, b.snap_prob_model,
                b.snap_ev_consensus, b.snap_ev_model,

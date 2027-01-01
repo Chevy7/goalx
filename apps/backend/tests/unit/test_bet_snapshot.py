@@ -218,7 +218,7 @@ def test_reconcile_clv_joins_snapshot_bets(db) -> None:
     )
     db.execute(
         "UPDATE bets SET purchased = 1, status = 'won',"
-        " settled_at = '2026-09-12T23:00:00+00:00', profit = 10.0 WHERE id = ?",
+        " settled_at = '2026-09-12T23:00:00+00:00', profit_cents = 1000 WHERE id = ?",
         (bet_id,),
     )
     for book in ("pin", "avg"):

@@ -40,8 +40,8 @@ def test_migration_v57_idempotent(db: sqlite3.Connection) -> None:
     """v57 幂等：账表就位、forecasts 重建（shadow 轨道+版本标签列）、重跑零效果。"""
     from goalx_backend.db import migrate
 
-    assert migrate(db) == 80
-    assert migrate(db) == 80  # 同版本重跑零效果
+    assert migrate(db) == 2
+    assert migrate(db) == 2  # 同版本重跑零效果
     assert (
         db.execute(
             "SELECT COUNT(*) c FROM sqlite_master WHERE type='table'"
@@ -863,7 +863,7 @@ def test_flattened_forecasts_supports_shadow_track_idempotently() -> None:
     from goalx_backend import db as db_mod
 
     conn = db_mod.connect(":memory:")
-    assert db_mod.migrate(conn) == 80
+    assert db_mod.migrate(conn) == 2
     fid = _seed_fixture(conn)
     conn.executemany(
         """
@@ -901,7 +901,7 @@ def test_flattened_forecasts_supports_shadow_track_idempotently() -> None:
             ),
         ],
     )
-    assert db_mod.migrate(conn) == 80
+    assert db_mod.migrate(conn) == 2
     assert conn.execute("SELECT COUNT(*) c FROM forecasts").fetchone()["c"] == 3
     cols = {r[1] for r in conn.execute("PRAGMA table_info(forecasts)")}
     assert "strategy_version_id" in cols

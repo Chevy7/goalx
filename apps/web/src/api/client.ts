@@ -13,3 +13,16 @@ export const client = createClient<paths>({
 	// interceptors (msw) patching it.
 	fetch: (...args: Parameters<typeof globalThis.fetch>) => globalThis.fetch(...args),
 });
+
+export type FetchResult<T> = { data: T; error?: never } | { data?: never; error: unknown };
+
+export async function unwrap<T>(call: Promise<FetchResult<T>>): Promise<T> {
+	const { data, error } = await call;
+	if (error !== undefined) {
+		throw error;
+	}
+	if (data === undefined) {
+		throw new Error("empty response");
+	}
+	return data;
+}

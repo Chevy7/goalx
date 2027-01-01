@@ -43,7 +43,14 @@ def make_duck() -> duckdb.DuckDBPyConnection:
 
 
 def make_research() -> sqlite3.Connection:
-    return db.connect_research(":memory:")
+    from apps.backend.tests.conftest import seed_retired_archive_tables
+
+    conn = db.connect_research(":memory:")
+    seed_retired_archive_tables(
+        conn,
+        ("jc_srct_identity", "jc_srct_name_variants", "jc_srct_identity_state"),
+    )
+    return conn
 
 
 def seed_universe(
@@ -154,11 +161,12 @@ def test_research_migration_creates_tables_idempotent() -> None:
         r[0]
         for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
     }
+    # v4 Ticket 05 (Ex-C5): retired v1 archive tables are omitted in Schema v2.
     assert {
         "jc_srct_identity",
         "jc_srct_name_variants",
         "jc_srct_identity_state",
-    } <= names
+    }.isdisjoint(names)
 
 
 def test_league_scope_map_targets_inside_corpus_scope() -> None:
@@ -913,7 +921,13 @@ def test_first_run_rechecks_the_empty_old_face_under_the_write_lock(
         store_b = CorpusStore(tmp_path / "b-empty-bronze")
         store_b.ensure_tree()
         zero_jc_bronze(store_b)
+    from apps.backend.tests.conftest import seed_retired_archive_tables
+
     conn_a = db.connect_research(tmp_path / "research.db")
+    seed_retired_archive_tables(
+        conn_a,
+        ("jc_srct_identity", "jc_srct_name_variants", "jc_srct_identity_state"),
+    )
     conn_b = db.connect_research(tmp_path / "research.db")
     try:
         conn_a.execute("BEGIN IMMEDIATE")  # A 先拿到写锁

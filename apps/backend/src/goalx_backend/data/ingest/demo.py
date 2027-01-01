@@ -21,6 +21,7 @@ from datetime import UTC, datetime, timedelta
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data.fixtures import beijing_business_date
 from goalx_backend.data.observations import sha256_hex
+from goalx_backend.errors import GoalxError
 from goalx_backend.modelling.forecast import content_hash, insert_forecast
 from goalx_backend.modelling.score_matrix import matrix_from_lambdas
 from goalx_backend.models import (
@@ -36,8 +37,10 @@ DEMO_PARSE_VERSION = "demo_seed_v1"
 DEMO_SOURCE_TAG = "demo"
 
 
-class DemoSeedRefused(ValueError):
+class DemoSeedRefused(GoalxError, ValueError):
     """目标库含非 demo 采集数据，拒绝写入伪造实采。"""
+
+    default_http_status = 400
 
 
 @dataclass(frozen=True)

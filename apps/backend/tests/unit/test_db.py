@@ -15,8 +15,8 @@ def test_migrate_applies_v1_and_is_idempotent() -> None:
     assert db.current_version(conn) == 0
     # v7..v26 = 票 40/41/42/43/09/11/13/44/45/48/50 + A4 排除表 + 票 13 换键
     # + caliber-loop 票 04 机会漏斗表
-    assert db.migrate(conn) == 80
-    assert db.migrate(conn) == 80  # 重跑幂等
+    assert db.migrate(conn) == 2
+    assert db.migrate(conn) == 2  # 重跑幂等
     # v16（票 48）：ev_assessments 脚手架 DROP
     dropped = {
         row["name"]
@@ -40,12 +40,6 @@ def test_migrate_applies_v1_and_is_idempotent() -> None:
         # v10（票 43）：彩池期次对阵与同步元信息
         "pool_matches",
         "pool_sync_runs",
-        # v15（票 45）：Understat xG 特征层
-        "understat_matches",
-        "understat_sync_runs",
-        # v18（票 49 采集先行）：源B变化时序
-        "srcb_change_rows",
-        "srcb_change_runs",
     } <= tables
     snapshot_cols = {
         row["name"] for row in conn.execute("PRAGMA table_info(odds_snapshots)")
@@ -79,7 +73,6 @@ def test_migrate_applies_v1_and_is_idempotent() -> None:
         "draw_results",
         "settlements",
         "bankroll_events",
-        "hist_matches",
     }
     assert expected <= tables
 
@@ -175,19 +168,20 @@ def test_audit_cli_is_readonly_and_preserves_bankroll_events(
 
     path = tmp_path / "legacy.db"
     conn = db.connect(path)
-    assert db.migrate(conn) == 80
+    assert db.migrate(conn) == 2
     conn.execute(
-        "INSERT INTO bankroll_events (occurred_at, kind, amount_cny, balance_after)"
-        " VALUES ('t', 'deposit', 100, 100)"
+        "INSERT INTO bankroll_events "
+        "(occurred_at, kind, amount_cents, balance_after_cents)"
+        " VALUES ('t', 'deposit', 10000, 10000)"
     )
     conn.commit()
     before = [dict(row) for row in conn.execute("SELECT * FROM bankroll_events")]
-    assert audit_ledger(conn)["schema_version"] == 80
+    assert audit_ledger(conn)["schema_version"] == 2
     monkeypatch.setenv("GOALX_DB_PATH", str(path))
     assert main(["audit-ledger"]) == 0
     assert json.loads(capsys.readouterr().out)["repairs_applied"] is False
-    assert db.current_version(conn) == 80
-    assert db.migrate(conn) == 80
+    assert db.current_version(conn) == 2
+    assert db.migrate(conn) == 2
     assert [
         dict(row) for row in conn.execute("SELECT * FROM bankroll_events")
     ] == before
@@ -235,7 +229,7 @@ def test_flattened_baseline_constraints_and_retired_version_guards(tmp_path) -> 
 
     conn = db.connect(tmp_path / "baseline.db")
     try:
-        assert db.migrate(conn) == 80
+        assert db.migrate(conn) == 2
         # backtest_predictions CHECK 约束与新键
         conn.execute(
             "INSERT INTO backtest_runs (label, params, status, created_at)"
@@ -350,7 +344,7 @@ def test_research_db_fresh_migrate_and_idempotent(tmp_path) -> None:
             for row in conn.execute("PRAGMA table_info(backtest_predictions)")
         }
         assert {"match_key", "era", "ftr"} <= cols
-        assert db.current_version(conn) == migrations.RESEARCH_MIGRATIONS[-1][0]
+        assert db.current_version(conn) == 2
     finally:
         conn.close()
     # 重开幂等（schema_migrations 记账后不再执行 DDL）
@@ -577,7 +571,7 @@ def test_quote_snapshot_exclusions_and_source_coverage_schema() -> None:
     """终态基线确认：quote_snapshot_exclusions 与 freshness_shadow 列在位。"""
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
-    assert db.migrate(conn) == 80
+    assert db.migrate(conn) == 2
     assert {
         r[1] for r in conn.execute("PRAGMA table_info(quote_snapshot_exclusions)")
     } >= {"snapshot_id", "fixture_id", "source", "reason"}

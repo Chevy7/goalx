@@ -309,13 +309,11 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * 建议仓位(只读): 纸面 flat / 真金 ¼Kelly + 单注上限截断
-         * @description 只读注额建议（票 wb-06，不自动改单）。
+         * 建议仓位(只读): 纸面 flat / 真金 ¼Kelly + 免税硬帽截断
+         * @description 只读注额建议（票 wb-06 / v4 Ex-C8，不自动改单）。
          *
-         *     EV≤0 → ¥0；paper 一律 flat（红线，与组合引擎 flat 档同口径）；
-         *     live = ¼ fractional Kelly（f* = EV/(odds-1) 取 1/4）截断单注 cap%；
-         *     不足 1% 下限→竞彩最低注 ¥2 参与或跳过（人裁决，measure-09）。
-         *     串关注额=单关口径（传联合赔率/联合 EV，整注一个 Kelly，不分腿）。
+         *     EV≤0 → ¥0；paper 一律 flat；live = ¼ fractional Kelly × 收缩系数 +
+         *     ``evaluate_tax_cliff`` 免税硬帽截断（感知同计税组在途潜在最高奖金）。
          */
         post: operations["stake_advice_api_v1_stake_advice_post"];
         delete?: never;
@@ -1270,6 +1268,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/validation/kernel-health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 现役 PricingKernel (canonical) 四维体检面
+         * @description 五玩法校准曲线/ECE、EV_lower 覆盖、CLV 分布与校准工件到期倒计时。
+         */
+        get: operations["get_pricing_kernel_health_api_v1_validation_kernel_health_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/backtest/baseline-quality": {
         parameters: {
             query?: never;
@@ -1402,14 +1420,12 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * 追问 analyst(AG-UI 1.0 事件流,票 15)
-         * @description 追问端点：请求体 = AG-UI ``RunAgentInput``。
+         * 追问 analyst（原生 SSE JSON 帧流，v4 Ticket 04）
+         * @description 追问端点：接受 ``question`` 或兼容 ``messages`` + ``thread_id``。
          *
-         *     schema 由 ag-ui-protocol 1.0 规范定义，不在本契约内复制；响应 =
-         *     AG-UI 1.0 事件 SSE。prompt 只注入该场已存证情报（回答只引存证
-         *     条目）；无情报场次走诚实降级话术（不调模型，零成本）；每次调用
-         *     按 usage 记 cost_ledger（用途标签 ask；断开/失败路径 usage 未定不
-         *     记账，票 08②）。追问是增量交互面——不落任何预测/证据工件。
+         *     响应为原生 SSE JSON 帧（``delta`` / ``done`` / ``error``）。prompt 只注入
+         *     该场已存证情报；无情报场次走诚实降级话术（不调模型，零成本）；预算熔断
+         *     在开流前返回 HTTP ``429`` + ``error_code="BUDGET_EXCEEDED"``。
          */
         post: operations["ask_analyst_api_v1_fixtures__fixture_id__ask_post"];
         delete?: never;
@@ -1909,6 +1925,26 @@ export interface components {
             competitions: components["schemas"]["CompetitionAnchorRowView"][];
         };
         /**
+         * ArtifactStatusView
+         * @description Active ``CalibrationArtifact`` signature and expiry countdown.
+         */
+        ArtifactStatusView: {
+            /** Status */
+            status: string;
+            /** Diagnostic Only */
+            diagnostic_only: boolean;
+            /** Artifact Version */
+            artifact_version?: string | null;
+            /** Sha256 */
+            sha256?: string | null;
+            /** Expires At */
+            expires_at?: string | null;
+            /** Remaining Hours */
+            remaining_hours?: number | null;
+            /** Reason */
+            reason?: string | null;
+        };
+        /**
          * AttributionBucket
          * @description 一个归因桶：计数 + 样本 + 本日出现过的裁决原因（对账用）。
          */
@@ -1998,6 +2034,27 @@ export interface components {
             overall_metrics?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /**
+         * BackupVolumeIsolationView
+         * @description Physical volume isolation status between state_root and backup_dir.
+         */
+        BackupVolumeIsolationView: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "warn";
+            /** Reason */
+            reason?: string | null;
+            /** State Root */
+            state_root: string;
+            /** Backup Dir */
+            backup_dir: string;
+            /** State Root Dev */
+            state_root_dev: number;
+            /** Backup Dir Dev */
+            backup_dir_dev: number;
         };
         /**
          * BankrollEventView
@@ -2601,6 +2658,16 @@ export interface components {
             beat_rate: number;
         };
         /**
+         * ClvBucketView
+         * @description Single histogram bucket of CLV vs sharp close.
+         */
+        ClvBucketView: {
+            /** Label */
+            label: string;
+            /** Count */
+            count: number;
+        };
+        /**
          * ClvDenominator
          * @description 报表分母：采集面四计 + 去重面五计（键集冻结，票 06）。
          */
@@ -2623,6 +2690,25 @@ export interface components {
             deduped_duplicates: number;
             /** Fixtures */
             fixtures: number;
+        };
+        /**
+         * ClvDistributionView
+         * @description Distribution of realized CLV vs sharp close.
+         */
+        ClvDistributionView: {
+            /**
+             * Sample Size
+             * @default 0
+             */
+            sample_size: number;
+            /** Mean Clv */
+            mean_clv?: number | null;
+            /** Median Clv */
+            median_clv?: number | null;
+            /** Beat Rate */
+            beat_rate?: number | null;
+            /** Buckets */
+            buckets?: components["schemas"]["ClvBucketView"][];
         };
         /**
          * ClvGroupStats
@@ -3394,6 +3480,32 @@ export interface components {
             clv_se_last50?: number | null;
         };
         /**
+         * EndogenousFeaturesView
+         * @description PIT endogenous venue/travel/rest/referee discipline summary (v4 Ex-C9).
+         */
+        EndogenousFeaturesView: {
+            /** Venue Name */
+            venue_name?: string | null;
+            /** Stadium Cluster */
+            stadium_cluster?: string | null;
+            /** Away Travel Km */
+            away_travel_km?: number | null;
+            /** Home Rest Hours */
+            home_rest_hours?: number | null;
+            /** Away Rest Hours */
+            away_rest_hours?: number | null;
+            /** Rest Diff Hours */
+            rest_diff_hours?: number | null;
+            /** Referee Name */
+            referee_name?: string | null;
+            /** Referee Prior Matches */
+            referee_prior_matches?: number | null;
+            /** Referee Penalty Rate */
+            referee_penalty_rate?: number | null;
+            /** Referee Red Card Rate */
+            referee_red_card_rate?: number | null;
+        };
+        /**
          * Environment
          * @description Deployment environments the backend understands.
          * @enum {string}
@@ -3631,6 +3743,7 @@ export interface components {
             half_away_goals?: number | null;
             /** Result Void */
             result_void?: boolean | null;
+            endogenous_features?: components["schemas"]["EndogenousFeaturesView"] | null;
         };
         /**
          * ForwardCoverage
@@ -4144,6 +4257,29 @@ export interface components {
             avg_sources: number | null;
         };
         /**
+         * IntervalCoverageView
+         * @description Conservative ``EV_lower`` / ``p_lower`` interval coverage reading.
+         */
+        IntervalCoverageView: {
+            /**
+             * Sample Size
+             * @default 0
+             */
+            sample_size: number;
+            /**
+             * Nominal Coverage
+             * @default 0.84
+             */
+            nominal_coverage: number;
+            /** Empirical Coverage */
+            empirical_coverage?: number | null;
+            /**
+             * Status
+             * @default accumulating
+             */
+            status: string;
+        };
+        /**
          * JingcaiRoutingCardView
          * @description 竞彩固定赔率场域路由摘要（只读）。
          */
@@ -4212,6 +4348,29 @@ export interface components {
             rule_version: string;
             /** Reasons */
             reasons: string[];
+        };
+        /**
+         * KernelMarketHealthView
+         * @description Per-market calibration reliability and skill summary.
+         */
+        KernelMarketHealthView: {
+            /** Market */
+            market: string;
+            /** Sample Size */
+            sample_size: number;
+            /** Ece */
+            ece?: number | null;
+            /** Rps Or Brier */
+            rps_or_brier?: number | null;
+            /** Logloss */
+            logloss?: number | null;
+            /** Calibration Bins */
+            calibration_bins?: components["schemas"]["MarketCalibrationBinView"][];
+            /**
+             * Track Source
+             * @default canonical
+             */
+            track_source: string;
         };
         /**
          * KernelWaterfallStep
@@ -4319,6 +4478,20 @@ export interface components {
         };
         /** @enum {string} */
         Market: "had" | "hhad" | "ttg" | "crs" | "hafu";
+        /**
+         * MarketCalibrationBinView
+         * @description Single empirical reliability curve bin.
+         */
+        MarketCalibrationBinView: {
+            /** Bin Index */
+            bin_index: number;
+            /** Count */
+            count: number;
+            /** Mean Pred */
+            mean_pred: number;
+            /** Empirical Rate */
+            empirical_rate: number;
+        };
         /**
          * MarketIdentifiabilitySummary
          * @description 五玩法可识别性布尔摘要（列表默认瘦身模式使用）。
@@ -4566,6 +4739,28 @@ export interface components {
             } | null;
             /** Freshness Shadow Date */
             freshness_shadow_date?: string | null;
+            /**
+             * Empty State Kind
+             * @default valid_no_edge
+             * @enum {string}
+             */
+            empty_state_kind: "has_candidates" | "engineering_blocked" | "valid_no_edge";
+            /** Blocking Reasons */
+            blocking_reasons?: string[];
+            /**
+             * Priced Fixture Count
+             * @default 0
+             */
+            priced_fixture_count: number;
+            /**
+             * Admitted Candidate Count
+             * @default 0
+             */
+            admitted_candidate_count: number;
+            /** Best Ev Lower */
+            best_ev_lower?: number | null;
+            /** Closest Threshold Gap */
+            closest_threshold_gap?: number | null;
             /** Caliber */
             caliber: string;
         };
@@ -4714,6 +4909,7 @@ export interface components {
             watermarks: components["schemas"]["WatermarkItemView"][];
             quarantine: components["schemas"]["QuarantineSummaryView"];
             disk: components["schemas"]["DiskStatusView"];
+            backup_volume_isolation?: components["schemas"]["BackupVolumeIsolationView"] | null;
             calibration: components["schemas"]["CalibrationHealthView"];
             channels: components["schemas"]["AlertChannelsView"];
             /** Recent Alerts */
@@ -5695,6 +5891,7 @@ export interface components {
              * @default false
              */
             state_is_pre_sale_safe: boolean;
+            sales_volume_prior?: components["schemas"]["SalesVolumePriorView"] | null;
         };
         /**
          * PoolPeriodView
@@ -5726,6 +5923,7 @@ export interface components {
             effective_return_ratio?: number | null;
             /** Bonus Yuan */
             bonus_yuan?: number | null;
+            sales_volume_prior?: components["schemas"]["SalesVolumePriorView"] | null;
         };
         /**
          * PoolPickPayload
@@ -6103,6 +6301,24 @@ export interface components {
             dead_zone_blocked: boolean;
         };
         /**
+         * PricingKernelHealthView
+         * @description Four-dimensional health surface for ``PricingKernel (canonical)``.
+         */
+        PricingKernelHealthView: {
+            /** As Of */
+            as_of: string;
+            /**
+             * Track
+             * @default canonical
+             */
+            track: string;
+            /** Markets */
+            markets: components["schemas"]["KernelMarketHealthView"][];
+            interval_coverage: components["schemas"]["IntervalCoverageView"];
+            clv_distribution: components["schemas"]["ClvDistributionView"];
+            artifact_status: components["schemas"]["ArtifactStatusView"];
+        };
+        /**
          * PublicationItemView
          * @description Latest BuildPublication record for a dataset.
          */
@@ -6298,6 +6514,22 @@ export interface components {
             items: components["schemas"]["ReviewQueueItemView"][];
         };
         /**
+         * SalesVolumePriorView
+         * @description 售前销量区间先验（Pre-G3 历史均值 + 高滚存温和加成）。
+         */
+        SalesVolumePriorView: {
+            /** Low Yuan */
+            low_yuan: number;
+            /** Median Yuan */
+            median_yuan: number;
+            /** High Yuan */
+            high_yuan: number;
+            /** Rollover Boost Factor */
+            rollover_boost_factor: number;
+            /** Source */
+            source: string;
+        };
+        /**
          * ScoreMatrixLabView
          * @description 单场深研室 7×7 ScoreMatrix、Skellam 净胜球分布与瀑布拆解视图。
          */
@@ -6445,7 +6677,7 @@ export interface components {
         };
         /**
          * StakeAdviceRequest
-         * @description 建议仓位输入（票 wb-06）：串关由调用方传联合赔率/联合 EV（整注口径）。
+         * @description 建议仓位输入（票 wb-06 / v4 Ex-C8）：串关由调用方传联合赔率/联合 EV。
          */
         StakeAdviceRequest: {
             mode: components["schemas"]["BetMode"];
@@ -6460,10 +6692,20 @@ export interface components {
              * @default 0.05
              */
             cap_fraction: number;
+            /**
+             * Same Group Existing Prize
+             * @default 0
+             */
+            same_group_existing_prize: number;
+            /**
+             * Shrinkage Factor
+             * @default 1
+             */
+            shrinkage_factor: number;
         };
         /**
          * StakeSuggestion
-         * @description 建议输出：注额 + 档位 + 理由（只读，不自动改单）。
+         * @description 建议输出：注额 + 档位 + 税阶硬帽 + 理由（只读，不自动改单）。
          */
         StakeSuggestion: {
             /** Stake */
@@ -6478,6 +6720,15 @@ export interface components {
              * @default false
              */
             capped: boolean;
+            /** Tax Free Cap */
+            tax_free_cap?: number | null;
+            /** Tax Zone */
+            tax_zone?: string | null;
+            /**
+             * Same Group Existing Prize
+             * @default 0
+             */
+            same_group_existing_prize: number;
             /** Reason */
             reason: string;
         };
@@ -9386,6 +9637,26 @@ export interface operations {
             };
         };
     };
+    get_pricing_kernel_health_api_v1_validation_kernel_health_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PricingKernelHealthView"];
+                };
+            };
+        };
+    };
     get_baseline_quality_api_v1_backtest_baseline_quality_get: {
         parameters: {
             query?: never;
@@ -9606,8 +9877,15 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description 请求体非 AG-UI RunAgentInput 或无用户问题 */
+            /** @description 请求体无效或无用户问题 */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 月度预算熔断拒绝调用（BUDGET_EXCEEDED） */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

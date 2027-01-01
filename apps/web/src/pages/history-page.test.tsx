@@ -4,7 +4,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { beforeEach, expect, test, vi } from "vitest";
-import type { Bet, BetsDayBucket, BetsModeSummary, BetsSummaryFilters, TodayFixture } from "../api/goalx";
+import type { Bet, BetsDayBucket, BetsModeSummary, BetsSummaryFilters, TodayFixture } from "../api/types";
 import { filterSettledHistoryBets, summarizeBets } from "../mocks/bets-summary";
 import { server } from "../mocks/server";
 import { router } from "../router";

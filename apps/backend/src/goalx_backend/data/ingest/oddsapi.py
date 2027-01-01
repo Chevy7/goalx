@@ -28,8 +28,9 @@ from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import identity_exclusions as ix_store
 from goalx_backend.data import observations
 from goalx_backend.data import results as rs_store
+from goalx_backend.data import team_aliases as team_align
 from goalx_backend.db import utc_now_iso
-from goalx_backend.modelling import team_align
+from goalx_backend.errors import GoalxError
 from goalx_backend.models import (
     ObservationInput,
     ObservationPurpose,
@@ -53,8 +54,10 @@ PARSE_VERSION = "oddsapi_h2h_v2"
 ALLOWED_MARKETS = ("h2h",)
 
 
-class CreditBudgetExceeded(RuntimeError):
+class CreditBudgetExceeded(GoalxError, RuntimeError):
     """Raised when the odds-api credit guard would blow the budget."""
+
+    default_http_status = 429
 
 
 @dataclass

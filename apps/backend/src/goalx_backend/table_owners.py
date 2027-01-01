@@ -6,7 +6,9 @@ OWNERS: dict[str, set[str]] = {
     "data": {
         "fixtures",
         "teams",
+        "team_aliases",
         "competitions",
+        "venues",
         "match_codes",
         # 票 77：跨源场次映射物化（data/mapping.py）
         "source_match_links",
@@ -29,6 +31,7 @@ OWNERS: dict[str, set[str]] = {
         # （gold_repair 差分读 gold parquet；corpus_duckdb 建视图同族）
         "read_parquet",
         "json_each",  # SQLite table-valued parameter expansion in data readers
+        "pragma_table_list",  # SQLite table-valued schema catalog check in data/venues
         "evidence",  # separate append-only research ledger
         "odds_snapshots",
         "sale_statuses",
@@ -215,7 +218,7 @@ OWNERS: dict[str, set[str]] = {
         "decade_team_schedule",
         "decade_derive_state",
     },
-    "modelling": {"forecasts", "team_aliases", "forecast_coverage"},
+    "modelling": {"forecasts", "forecast_coverage"},
     "evaluation": {
         "backtest_runs",
         "backtest_predictions",
@@ -224,7 +227,6 @@ OWNERS: dict[str, set[str]] = {
         # qdr2 折留痕：walk-forward 训练折账（evaluation/backtest.py 写口；
         # 研究库 RESEARCH_MIGRATIONS v13，append-only）
         "backtest_folds",
-        "clv_records",
         "haircut_calibrations",
         # auto-paper 票 01：决策锚基准冻结（evaluation/baseline_freeze.py）
         "market_baseline_snapshots",
@@ -250,9 +252,9 @@ OWNERS: dict[str, set[str]] = {
         # vision-build 票 04 缝回填：四信号触发史账（evaluation/
         # contraction.py 属主——读口 B.3/晨检；写口=月读 record_rescan_signals）
         "rescan_signal_events",
-        # vision-build 票 06：RAG 向量表两索引共载（evaluation/rag.py 属主：
-        # 写口=embed_pending 增量管线 CLI；读口=DuckDB 余弦 search+晨检落后数）
+        # vision-build 票 06 / v4 Ticket 04：RAG 检索表（evaluation/rag.py 属主）
         "rag_embeddings",
+        "rag_fts",
         # vision-build 票 07：影子重训触发台账（evaluation/shadow.py 属主：
         # 写口=run_shadow_retrain_beat；读口=月读⑤ retrain_event_counts）
         "shadow_retrain_events",
@@ -265,6 +267,7 @@ OWNERS: dict[str, set[str]] = {
     "betting": {
         "bets",
         "bet_legs",
+        "clv_records",
         # Ticket 11: 线下体彩店执行回执与跌破红线弃单账（append-only, STRICT）
         "bet_execution_receipts",
         # MD-03: 单场人工研判笔记（RPO=0, append-only, STRICT, workstation.sqlite）

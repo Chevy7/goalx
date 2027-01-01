@@ -49,6 +49,7 @@ from goalx_backend.flows import (
     stack_watchdog_flow,
     weekly_refresh_flow,
 )
+from goalx_backend.rate_limit import mark_serve_lock_held
 from goalx_backend.run_fingerprint import process_face
 from goalx_backend.subprocess_pool import BoundedSubprocessExecutor
 
@@ -69,7 +70,7 @@ def build_jobs() -> dict[str, ScheduledJob]:
             timezone="Asia/Shanghai",
             func=morning_materialize_flow,
             entrypoint="goalx_backend.flows:morning_materialize_flow",
-            heavy=True,
+            heavy=False,
             catchup=True,
             catchup_after=("draw-results-sweep",),
         ),
@@ -350,6 +351,7 @@ class EmbeddedScheduler:
 
         self._scheduler = AsyncIOScheduler(timezone=SHANGHAI_TZ)
         self._active_jobs: set[str] = set()
+        self._job_cond: asyncio.Condition | None = None
         self._running_tasks: set[asyncio.Task[Any]] = set()
         self._catchup_lock = asyncio.Lock()
         self._catchup_task: asyncio.Task[list[str]] | None = None
@@ -404,13 +406,33 @@ class EmbeddedScheduler:
             finally:
                 self._close_store()
 
+    def _get_job_cond(self) -> asyncio.Condition:
+        if self._job_cond is None:
+            self._job_cond = asyncio.Condition()
+        return self._job_cond
+
+    async def _wait_for_deps(self, job: ScheduledJob) -> None:
+        if not job.catchup_after:
+            return
+        cond = self._get_job_cond()
+        async with cond:
+            while any(dep in self._active_jobs for dep in job.catchup_after):
+                logger.debug(
+                    "scheduler deferring {} until deps finish: {}",
+                    job.key,
+                    sorted(set(job.catchup_after) & self._active_jobs),
+                )
+                await cond.wait()
+
     async def execute_job(
         self,
         job: ScheduledJob,
         *,
         missed_runs_delta: int = 0,
     ) -> bool:
-        """Execute one job safely with overlap guard and watermark recording."""
+        """Execute one job safely with DAG wait, overlap guard, and watermark."""
+        cond = self._get_job_cond()
+        await self._wait_for_deps(job)
         if job.key in self._active_jobs:
             logger.debug("scheduler skipping overlapping job: {}", job.key)
             return False
@@ -465,6 +487,8 @@ class EmbeddedScheduler:
             self._active_jobs.discard(job.key)
             if task is not None:
                 self._running_tasks.discard(task)
+            async with cond:
+                cond.notify_all()
 
     async def run_catchup(self, *, lookback_hours: int = 24) -> list[str]:
         """Compare watermarks against recent cron fire times and run missed jobs."""
@@ -704,6 +728,7 @@ def acquire_serve_lock(path: Path | None = None) -> bool:
         logger.warning("serve 单实例锁加锁失败（{}）——放行", exc)
         return True
     _SERVE_LOCK.fd = fd
+    mark_serve_lock_held(True)
     return True
 
 
@@ -711,6 +736,7 @@ def release_serve_lock() -> None:
     """Release and close the single-instance scheduler flock if held."""
     fd = _SERVE_LOCK.fd
     _SERVE_LOCK.fd = None
+    mark_serve_lock_held(False)
     if fd is None:
         return
     try:

@@ -70,6 +70,9 @@ def _seed_fixture(
 
 def _seed_hist(db: sqlite3.Connection) -> None:
     """种子 E0 2627：阿森纳/切尔西近期各 2 场 + 交锋 1 场。"""
+    from apps.backend.tests.conftest import ensure_temp_hist_matches
+
+    ensure_temp_hist_matches(db)
     rows = [
         ("E0", "2627", "2026-09-20", "Arsenal", "Everton", 2, 0, "H"),
         ("E0", "2627", "2026-09-13", "Brighton", "Arsenal", 1, 1, "D"),

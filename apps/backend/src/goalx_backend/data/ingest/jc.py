@@ -40,6 +40,7 @@ from goalx_backend import markets as _mk
 from goalx_backend.config import Settings
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest.shell import sporttery_json_headers
+from goalx_backend.errors import GoalxError
 
 JC_PROVIDER = "jc"  # 官方权威层身份（与 srct 书商层物理隔离）
 SP_DATASET = "sp_history"  # 一场一响应全玩法（getFixedBonusV1）
@@ -58,8 +59,10 @@ CRS_KEYS = _mk.CRS_KEYS
 KEYS_BY_PLAY = _mk.KEYS_BY_PLAY
 
 
-class JcContentError(Exception):
+class JcContentError(GoalxError):
     """内容判别失败（非 JSON/success=false）——确定性坏响应，不重试。"""
+
+    default_http_status = 502
 
 
 @dataclass
@@ -166,6 +169,7 @@ def collect_match(
                     "payload": value,
                 }
             ],
+            shard_monthly=True,
         )
         stats.bronze_new += 1
         stats.note_rows(odds_history)

@@ -153,6 +153,9 @@ erDiagram
     backtest_bets {
         INTEGER id PK
     }
+    backtest_folds {
+        INTEGER id PK
+    }
     backtest_metrics {
         INTEGER id PK
     }
@@ -183,6 +186,12 @@ erDiagram
     blind_reviews {
         INTEGER id PK
     }
+    bronze_sid_backfill {
+        TEXT provider PK
+    }
+    bronze_sids {
+        TEXT provider PK
+    }
     build_publications {
         INTEGER id PK
     }
@@ -210,8 +219,23 @@ erDiagram
     contraction_transitions {
         INTEGER id PK
     }
+    corrupt_archive_quarantine {
+        INTEGER id PK
+    }
     cost_ledger {
         INTEGER id PK
+    }
+    dataset_watermarks {
+        TEXT job_key PK
+    }
+    decade_derive_state {
+        TEXT face PK
+    }
+    decade_match_context {
+        TEXT sid PK
+    }
+    decade_team_schedule {
+        TEXT sid PK
     }
     divergences {
         INTEGER id PK
@@ -233,8 +257,6 @@ erDiagram
     }
     edge_observations {
         TEXT scanner PK
-    }
-    elo_ratings {
     }
     exploration_clock_anchor {
         INTEGER id PK
@@ -275,13 +297,16 @@ erDiagram
     funnel_fixture_days {
         INTEGER id PK
     }
+    guardian_request_days {
+        TEXT day PK
+    }
+    guardian_sync_state {
+        INTEGER id PK
+    }
     had_quote_confirmations {
         INTEGER id PK
     }
     haircut_calibrations {
-        INTEGER id PK
-    }
-    hist_matches {
         INTEGER id PK
     }
     hypothesis_attempts {
@@ -296,8 +321,35 @@ erDiagram
     intel_observations {
         INTEGER id PK
     }
+    jc_backfill_days {
+        TEXT day PK
+    }
+    jc_identity_adjudications {
+        INTEGER id PK
+    }
+    jc_shift_matches {
+        TEXT match_id PK
+    }
+    jc_srct_catalog {
+        TEXT jc_match_id PK
+    }
+    jc_srct_catalog_state {
+        INTEGER id PK
+    }
+    jc_srct_catalog_variants {
+        INTEGER jc_team_id PK
+    }
+    jc_srct_manual_variants {
+        INTEGER id PK
+    }
     llm_proposal_costs {
         INTEGER id PK
+    }
+    lottery_gov_beats {
+        TEXT beat_date PK
+    }
+    lottery_gov_entries {
+        TEXT entry_key PK
     }
     market_baseline_snapshots {
         INTEGER id PK
@@ -306,6 +358,12 @@ erDiagram
         TEXT code PK
     }
     match_codes {
+        INTEGER id PK
+    }
+    news_pit_beats {
+        TEXT beat_date PK
+    }
+    news_pit_state {
         INTEGER id PK
     }
     odds_snapshots {
@@ -364,8 +422,8 @@ erDiagram
     quote_source_rescinds {
         INTEGER id PK
     }
-    rag_embeddings {
-        TEXT namespace PK
+    raw_artifacts {
+        TEXT provider PK
     }
     rescan_signal_events {
         INTEGER id PK
@@ -377,7 +435,7 @@ erDiagram
         INTEGER id PK
     }
     selections {
-        INTEGER id PK
+        TEXT market_code PK
     }
     settlement_revisions {
         INTEGER id PK
@@ -397,18 +455,42 @@ erDiagram
     source_match_links {
         INTEGER id PK
     }
-    srcb_change_rows {
-        INTEGER id PK
-    }
-    srcb_change_runs {
-        INTEGER id PK
-    }
     srct_club_seasons {
     }
     srct_coach_tenures {
         INTEGER id PK
     }
+    srct_day_status {
+        TEXT date PK
+    }
+    srct_deep_backfill_days {
+        TEXT day PK
+    }
+    srct_live_sid_partitions {
+        TEXT sid PK
+    }
+    srct_night_summaries {
+        INTEGER id PK
+    }
     srct_player_impact {
+        TEXT sid PK
+    }
+    srct_remat_lock {
+        INTEGER id PK
+    }
+    srct_remat_lock_takeovers {
+        INTEGER id PK
+    }
+    srct_remat_state {
+        INTEGER id PK
+    }
+    srct_season_depth {
+        TEXT season PK
+    }
+    srct_season_probe_months {
+        TEXT season PK
+    }
+    srct_shift_matches {
         TEXT sid PK
     }
     strategy_versions {
@@ -434,14 +516,11 @@ erDiagram
     track2_snapshots {
         INTEGER id PK
     }
-    understat_matches {
-        INTEGER id PK
-    }
-    understat_sync_runs {
-        INTEGER id PK
-    }
     uniform_result_observations {
         INTEGER id PK
+    }
+    venues {
+        TEXT venue_id PK
     }
     version_transitions {
         INTEGER id PK
@@ -450,50 +529,31 @@ erDiagram
         TEXT face PK
     }
     backtest_bets }|--|| backtest_runs : run_id
+    backtest_folds }|--|| backtest_runs : run_id
     backtest_metrics }|--|| backtest_runs : run_id
     backtest_predictions }|--|| backtest_runs : run_id
     bankroll_events }o--|| bet_slips : slip_id
     bankroll_events }o--|| bets : bet_id
     bet_execution_receipts }o--|| bet_slips : slip_id
     bet_execution_receipts }|--|| bets : bet_id
-    bet_legs }|--|| selections : market_code
-    bet_legs }|--|| selections : selection_code
-    bet_legs }o--|| odds_snapshots : snapshot_id
-    bet_legs }|--|| fixtures : fixture_id
     bet_legs }|--|| bets : bet_id
-    bet_price_timeline }o--|| odds_snapshots : snapshot_id
     bet_price_timeline }|--|| bets : bet_id
-    bet_slips }o--|| pool_periods : pool_period_id
     bets }o--|| bet_slips : slip_id
-    blind_reviews }|--|| fixtures : fixture_id
-    clv_records }|--|| fixtures : fixture_id
     clv_records }|--|| bets : bet_id
-    coach_change_samples }|--|| hist_matches : hist_match_id
     coach_change_samples }|--|| coach_change_events : event_id
     combinations }|--|| bet_slips : slip_id
-    divergences }|--|| fixtures : fixture_id
     draw_result_revisions }|--|| fixtures : fixture_id
     draw_results }|--|| fixtures : fixture_id
-    fixture_notes }|--|| fixtures : fixture_id
     fixtures }|--|| teams : away_team_id
     fixtures }|--|| teams : home_team_id
     fixtures }|--|| competitions : competition_id
-    forecast_coverage }|--|| fixtures : fixture_id
-    forecast_scores }|--|| fixtures : fixture_id
     forecasts }o--|| strategy_versions : strategy_version_id
-    forecasts }|--|| fixtures : fixture_id
-    had_quote_confirmations }|--|| fixtures : fixture_id
     had_quote_confirmations }|--|| quote_observations : observation_id
     hypothesis_attempts }|--|| hypothesis_registry : h_id
-    intel_observations }|--|| fixtures : fixture_id
-    market_baseline_snapshots }|--|| fixtures : fixture_id
+    jc_identity_adjudications }o--|| jc_identity_adjudications : supersedes
     match_codes }|--|| fixtures : fixture_id
     odds_snapshots }o--|| quote_observations : observation_id
-    odds_snapshots }|--|| fixtures : fixture_id
-    parlay_formula_tables }o--|| quote_observations : first_observation_id
     pool_matches }|--|| pool_periods : pool_period_id
-    pool_periods }|--|| markets : market_code
-    pool_picks }o--|| fixtures : fixture_id
     pool_picks }|--|| bet_slips : slip_id
     pool_states }o--|| pool_periods : pool_period_id
     propline_verified_binds }|--|| fixtures : fixture_id
@@ -501,12 +561,8 @@ erDiagram
     quality_gate_events }o--|| strategy_versions : champion_version_id
     quality_gate_events }|--|| strategy_versions : challenger_version_id
     quality_gate_specs }|--|| strategy_versions : challenger_version_id
-    quote_confirmations }o--|| parlay_formula_tables : formulas_sha256
-    quote_confirmations }|--|| fixtures : fixture_id
     quote_confirmations }|--|| quote_observations : observation_id
-    review_items }|--|| fixtures : fixture_id
     sale_statuses }o--|| quote_observations : observation_id
-    sale_statuses }|--|| fixtures : fixture_id
     selections }|--|| markets : market_code
     settlement_revisions }|--|| settlements : settlement_id
     settlements }o--|| bet_slips : slip_id
@@ -515,7 +571,6 @@ erDiagram
     source_match_link_events }|--|| fixtures : fixture_id
     source_match_links }|--|| fixtures : fixture_id
     team_aliases }|--|| teams : team_id
-    understat_matches }o--|| fixtures : fixture_id
     uniform_result_observations }o--|| fixtures : fixture_id
     version_transitions }|--|| strategy_versions : version_id
 ```
@@ -552,6 +607,31 @@ erDiagram
 
 唯一键 `UNIQUE(`name`)`
 <!-- schema-doc:END:table:competitions -->
+<!-- schema-doc:BEGIN:table:venues -->
+#### `venues`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `venue_id` | TEXT | PK，NOT NULL |
+| `canonical_name` | TEXT | NOT NULL |
+| `home_team_canonical` | TEXT | — |
+| `competition` | TEXT | — |
+| `city` | TEXT | — |
+| `latitude` | REAL | NOT NULL |
+| `longitude` | REAL | NOT NULL |
+| `altitude_m` | REAL | NOT NULL，DEFAULT 0.0 |
+| `timezone` | TEXT | NOT NULL，DEFAULT 'UTC' |
+| `roof_type` | TEXT | NOT NULL，DEFAULT 'open' |
+| `surface` | TEXT | NOT NULL，DEFAULT 'grass' |
+| `stadium_cluster` | TEXT | NOT NULL |
+| `aliases_json` | TEXT | NOT NULL，DEFAULT '[]' |
+| `source` | TEXT | NOT NULL，DEFAULT 'registry' |
+| `updated_at` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`canonical_name`)`
+
+唯一键 `UNIQUE(`venue_id`)`
+<!-- schema-doc:END:table:venues -->
 <!-- schema-doc:BEGIN:table:fixtures -->
 #### `fixtures`
 
@@ -676,7 +756,7 @@ append-only 触发器：`source_match_link_events_no_delete`、`source_match_lin
 | 列 | 类型 | 约束 |
 | --- | --- | --- |
 | `id` | INTEGER | PK |
-| `fixture_id` | INTEGER | NOT NULL，FK→fixtures.id |
+| `fixture_id` | INTEGER | NOT NULL |
 | `market_code` | TEXT | NOT NULL |
 | `selection_code` | TEXT | NOT NULL |
 | `source` | TEXT | NOT NULL |
@@ -757,7 +837,7 @@ UNIQUE 吸收同证据重解析；不覆写旧快照 observed_at（as-of 重放�
 | --- | --- | --- |
 | `id` | INTEGER | PK |
 | `observation_id` | INTEGER | NOT NULL，FK→quote_observations.id |
-| `fixture_id` | INTEGER | NOT NULL，FK→fixtures.id |
+| `fixture_id` | INTEGER | NOT NULL |
 | `observed_at` | TEXT | NOT NULL |
 | `created_at` | TEXT | NOT NULL |
 
@@ -774,9 +854,9 @@ qdr3 票 03 第三批 C4（v77）：内容寻址过关公式表（载荷级静�
 
 | 列 | 类型 | 约束 |
 | --- | --- | --- |
-| `formulas_sha256` | TEXT | PK |
+| `formulas_sha256` | TEXT | PK，NOT NULL |
 | `formulas` | TEXT | NOT NULL |
-| `first_observation_id` | INTEGER | FK→quote_observations.id |
+| `first_observation_id` | INTEGER | — |
 | `created_at` | TEXT | NOT NULL |
 
 唯一键 `UNIQUE(`formulas_sha256`)`
@@ -792,13 +872,13 @@ qdr3 票 03 第三批 C4（v77）：同拍确认关联（价块源自报时刻�
 | --- | --- | --- |
 | `id` | INTEGER | PK |
 | `observation_id` | INTEGER | NOT NULL，FK→quote_observations.id |
-| `fixture_id` | INTEGER | NOT NULL，FK→fixtures.id |
+| `fixture_id` | INTEGER | NOT NULL |
 | `match_id` | TEXT | NOT NULL |
 | `business_date` | TEXT | NOT NULL |
 | `sale_state` | TEXT | NOT NULL |
 | `blocks` | TEXT | NOT NULL |
 | `switches` | TEXT | — |
-| `formulas_sha256` | TEXT | FK→parlay_formula_tables.formulas_sha256 |
+| `formulas_sha256` | TEXT | — |
 | `created_at` | TEXT | NOT NULL |
 
 唯一键 `UNIQUE(`observation_id`, `fixture_id`, `match_id`)`
@@ -833,7 +913,7 @@ append-only 触发器：`ops_alert_events_no_delete`、`ops_alert_events_no_upda
 | 列 | 类型 | 约束 |
 | --- | --- | --- |
 | `id` | INTEGER | PK |
-| `fixture_id` | INTEGER | NOT NULL，FK→fixtures.id |
+| `fixture_id` | INTEGER | NOT NULL |
 | `market_code` | TEXT | — |
 | `sale_state` | TEXT | NOT NULL |
 | `single_eligible` | INTEGER | — |
@@ -996,114 +1076,6 @@ append-only 触发器：`draw_reconciliation_runs_no_delete`、`draw_reconciliat
 
 唯一键 `UNIQUE(`source`, `coverage_date`, `league_key`)`
 <!-- schema-doc:END:table:source_coverage -->
-<!-- schema-doc:BEGIN:table:understat_matches -->
-#### `understat_matches`
-
-| 列 | 类型 | 约束 |
-| --- | --- | --- |
-| `id` | INTEGER | PK |
-| `match_id` | TEXT | NOT NULL |
-| `league` | TEXT | NOT NULL |
-| `season` | TEXT | NOT NULL |
-| `datetime_utc` | TEXT | NOT NULL |
-| `home_team_id` | TEXT | NOT NULL |
-| `home_team` | TEXT | NOT NULL |
-| `away_team_id` | TEXT | NOT NULL |
-| `away_team` | TEXT | NOT NULL |
-| `is_result` | INTEGER | NOT NULL，DEFAULT 0 |
-| `goals_home` | INTEGER | — |
-| `goals_away` | INTEGER | — |
-| `xg_home` | REAL | — |
-| `xg_away` | REAL | — |
-| `npxg_home` | REAL | — |
-| `npxg_away` | REAL | — |
-| `prior_npxg_home` | REAL | — |
-| `prior_npxga_home` | REAL | — |
-| `prior_matches_home` | INTEGER | — |
-| `prior_npxg_away` | REAL | — |
-| `prior_npxga_away` | REAL | — |
-| `prior_matches_away` | INTEGER | — |
-| `forecast_w` | REAL | — |
-| `forecast_d` | REAL | — |
-| `forecast_l` | REAL | — |
-| `fixture_id` | INTEGER | FK→fixtures.id |
-| `first_seen_at` | TEXT | NOT NULL |
-| `observed_at` | TEXT | NOT NULL |
-
-唯一键 `UNIQUE(`match_id`)`
-<!-- schema-doc:END:table:understat_matches -->
-<!-- schema-doc:BEGIN:table:understat_sync_runs -->
-#### `understat_sync_runs`
-
-| 列 | 类型 | 约束 |
-| --- | --- | --- |
-| `id` | INTEGER | PK |
-| `source` | TEXT | NOT NULL |
-| `observed_at` | TEXT | NOT NULL |
-| `seasons` | TEXT | NOT NULL |
-| `matches` | INTEGER | NOT NULL |
-| `results` | INTEGER | NOT NULL |
-| `joined` | INTEGER | NOT NULL |
-| `unmatched` | INTEGER | NOT NULL |
-| `failed` | INTEGER | NOT NULL |
-| `parse_version` | TEXT | NOT NULL |
-| `created_at` | TEXT | NOT NULL |
-
-append-only 触发器：`understat_sync_runs_no_delete`、`understat_sync_runs_no_update`
-<!-- schema-doc:END:table:understat_sync_runs -->
-
-<!-- schema-doc:BEGIN:table:elo_ratings -->
-#### `elo_ratings`
-
-| 列 | 类型 | 约束 |
-| --- | --- | --- |
-| `club` | TEXT | NOT NULL |
-| `country` | TEXT | NOT NULL |
-| `level` | INTEGER | — |
-| `elo` | REAL | NOT NULL |
-| `valid_from` | TEXT | NOT NULL |
-| `valid_to` | TEXT | — |
-
-唯一键 `UNIQUE(`club`, `valid_from`)`
-<!-- schema-doc:END:table:elo_ratings -->
-
-<!-- schema-doc:BEGIN:table:srcb_change_rows -->
-#### `srcb_change_rows`
-
-| 列 | 类型 | 约束 |
-| --- | --- | --- |
-| `id` | INTEGER | PK |
-| `mid` | TEXT | NOT NULL |
-| `pid` | TEXT | NOT NULL |
-| `odds_h` | REAL | NOT NULL |
-| `odds_d` | REAL | NOT NULL |
-| `odds_a` | REAL | NOT NULL |
-| `minutes_before` | INTEGER | NOT NULL |
-| `time_label` | TEXT | NOT NULL |
-| `observed_at` | TEXT | NOT NULL |
-| `first_seen_at` | TEXT | NOT NULL |
-
-唯一键 `UNIQUE(`mid`, `pid`, `minutes_before`, `odds_h`, `odds_d`, `odds_a`)`
-<!-- schema-doc:END:table:srcb_change_rows -->
-
-<!-- schema-doc:BEGIN:table:srcb_change_runs -->
-#### `srcb_change_runs`
-
-| 列 | 类型 | 约束 |
-| --- | --- | --- |
-| `id` | INTEGER | PK |
-| `observed_at` | TEXT | NOT NULL |
-| `mids` | TEXT | NOT NULL |
-| `pids` | TEXT | NOT NULL |
-| `requests` | INTEGER | NOT NULL |
-| `rows_added` | INTEGER | NOT NULL |
-| `rows_absorbed` | INTEGER | NOT NULL |
-| `failed` | TEXT | NOT NULL |
-| `parse_version` | TEXT | NOT NULL |
-| `created_at` | TEXT | NOT NULL |
-
-append-only 触发器：`srcb_change_runs_no_delete`、`srcb_change_runs_no_update`
-<!-- schema-doc:END:table:srcb_change_runs -->
 
 <!-- schema-doc:BEGIN:table:pool_periods -->
 #### `pool_periods`
@@ -1111,7 +1083,7 @@ append-only 触发器：`srcb_change_runs_no_delete`、`srcb_change_runs_no_upda
 | 列 | 类型 | 约束 |
 | --- | --- | --- |
 | `id` | INTEGER | PK |
-| `market_code` | TEXT | NOT NULL，FK→markets.code |
+| `market_code` | TEXT | NOT NULL |
 | `period_no` | TEXT | NOT NULL |
 | `sales_deadline` | TEXT | — |
 
@@ -1232,74 +1204,6 @@ append-only 触发器：`quote_source_rescinds_no_delete`、`quote_source_rescin
 
 append-only 触发器：`pool_sync_runs_no_delete`、`pool_sync_runs_no_update`
 <!-- schema-doc:END:table:pool_sync_runs -->
-<!-- schema-doc:BEGIN:table:hist_matches -->
-#### `hist_matches`
-
-| 列 | 类型 | 约束 |
-| --- | --- | --- |
-| `id` | INTEGER | PK |
-| `competition` | TEXT | NOT NULL |
-| `season` | TEXT | NOT NULL |
-| `match_date` | TEXT | NOT NULL |
-| `home_team` | TEXT | NOT NULL |
-| `away_team` | TEXT | NOT NULL |
-| `fthg` | INTEGER | NOT NULL |
-| `ftag` | INTEGER | NOT NULL |
-| `ftr` | TEXT | NOT NULL |
-| `psc_home` | REAL | — |
-| `psc_draw` | REAL | — |
-| `psc_away` | REAL | — |
-| `avgc_home` | REAL | — |
-| `avgc_draw` | REAL | — |
-| `avgc_away` | REAL | — |
-| `psh_home` | REAL | — |
-| `psh_draw` | REAL | — |
-| `psh_away` | REAL | — |
-| `avg_ou_over` | REAL | — |
-| `avg_ou_under` | REAL | — |
-| `avgc_ou_over` | REAL | — |
-| `avgc_ou_under` | REAL | — |
-| `ah_line` | REAL | — |
-| `avg_ah_home` | REAL | — |
-| `avg_ah_away` | REAL | — |
-| `ahc_line` | REAL | — |
-| `avgc_ah_home` | REAL | — |
-| `avgc_ah_away` | REAL | — |
-| `hthg` | INTEGER | — |
-| `htag` | INTEGER | — |
-| `htr` | TEXT | — |
-| `referee` | TEXT | — |
-| `shots_home` | INTEGER | — |
-| `shots_away` | INTEGER | — |
-| `shots_on_target_home` | INTEGER | — |
-| `shots_on_target_away` | INTEGER | — |
-| `corners_home` | INTEGER | — |
-| `corners_away` | INTEGER | — |
-| `fouls_home` | INTEGER | — |
-| `fouls_away` | INTEGER | — |
-| `yellow_home` | INTEGER | — |
-| `yellow_away` | INTEGER | — |
-| `red_home` | INTEGER | — |
-| `red_away` | INTEGER | — |
-| `pinn_ah_home` | REAL | — |
-| `pinn_ah_away` | REAL | — |
-| `pinn_ahc_home` | REAL | — |
-| `pinn_ahc_away` | REAL | — |
-| `b365_ah_home` | REAL | — |
-| `b365_ah_away` | REAL | — |
-| `b365_ahc_home` | REAL | — |
-| `b365_ahc_away` | REAL | — |
-| `max_ah_home` | REAL | — |
-| `max_ah_away` | REAL | — |
-| `max_ahc_home` | REAL | — |
-| `max_ahc_away` | REAL | — |
-| `bfe_ah_home` | REAL | — |
-| `bfe_ah_away` | REAL | — |
-| `bfe_ahc_home` | REAL | — |
-| `bfe_ahc_away` | REAL | — |
-
-唯一键 `UNIQUE(`competition`, `season`, `match_date`, `home_team`, `away_team`)`
-<!-- schema-doc:END:table:hist_matches -->
 
 <!-- schema-doc:BEGIN:table:admin_match_exclusions -->
 #### `admin_match_exclusions`
@@ -1347,7 +1251,7 @@ append-only 触发器：`identity_exclusions_no_delete`、`identity_exclusions_n
 | `occurred_at` | TEXT | NOT NULL |
 | `category` | TEXT | NOT NULL |
 | `units` | REAL | NOT NULL，DEFAULT 1 |
-| `amount_cny` | REAL | NOT NULL，DEFAULT 0 |
+| `amount_cents` | INTEGER | NOT NULL，DEFAULT 0 |
 | `note` | TEXT | — |
 | `meta` | TEXT | — |
 <!-- schema-doc:END:table:cost_ledger -->
@@ -1412,7 +1316,7 @@ append-only 触发器：`identity_exclusions_no_delete`、`identity_exclusions_n
 | --- | --- | --- |
 | `id` | INTEGER | PK |
 | `event_id` | INTEGER | NOT NULL，FK→coach_change_events.id |
-| `hist_match_id` | INTEGER | NOT NULL，FK→hist_matches.id |
+| `hist_match_id` | INTEGER | NOT NULL |
 | `game_no` | INTEGER | NOT NULL |
 | `rebuilt_at` | TEXT | NOT NULL |
 
@@ -1502,7 +1406,7 @@ NULL 不写假 0（F2/F3/F6）。
 
 | 列 | 类型 | 约束 |
 | --- | --- | --- |
-| `face` | TEXT | PK |
+| `face` | TEXT | PK，NOT NULL |
 | `rebuilt_at` | TEXT | NOT NULL |
 | `stats` | TEXT | NOT NULL |
 
@@ -1627,7 +1531,7 @@ NULL 诚实缺）。首版准入面=英超/西甲/德甲/意甲/法甲/英冠/�
 | 列 | 类型 | 约束 |
 | --- | --- | --- |
 | `id` | INTEGER | PK |
-| `fixture_id` | INTEGER | NOT NULL，FK→fixtures.id |
+| `fixture_id` | INTEGER | NOT NULL |
 | `track` | TEXT | NOT NULL |
 | `model_version` | TEXT | NOT NULL |
 | `issued_at` | TEXT | NOT NULL |
@@ -1655,7 +1559,7 @@ NULL 诚实缺）。首版准入面=英超/西甲/德甲/意甲/法甲/英冠/�
 | 列 | 类型 | 约束 |
 | --- | --- | --- |
 | `business_date` | TEXT | PK，NOT NULL |
-| `fixture_id` | INTEGER | PK，NOT NULL，FK→fixtures.id |
+| `fixture_id` | INTEGER | PK，NOT NULL |
 | `covered` | INTEGER | NOT NULL |
 | `reason` | TEXT | — |
 | `detail` | TEXT | — |
@@ -1669,7 +1573,7 @@ NULL 诚实缺）。首版准入面=英超/西甲/德甲/意甲/法甲/英冠/�
 | 列 | 类型 | 约束 |
 | --- | --- | --- |
 | `id` | INTEGER | PK |
-| `fixture_id` | INTEGER | NOT NULL，FK→fixtures.id |
+| `fixture_id` | INTEGER | NOT NULL |
 | `market` | TEXT | NOT NULL |
 | `month_key` | TEXT | NOT NULL |
 | `kickoff_utc` | TEXT | NOT NULL |
@@ -1729,7 +1633,7 @@ NULL 诚实缺）。首版准入面=英超/西甲/德甲/意甲/法甲/英冠/�
 | 列 | 类型 | 约束 |
 | --- | --- | --- |
 | `id` | INTEGER | PK |
-| `fixture_id` | INTEGER | NOT NULL，FK→fixtures.id |
+| `fixture_id` | INTEGER | NOT NULL |
 | `kind` | TEXT | NOT NULL |
 | `text` | TEXT | NOT NULL |
 | `source` | TEXT | NOT NULL |
@@ -1749,7 +1653,7 @@ append-only 触发器：`intel_observations_no_delete`、`intel_observations_no_
 | 列 | 类型 | 约束 |
 | --- | --- | --- |
 | `id` | INTEGER | PK |
-| `fixture_id` | INTEGER | NOT NULL，FK→fixtures.id |
+| `fixture_id` | INTEGER | NOT NULL |
 | `metric` | TEXT | NOT NULL |
 | `reference` | TEXT | NOT NULL |
 | `value` | REAL | NOT NULL |
@@ -1761,7 +1665,7 @@ append-only 触发器：`intel_observations_no_delete`、`intel_observations_no_
 | 列 | 类型 | 约束 |
 | --- | --- | --- |
 | `id` | INTEGER | PK |
-| `fixture_id` | INTEGER | NOT NULL，FK→fixtures.id |
+| `fixture_id` | INTEGER | NOT NULL |
 | `route` | TEXT | NOT NULL |
 | `js_value` | REAL | — |
 | `status` | TEXT | NOT NULL，DEFAULT 'open' |
@@ -1779,7 +1683,7 @@ append-only 触发器：`intel_observations_no_delete`、`intel_observations_no_
 | --- | --- | --- |
 | `id` | INTEGER | PK |
 | `cycle` | TEXT | NOT NULL |
-| `fixture_id` | INTEGER | NOT NULL，FK→fixtures.id |
+| `fixture_id` | INTEGER | NOT NULL |
 | `choice` | TEXT | NOT NULL |
 | `note` | TEXT | — |
 | `created_at` | TEXT | NOT NULL |
@@ -1798,15 +1702,15 @@ append-only 触发器：`intel_observations_no_delete`、`intel_observations_no_
 | `mode` | TEXT | NOT NULL |
 | `market_kind` | TEXT | NOT NULL |
 | `purchased` | INTEGER | NOT NULL，DEFAULT 0 |
-| `stake` | REAL | NOT NULL |
+| `stake_cents` | INTEGER | NOT NULL |
 | `placed_at` | TEXT | — |
 | `created_at` | TEXT | NOT NULL |
 | `status` | TEXT | NOT NULL，DEFAULT 'open' |
-| `payout` | REAL | — |
-| `profit` | REAL | — |
+| `payout_cents` | INTEGER | — |
+| `profit_cents` | INTEGER | — |
 | `settled_at` | TEXT | — |
 | `strategy_version` | TEXT | — |
-| `actual_stake` | REAL | — |
+| `actual_stake_cents` | INTEGER | — |
 | `snap_prob_consensus` | REAL | — |
 | `snap_prob_model` | REAL | — |
 | `snap_ev_consensus` | REAL | — |
@@ -1829,11 +1733,11 @@ append-only 触发器：`intel_observations_no_delete`、`intel_observations_no_
 | --- | --- | --- |
 | `id` | INTEGER | PK |
 | `bet_id` | INTEGER | NOT NULL，FK→bets.id |
-| `fixture_id` | INTEGER | NOT NULL，FK→fixtures.id |
-| `market_code` | TEXT | NOT NULL，FK→selections.market_code |
-| `selection_code` | TEXT | NOT NULL，FK→selections.code |
+| `fixture_id` | INTEGER | NOT NULL |
+| `market_code` | TEXT | NOT NULL |
+| `selection_code` | TEXT | NOT NULL |
 | `locked_odds` | REAL | NOT NULL |
-| `snapshot_id` | INTEGER | FK→odds_snapshots.id |
+| `snapshot_id` | INTEGER | — |
 | `meta` | TEXT | — |
 | `actual_odds` | REAL | — |
 | `observation_sha256` | TEXT | — |
@@ -1854,9 +1758,9 @@ append-only 触发器：`intel_observations_no_delete`、`intel_observations_no_
 | `terminal_odds` | REAL | NOT NULL |
 | `slippage_odds` | REAL | NOT NULL |
 | `slippage_ev_delta` | REAL | — |
-| `printed_stake` | REAL | — |
+| `printed_stake_cents` | INTEGER | — |
 | `printed_at` | TEXT | — |
-| `bankroll_delta` | REAL | NOT NULL，DEFAULT 0 |
+| `bankroll_delta_cents` | INTEGER | NOT NULL，DEFAULT 0 |
 | `note` | TEXT | — |
 | `recorded_at` | TEXT | NOT NULL |
 
@@ -1872,7 +1776,7 @@ append-only 触发器：`bet_execution_receipts_no_delete`、`bet_execution_rece
 | 列 | 类型 | 约束 |
 | --- | --- | --- |
 | `id` | INTEGER | PK |
-| `fixture_id` | INTEGER | NOT NULL，FK→fixtures.id |
+| `fixture_id` | INTEGER | NOT NULL |
 | `note_kind` | TEXT | NOT NULL |
 | `body` | TEXT | NOT NULL |
 | `created_at` | TEXT | NOT NULL |
@@ -1892,7 +1796,7 @@ append-only 触发器：`fixture_notes_no_delete`、`fixture_notes_no_update`
 | `selection_code` | TEXT | NOT NULL |
 | `stage` | TEXT | NOT NULL |
 | `odds` | REAL | — |
-| `snapshot_id` | INTEGER | FK→odds_snapshots.id |
+| `snapshot_id` | INTEGER | — |
 | `recorded_at` | TEXT | NOT NULL |
 | `observation_sha256` | TEXT | — |
 | `quote_source` | TEXT | — |
@@ -1908,7 +1812,7 @@ append-only 触发器：`fixture_notes_no_delete`、`fixture_notes_no_update`
 | `id` | INTEGER | PK |
 | `mode` | TEXT | NOT NULL |
 | `source` | TEXT | NOT NULL，DEFAULT 'manual' |
-| `pool_period_id` | INTEGER | FK→pool_periods.id |
+| `pool_period_id` | INTEGER | — |
 | `pool_market_code` | TEXT | — |
 | `placed_at` | TEXT | — |
 | `note` | TEXT | — |
@@ -1922,10 +1826,10 @@ append-only 触发器：`fixture_notes_no_delete`、`fixture_notes_no_update`
 | `id` | INTEGER | PK |
 | `slip_id` | INTEGER | NOT NULL，FK→bet_slips.id |
 | `seq` | INTEGER | NOT NULL |
-| `stake` | REAL | NOT NULL |
+| `stake_cents` | INTEGER | NOT NULL |
 | `selections` | TEXT | NOT NULL |
 | `hit` | INTEGER | — |
-| `payout` | REAL | — |
+| `payout_cents` | INTEGER | — |
 | `quarantine_reason` | TEXT | — |
 
 唯一键 `UNIQUE(`slip_id`, `seq`)`
@@ -1938,7 +1842,7 @@ append-only 触发器：`fixture_notes_no_delete`、`fixture_notes_no_update`
 | `id` | INTEGER | PK |
 | `slip_id` | INTEGER | NOT NULL，FK→bet_slips.id |
 | `match_seq` | INTEGER | NOT NULL |
-| `fixture_id` | INTEGER | FK→fixtures.id |
+| `fixture_id` | INTEGER | — |
 | `selection_code` | TEXT | NOT NULL |
 | `is_banker` | INTEGER | NOT NULL，DEFAULT 0 |
 
@@ -1953,9 +1857,9 @@ append-only 触发器：`fixture_notes_no_delete`、`fixture_notes_no_update`
 | `bet_id` | INTEGER | FK→bets.id |
 | `slip_id` | INTEGER | FK→bet_slips.id |
 | `status` | TEXT | NOT NULL |
-| `stake` | REAL | NOT NULL |
-| `payout` | REAL | NOT NULL |
-| `profit` | REAL | NOT NULL |
+| `stake_cents` | INTEGER | NOT NULL |
+| `payout_cents` | INTEGER | NOT NULL |
+| `profit_cents` | INTEGER | NOT NULL |
 | `detail` | TEXT | NOT NULL |
 | `computed_at` | TEXT | NOT NULL |
 
@@ -1985,8 +1889,8 @@ append-only 触发器：`settlement_revisions_no_delete`、`settlement_revisions
 | `id` | INTEGER | PK |
 | `occurred_at` | TEXT | NOT NULL |
 | `kind` | TEXT | NOT NULL |
-| `amount_cny` | REAL | NOT NULL |
-| `balance_after` | REAL | NOT NULL |
+| `amount_cents` | INTEGER | NOT NULL |
+| `balance_after_cents` | INTEGER | NOT NULL |
 | `bet_id` | INTEGER | FK→bets.id |
 | `slip_id` | INTEGER | FK→bet_slips.id |
 | `note` | TEXT | — |
@@ -2251,7 +2155,7 @@ live-real；demoted 可再升（唯一回梯口=重新注册走 L2 人审）、r
 | --- | --- | --- |
 | `id` | INTEGER | PK |
 | `bet_id` | INTEGER | NOT NULL，FK→bets.id |
-| `fixture_id` | INTEGER | NOT NULL，FK→fixtures.id |
+| `fixture_id` | INTEGER | NOT NULL |
 | `market_code` | TEXT | NOT NULL |
 | `selection_code` | TEXT | NOT NULL |
 | `taken_odds` | REAL | NOT NULL |
@@ -2290,7 +2194,7 @@ live-real；demoted 可再升（唯一回梯口=重新注册走 L2 人审）、r
 | --- | --- | --- |
 | `id` | INTEGER | PK |
 | `business_date` | TEXT | NOT NULL |
-| `fixture_id` | INTEGER | NOT NULL，FK→fixtures.id |
+| `fixture_id` | INTEGER | NOT NULL |
 | `anchor_label` | TEXT | NOT NULL |
 | `cutoff_at` | TEXT | NOT NULL |
 | `source` | TEXT | NOT NULL |
@@ -2415,7 +2319,7 @@ append-only 触发器：`contraction_clock_readings_no_delete`、`contraction_cl
 | `model` | TEXT | NOT NULL |
 | `prompt_tokens` | INTEGER | NOT NULL |
 | `completion_tokens` | INTEGER | NOT NULL |
-| `cost_cny` | REAL | NOT NULL |
+| `cost_cents` | INTEGER | NOT NULL |
 | `ts` | TEXT | NOT NULL |
 
 append-only 触发器：`llm_proposal_costs_no_delete`、`llm_proposal_costs_no_update`
@@ -2426,7 +2330,7 @@ append-only 触发器：`llm_proposal_costs_no_delete`、`llm_proposal_costs_no_
 
 | 列 | 类型 | 约束 |
 | --- | --- | --- |
-| `face` | TEXT | PK |
+| `face` | TEXT | PK，NOT NULL |
 | `updated_at` | TEXT | NOT NULL |
 | `stats` | TEXT | NOT NULL |
 
@@ -2462,22 +2366,6 @@ append-only 触发器：`exploration_clock_anchor_no_delete`、`exploration_cloc
 
 append-only 触发器：`rescan_signal_events_no_delete`、`rescan_signal_events_no_update`
 <!-- schema-doc:END:table:rescan_signal_events -->
-
-<!-- schema-doc:BEGIN:table:rag_embeddings -->
-#### `rag_embeddings`
-
-| 列 | 类型 | 约束 |
-| --- | --- | --- |
-| `namespace` | TEXT | PK，NOT NULL |
-| `item_id` | TEXT | PK，NOT NULL |
-| `model_id` | TEXT | PK，NOT NULL |
-| `dim` | INTEGER | NOT NULL |
-| `vec` | TEXT | NOT NULL |
-| `content_hash` | TEXT | NOT NULL |
-| `embedded_at` | TEXT | NOT NULL |
-
-唯一键 `UNIQUE(`namespace`, `item_id`, `model_id`)`
-<!-- schema-doc:END:table:rag_embeddings -->
 
 <!-- schema-doc:BEGIN:table:shadow_retrain_events -->
 #### `shadow_retrain_events`
@@ -2575,7 +2463,7 @@ vision-build 票 08（v52）：收缩双钟两账——五级反向金丝雀（L
 
 | 列 | 类型 | 约束 |
 | --- | --- | --- |
-| `code` | TEXT | PK |
+| `code` | TEXT | PK，NOT NULL |
 | `name` | TEXT | NOT NULL |
 | `kind` | TEXT | NOT NULL |
 
@@ -2586,9 +2474,8 @@ vision-build 票 08（v52）：收缩双钟两账——五级反向金丝雀（L
 
 | 列 | 类型 | 约束 |
 | --- | --- | --- |
-| `id` | INTEGER | PK |
-| `market_code` | TEXT | NOT NULL，FK→markets.code |
-| `code` | TEXT | NOT NULL |
+| `market_code` | TEXT | PK，NOT NULL，FK→markets.code |
+| `code` | TEXT | PK，NOT NULL |
 | `label` | TEXT | NOT NULL |
 
 唯一键 `UNIQUE(`market_code`, `code`)`
@@ -2610,3 +2497,566 @@ vision-build 票 08（v52）：收缩双钟两账——五级反向金丝雀（L
 
 append-only 触发器：`propline_verified_binds_no_delete`、`propline_verified_binds_no_update`
 <!-- schema-doc:END:table:propline_verified_binds -->
+
+## 五域 Schema v2 统一目录与参考表
+
+<!-- schema-doc:BEGIN:table:backtest_folds -->
+#### `backtest_folds`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `id` | INTEGER | PK |
+| `run_id` | INTEGER | NOT NULL，FK→backtest_runs.id |
+| `competition` | TEXT | NOT NULL |
+| `week_key` | TEXT | NOT NULL |
+| `status` | TEXT | NOT NULL |
+| `cutoff` | TEXT | NOT NULL |
+| `train_window_start` | TEXT | — |
+| `train_window_end` | TEXT | — |
+| `n_train` | INTEGER | NOT NULL |
+| `data_fingerprint` | TEXT | — |
+| `model_fingerprint` | TEXT | — |
+| `feature_version` | TEXT | NOT NULL |
+| `label_version` | TEXT | NOT NULL |
+| `input_versions` | TEXT | NOT NULL |
+| `members_sha256` | TEXT | NOT NULL |
+| `members_ref` | TEXT | NOT NULL |
+| `reason` | TEXT | — |
+| `created_at` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`run_id`, `competition`, `week_key`)`
+
+append-only 触发器：`backtest_folds_no_delete`、`backtest_folds_no_update`
+<!-- schema-doc:END:table:backtest_folds -->
+
+<!-- schema-doc:BEGIN:table:bronze_sid_backfill -->
+#### `bronze_sid_backfill`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `provider` | TEXT | PK，NOT NULL |
+| `dataset` | TEXT | PK，NOT NULL |
+| `sids` | INTEGER | NOT NULL |
+| `anchor` | TEXT | NOT NULL |
+| `backfilled_at` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`provider`, `dataset`)`
+<!-- schema-doc:END:table:bronze_sid_backfill -->
+
+<!-- schema-doc:BEGIN:table:bronze_sids -->
+#### `bronze_sids`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `provider` | TEXT | PK，NOT NULL |
+| `dataset` | TEXT | PK，NOT NULL |
+| `sid` | TEXT | PK，NOT NULL |
+| `parser_version` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`provider`, `dataset`, `sid`)`
+<!-- schema-doc:END:table:bronze_sids -->
+
+<!-- schema-doc:BEGIN:table:corrupt_archive_quarantine -->
+#### `corrupt_archive_quarantine`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `id` | INTEGER | PK |
+| `layer` | TEXT | NOT NULL |
+| `provider` | TEXT | NOT NULL |
+| `dataset` | TEXT | NOT NULL |
+| `artifact_key` | TEXT | NOT NULL |
+| `original_path` | TEXT | NOT NULL |
+| `quarantine_path` | TEXT | NOT NULL |
+| `byte_size` | INTEGER | NOT NULL |
+| `intact_rows` | INTEGER | NOT NULL，DEFAULT 0 |
+| `replayed_rows` | INTEGER | NOT NULL，DEFAULT 0 |
+| `reason` | TEXT | NOT NULL |
+| `quarantined_at` | TEXT | NOT NULL |
+<!-- schema-doc:END:table:corrupt_archive_quarantine -->
+
+<!-- schema-doc:BEGIN:table:dataset_watermarks -->
+#### `dataset_watermarks`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `job_key` | TEXT | PK，NOT NULL |
+| `last_started_at` | TEXT | — |
+| `last_succeeded_at` | TEXT | — |
+| `last_status` | TEXT | NOT NULL，DEFAULT 'never' |
+| `last_error` | TEXT | — |
+| `missed_runs` | INTEGER | NOT NULL，DEFAULT 0 |
+| `updated_at` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`job_key`)`
+<!-- schema-doc:END:table:dataset_watermarks -->
+
+<!-- schema-doc:BEGIN:table:decade_derive_state -->
+#### `decade_derive_state`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `face` | TEXT | PK，NOT NULL |
+| `rebuilt_at` | TEXT | NOT NULL |
+| `stats` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`face`)`
+<!-- schema-doc:END:table:decade_derive_state -->
+
+<!-- schema-doc:BEGIN:table:decade_match_context -->
+#### `decade_match_context`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `sid` | TEXT | PK，NOT NULL |
+| `league` | TEXT | NOT NULL |
+| `season` | TEXT | NOT NULL |
+| `kickoff` | TEXT | NOT NULL |
+| `stage` | TEXT | NOT NULL |
+| `home_team` | TEXT | NOT NULL |
+| `away_team` | TEXT | NOT NULL |
+| `cup_phase` | TEXT | — |
+| `round_index` | INTEGER | — |
+| `rounds_in_group` | INTEGER | — |
+| `n_teams` | INTEGER | — |
+| `scope_flag` | TEXT | — |
+| `home_pts_pre` | INTEGER | — |
+| `home_pts_home_pre` | INTEGER | — |
+| `home_pts_away_pre` | INTEGER | — |
+| `home_played_pre` | INTEGER | — |
+| `home_gf_pre` | INTEGER | — |
+| `home_ga_pre` | INTEGER | — |
+| `home_rank_pre` | INTEGER | — |
+| `home_tie_flag` | INTEGER | — |
+| `away_pts_pre` | INTEGER | — |
+| `away_pts_home_pre` | INTEGER | — |
+| `away_pts_away_pre` | INTEGER | — |
+| `away_played_pre` | INTEGER | — |
+| `away_gf_pre` | INTEGER | — |
+| `away_ga_pre` | INTEGER | — |
+| `away_rank_pre` | INTEGER | — |
+| `away_tie_flag` | INTEGER | — |
+| `home_title_gap` | INTEGER | — |
+| `home_bottom_gap` | INTEGER | — |
+| `home_rank_from_bottom` | INTEGER | — |
+| `home_title_race` | INTEGER | — |
+| `home_relegation_fight` | INTEGER | — |
+| `away_title_gap` | INTEGER | — |
+| `away_bottom_gap` | INTEGER | — |
+| `away_rank_from_bottom` | INTEGER | — |
+| `away_title_race` | INTEGER | — |
+| `away_relegation_fight` | INTEGER | — |
+| `pit_max_info_kickoff` | TEXT | — |
+| `rebuilt_at` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`sid`)`
+<!-- schema-doc:END:table:decade_match_context -->
+
+<!-- schema-doc:BEGIN:table:decade_team_schedule -->
+#### `decade_team_schedule`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `sid` | TEXT | PK，NOT NULL |
+| `side` | TEXT | PK，NOT NULL |
+| `team` | TEXT | NOT NULL |
+| `kickoff` | TEXT | NOT NULL |
+| `league` | TEXT | NOT NULL |
+| `season` | TEXT | NOT NULL |
+| `stage` | TEXT | NOT NULL |
+| `matches_prev_7d` | INTEGER | NOT NULL |
+| `matches_prev_14d` | INTEGER | NOT NULL |
+| `matches_prev_21d` | INTEGER | NOT NULL |
+| `days_since_prev` | REAL | — |
+| `next_days_gap` | REAL | — |
+| `next_league` | TEXT | — |
+| `next_stage` | TEXT | — |
+| `next_cup_phase` | TEXT | — |
+| `next_side` | TEXT | — |
+| `next_opponent` | TEXT | — |
+| `next_opponent_elo_now` | REAL | — |
+| `next_pairing_pit_safe` | INTEGER | — |
+| `nextlg_days_gap` | REAL | — |
+| `nextlg_opponent` | TEXT | — |
+| `nextlg_side` | TEXT | — |
+| `nextlg_opponent_rank_now` | INTEGER | — |
+| `nextlg_opponent_elo_now` | REAL | — |
+| `elo_now` | REAL | — |
+| `pit_max_info_kickoff` | TEXT | — |
+| `rebuilt_at` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`sid`, `side`)`
+<!-- schema-doc:END:table:decade_team_schedule -->
+
+<!-- schema-doc:BEGIN:table:guardian_request_days -->
+#### `guardian_request_days`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `day` | TEXT | PK，NOT NULL |
+| `requests` | INTEGER | NOT NULL，DEFAULT 0 |
+
+唯一键 `UNIQUE(`day`)`
+<!-- schema-doc:END:table:guardian_request_days -->
+
+<!-- schema-doc:BEGIN:table:guardian_sync_state -->
+#### `guardian_sync_state`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `id` | INTEGER | PK |
+| `phase` | TEXT | NOT NULL，DEFAULT 'backfill' |
+| `from_date` | TEXT | NOT NULL，DEFAULT '1999-01-01' |
+| `to_date` | TEXT | NOT NULL，DEFAULT '' |
+| `page` | INTEGER | NOT NULL，DEFAULT 1 |
+| `last_completed_date` | TEXT | — |
+| `total_articles` | INTEGER | NOT NULL，DEFAULT 0 |
+| `boundary` | TEXT | — |
+| `updated_at` | TEXT | NOT NULL |
+<!-- schema-doc:END:table:guardian_sync_state -->
+
+<!-- schema-doc:BEGIN:table:jc_backfill_days -->
+#### `jc_backfill_days`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `day` | TEXT | PK，NOT NULL |
+| `status` | TEXT | NOT NULL |
+| `recorded_at` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`day`)`
+<!-- schema-doc:END:table:jc_backfill_days -->
+
+<!-- schema-doc:BEGIN:table:jc_identity_adjudications -->
+#### `jc_identity_adjudications`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `id` | INTEGER | PK |
+| `subject` | TEXT | NOT NULL |
+| `kind` | TEXT | NOT NULL |
+| `decision` | TEXT | NOT NULL |
+| `sid` | TEXT | — |
+| `reason` | TEXT | NOT NULL |
+| `evidence_ref` | TEXT | NOT NULL |
+| `decided_by` | TEXT | NOT NULL |
+| `decided_at` | TEXT | NOT NULL |
+| `supersedes` | INTEGER | FK→jc_identity_adjudications.id |
+
+append-only 触发器：`jc_identity_adjudications_no_delete`、`jc_identity_adjudications_no_update`
+<!-- schema-doc:END:table:jc_identity_adjudications -->
+
+<!-- schema-doc:BEGIN:table:jc_shift_matches -->
+#### `jc_shift_matches`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `match_id` | TEXT | PK，NOT NULL |
+| `league` | TEXT | NOT NULL，DEFAULT '' |
+| `home` | TEXT | NOT NULL，DEFAULT '' |
+| `away` | TEXT | NOT NULL，DEFAULT '' |
+| `kickoff_utc` | TEXT | — |
+| `first_seen_at` | TEXT | NOT NULL |
+| `last_seen_at` | TEXT | — |
+| `beats` | INTEGER | NOT NULL，DEFAULT 0 |
+| `finalized` | INTEGER | NOT NULL，DEFAULT 0 |
+| `code` | TEXT | — |
+| `settled` | INTEGER | NOT NULL，DEFAULT 0 |
+| `settle_tries` | INTEGER | NOT NULL，DEFAULT 0 |
+
+唯一键 `UNIQUE(`match_id`)`
+<!-- schema-doc:END:table:jc_shift_matches -->
+
+<!-- schema-doc:BEGIN:table:jc_srct_catalog -->
+#### `jc_srct_catalog`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `jc_match_id` | TEXT | PK，NOT NULL |
+| `sid` | TEXT | — |
+| `league_jc` | TEXT | NOT NULL |
+| `league_srct` | TEXT | NOT NULL |
+| `season` | TEXT | NOT NULL |
+| `home_jc` | TEXT | NOT NULL |
+| `away_jc` | TEXT | NOT NULL |
+| `home_srct` | TEXT | — |
+| `away_srct` | TEXT | — |
+| `last_change_date` | TEXT | NOT NULL |
+| `kickoff_date` | TEXT | — |
+| `method` | TEXT | — |
+| `tier` | TEXT | — |
+| `status` | TEXT | NOT NULL |
+| `cause` | TEXT | — |
+| `score_check` | TEXT | — |
+| `strict` | INTEGER | — |
+| `meta` | TEXT | NOT NULL |
+| `built_at` | TEXT | NOT NULL |
+| `confirmed_at` | TEXT | — |
+
+唯一键 `UNIQUE(`jc_match_id`)`
+<!-- schema-doc:END:table:jc_srct_catalog -->
+
+<!-- schema-doc:BEGIN:table:jc_srct_catalog_state -->
+#### `jc_srct_catalog_state`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `id` | INTEGER | PK |
+| `input_fingerprint` | TEXT | NOT NULL |
+| `last_run_at` | TEXT | NOT NULL |
+| `last_build_at` | TEXT | NOT NULL |
+| `stats` | TEXT | NOT NULL |
+<!-- schema-doc:END:table:jc_srct_catalog_state -->
+
+<!-- schema-doc:BEGIN:table:jc_srct_catalog_variants -->
+#### `jc_srct_catalog_variants`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `jc_team_id` | INTEGER | PK，NOT NULL |
+| `jc_name` | TEXT | PK，NOT NULL |
+| `srct_name` | TEXT | PK，NOT NULL |
+| `via_methods` | TEXT | NOT NULL |
+| `built_at` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`jc_team_id`, `jc_name`, `srct_name`)`
+<!-- schema-doc:END:table:jc_srct_catalog_variants -->
+
+<!-- schema-doc:BEGIN:table:jc_srct_manual_variants -->
+#### `jc_srct_manual_variants`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `id` | INTEGER | PK |
+| `jc_name` | TEXT | NOT NULL |
+| `srct_name` | TEXT | NOT NULL |
+| `evidence_ref` | TEXT | NOT NULL |
+| `decided_by` | TEXT | NOT NULL |
+| `decided_at` | TEXT | NOT NULL |
+| `note` | TEXT | — |
+
+唯一键 `UNIQUE(`jc_name`, `srct_name`)`
+
+append-only 触发器：`jc_srct_manual_variants_no_delete`、`jc_srct_manual_variants_no_update`
+<!-- schema-doc:END:table:jc_srct_manual_variants -->
+
+<!-- schema-doc:BEGIN:table:lottery_gov_beats -->
+#### `lottery_gov_beats`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `beat_date` | TEXT | PK，NOT NULL |
+| `observed_at` | TEXT | NOT NULL |
+| `requests` | INTEGER | NOT NULL |
+| `status` | TEXT | NOT NULL |
+| `new_entries` | INTEGER | NOT NULL |
+| `total_entries` | INTEGER | NOT NULL |
+| `updated_at` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`beat_date`)`
+<!-- schema-doc:END:table:lottery_gov_beats -->
+
+<!-- schema-doc:BEGIN:table:lottery_gov_entries -->
+#### `lottery_gov_entries`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `entry_key` | TEXT | PK，NOT NULL |
+| `title` | TEXT | NOT NULL |
+| `publish_date` | TEXT | — |
+| `first_seen_at` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`entry_key`)`
+<!-- schema-doc:END:table:lottery_gov_entries -->
+
+<!-- schema-doc:BEGIN:table:news_pit_beats -->
+#### `news_pit_beats`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `beat_date` | TEXT | PK，NOT NULL |
+| `observed_at` | TEXT | NOT NULL |
+| `window_from` | TEXT | NOT NULL |
+| `window_to` | TEXT | NOT NULL |
+| `pages` | INTEGER | NOT NULL |
+| `requests` | INTEGER | NOT NULL |
+| `articles` | INTEGER | NOT NULL |
+| `status` | TEXT | NOT NULL |
+| `updated_at` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`beat_date`)`
+<!-- schema-doc:END:table:news_pit_beats -->
+
+<!-- schema-doc:BEGIN:table:news_pit_state -->
+#### `news_pit_state`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `id` | INTEGER | PK |
+| `window_from` | TEXT | NOT NULL，DEFAULT '' |
+| `page` | INTEGER | NOT NULL，DEFAULT 1 |
+| `last_full_day` | TEXT | — |
+| `total_articles` | INTEGER | NOT NULL，DEFAULT 0 |
+| `updated_at` | TEXT | NOT NULL |
+<!-- schema-doc:END:table:news_pit_state -->
+
+<!-- schema-doc:BEGIN:table:raw_artifacts -->
+#### `raw_artifacts`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `provider` | TEXT | PK，NOT NULL |
+| `dataset` | TEXT | PK，NOT NULL |
+| `key` | TEXT | PK，NOT NULL |
+| `sha256` | TEXT | NOT NULL |
+| `path` | TEXT | NOT NULL |
+| `byte_size` | INTEGER | NOT NULL |
+| `fetched_at` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`provider`, `dataset`, `key`)`
+<!-- schema-doc:END:table:raw_artifacts -->
+
+<!-- schema-doc:BEGIN:table:srct_day_status -->
+#### `srct_day_status`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `date` | TEXT | PK，NOT NULL |
+| `status` | TEXT | NOT NULL |
+| `recorded_at` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`date`)`
+<!-- schema-doc:END:table:srct_day_status -->
+
+<!-- schema-doc:BEGIN:table:srct_deep_backfill_days -->
+#### `srct_deep_backfill_days`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `day` | TEXT | PK，NOT NULL |
+| `endpoints` | TEXT | NOT NULL |
+| `recorded_at` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`day`)`
+<!-- schema-doc:END:table:srct_deep_backfill_days -->
+
+<!-- schema-doc:BEGIN:table:srct_live_sid_partitions -->
+#### `srct_live_sid_partitions`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `sid` | TEXT | PK，NOT NULL |
+| `season` | TEXT | NOT NULL |
+| `competition` | TEXT | NOT NULL |
+| `emitted_at` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`sid`)`
+<!-- schema-doc:END:table:srct_live_sid_partitions -->
+
+<!-- schema-doc:BEGIN:table:srct_night_summaries -->
+#### `srct_night_summaries`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `id` | INTEGER | PK |
+| `night_date` | TEXT | NOT NULL |
+| `started_at` | TEXT | NOT NULL |
+| `ended_at` | TEXT | NOT NULL |
+| `stop_reason` | TEXT | NOT NULL |
+| `dates_attempted` | INTEGER | NOT NULL |
+| `dates_done` | INTEGER | NOT NULL |
+| `dates_not_found` | INTEGER | NOT NULL |
+| `pending_before` | INTEGER | NOT NULL |
+| `pending_after` | INTEGER | NOT NULL |
+| `requests` | INTEGER | NOT NULL |
+| `raw_new` | INTEGER | NOT NULL |
+| `parsed_ok` | INTEGER | NOT NULL |
+| `bronze_repaired` | INTEGER | NOT NULL |
+| `xg_matches` | INTEGER | NOT NULL |
+| `parse_failed_count` | INTEGER | NOT NULL |
+| `failed_count` | INTEGER | NOT NULL |
+| `failed_json` | TEXT | NOT NULL |
+| `budget_cap` | INTEGER | NOT NULL |
+<!-- schema-doc:END:table:srct_night_summaries -->
+
+<!-- schema-doc:BEGIN:table:srct_remat_lock -->
+#### `srct_remat_lock`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `id` | INTEGER | PK |
+| `holder_pid` | INTEGER | NOT NULL |
+| `started_at` | TEXT | NOT NULL |
+| `run_token` | TEXT | — |
+<!-- schema-doc:END:table:srct_remat_lock -->
+
+<!-- schema-doc:BEGIN:table:srct_remat_lock_takeovers -->
+#### `srct_remat_lock_takeovers`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `id` | INTEGER | PK |
+| `taken_at` | TEXT | NOT NULL |
+| `new_holder_pid` | INTEGER | NOT NULL |
+| `new_holder_run_token` | TEXT | — |
+| `old_holder_pid` | INTEGER | — |
+| `old_started_at` | TEXT | — |
+| `old_run_token` | TEXT | — |
+| `reason` | TEXT | NOT NULL |
+<!-- schema-doc:END:table:srct_remat_lock_takeovers -->
+
+<!-- schema-doc:BEGIN:table:srct_remat_state -->
+#### `srct_remat_state`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `id` | INTEGER | PK |
+| `watermark` | TEXT | NOT NULL |
+| `last_rowid` | INTEGER | NOT NULL |
+| `bronze_sid_counts` | TEXT | NOT NULL |
+| `updated_at` | TEXT | NOT NULL |
+| `pending_repairs` | TEXT | NOT NULL，DEFAULT '[]' |
+| `repair_seq` | INTEGER | NOT NULL，DEFAULT 0 |
+<!-- schema-doc:END:table:srct_remat_state -->
+
+<!-- schema-doc:BEGIN:table:srct_season_depth -->
+#### `srct_season_depth`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `season` | TEXT | PK，NOT NULL |
+| `depth` | TEXT | NOT NULL |
+| `probed_at` | TEXT | NOT NULL |
+
+唯一键 `UNIQUE(`season`)`
+<!-- schema-doc:END:table:srct_season_depth -->
+
+<!-- schema-doc:BEGIN:table:srct_season_probe_months -->
+#### `srct_season_probe_months`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `season` | TEXT | PK，NOT NULL |
+| `month` | TEXT | PK，NOT NULL |
+
+唯一键 `UNIQUE(`season`, `month`)`
+<!-- schema-doc:END:table:srct_season_probe_months -->
+
+<!-- schema-doc:BEGIN:table:srct_shift_matches -->
+#### `srct_shift_matches`
+
+| 列 | 类型 | 约束 |
+| --- | --- | --- |
+| `sid` | TEXT | PK，NOT NULL |
+| `league` | TEXT | NOT NULL，DEFAULT '' |
+| `home` | TEXT | NOT NULL，DEFAULT '' |
+| `away` | TEXT | NOT NULL，DEFAULT '' |
+| `kickoff_utc` | TEXT | — |
+| `in_scope` | INTEGER | NOT NULL，DEFAULT 0 |
+| `capture_reason` | TEXT | NOT NULL，DEFAULT '' |
+| `first_seen_at` | TEXT | NOT NULL |
+| `beats` | INTEGER | NOT NULL，DEFAULT 0 |
+| `last_beat_at` | TEXT | — |
+
+唯一键 `UNIQUE(`sid`)`
+<!-- schema-doc:END:table:srct_shift_matches -->

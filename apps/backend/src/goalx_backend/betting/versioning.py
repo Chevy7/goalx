@@ -31,6 +31,7 @@ from typing import Literal
 from goalx_backend.data.pit import utc_time
 from goalx_backend.data.sale_clock import BEIJING
 from goalx_backend.db import atomic, utc_now_iso
+from goalx_backend.errors import GoalxError
 
 
 class StrategyState(StrEnum):
@@ -86,12 +87,18 @@ def transition_allowed(from_state: StrategyState, to_state: StrategyState) -> bo
     return (from_state, to_state) in _ALLOWED_TRANSITIONS
 
 
-class InvalidTransition(ValueError):
+class VersionInvalidTransitionError(GoalxError, ValueError):
     """非法状态转移（谓词拒绝；转移零写入）。"""
 
 
-class UnknownVersion(LookupError):
+InvalidTransition = VersionInvalidTransitionError
+
+
+class UnknownVersion(GoalxError, LookupError):
     """操作不存在的版本 id。"""
+
+    default_error_code = "UNKNOWN_VERSION"
+    default_http_status = 404
 
 
 def register_version(
@@ -451,8 +458,9 @@ def bankroll_history(
     """账户水位序列：初始资金 + 逐笔已结算 paper P&L 累计（升序）。"""
     rows = conn.execute(
         """
-        SELECT profit FROM bets
-        WHERE mode = 'paper' AND profit IS NOT NULL AND settled_at IS NOT NULL
+        SELECT ROUND(profit_cents / 100.0, 2) AS profit FROM bets
+        WHERE mode = 'paper' AND profit_cents IS NOT NULL
+          AND settled_at IS NOT NULL
           AND price_source IS NOT 'manual_research'
           AND cancelled_at IS NULL
         ORDER BY settled_at, id
@@ -844,11 +852,15 @@ def list_strategy_lifecycles(
                 SUM(
                     CASE WHEN settled_at IS NOT NULL THEN 1 ELSE 0 END
                 ) AS settled_n,
-                SUM(
-                    CASE
-                        WHEN settled_at IS NOT NULL THEN COALESCE(profit, 0.0)
-                        ELSE 0.0
-                    END
+                ROUND(
+                    SUM(
+                        CASE
+                            WHEN settled_at IS NOT NULL
+                            THEN COALESCE(profit_cents, 0)
+                            ELSE 0
+                        END
+                    ) / 100.0,
+                    2
                 ) AS profit_settled,
                 SUM(
                     CASE

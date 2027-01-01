@@ -23,6 +23,7 @@ from goalx_backend.data.ingest.guardian_silver import (
     Extractor,
     parse_extraction,
 )
+from goalx_backend.errors import GoalxError
 from goalx_backend.llm.client import (
     LlmBudgetExceeded,
     LlmKeyMissing,
@@ -61,8 +62,10 @@ _SYSTEM_PROMPT = (
 )
 
 
-class ContentFiltered(RuntimeError):
+class ContentFiltered(GoalxError, RuntimeError):
     """供应商内容过滤拦截（[1301]；真树实测个别博彩相关稿件触发）。"""
+
+    default_http_status = 422
 
 
 def make_extractor(conn: sqlite3.Connection, settings: Settings) -> Extractor:

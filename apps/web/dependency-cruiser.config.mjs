@@ -10,7 +10,8 @@ const approvedPeerFeatureDependencies = {
 	betting: [],
 	desk: ["betting"],
 	evidence: [],
-	ops: [],
+	lab: [],
+	ops: ["pool"],
 	pool: [],
 };
 

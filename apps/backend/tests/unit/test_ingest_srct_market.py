@@ -29,9 +29,9 @@ from goalx_backend.data.ingest import srct, srct_market, srct_odds, srct_remat
 @pytest.fixture(autouse=True)
 def _wide_rate_window(monkeypatch: pytest.MonkeyPatch) -> None:
     """放宽滑窗硬顶（noop sleeper 下 20/min 忙转，同族先例）。"""
-    from limits import RateLimitItemPerMinute
+    from goalx_backend.rate_limit import RateSpec
 
-    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateLimitItemPerMinute(10**6))
+    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateSpec.per_minute(10**6))
 
 
 def _day_page(sid: str, label: str) -> bytes:

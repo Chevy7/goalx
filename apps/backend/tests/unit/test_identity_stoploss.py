@@ -557,9 +557,15 @@ def test_baseline_recheck_flags_hash_drift(tmp_path, monkeypatch, db) -> None:
 
 
 def _research_with_bridge() -> sqlite3.Connection:
+    from apps.backend.tests.conftest import seed_retired_archive_tables
+
     from goalx_backend import db as db_mod
 
     rconn = db_mod.connect_research(":memory:")
+    seed_retired_archive_tables(
+        rconn,
+        ("jc_srct_identity", "jc_srct_identity_state", "jc_srct_name_variants"),
+    )
     rconn.execute(
         """
         INSERT INTO jc_srct_identity (

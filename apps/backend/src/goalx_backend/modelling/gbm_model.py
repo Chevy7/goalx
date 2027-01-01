@@ -26,15 +26,26 @@ from __future__ import annotations
 # lightgbm 存根不全
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportUnknownParameterType=false
 import hashlib
+import importlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
-import lightgbm as lgb
 import numpy as np
 
 from goalx_backend.data.jc_hhad_features import JC_HHAD_FEATURE_KEYS
 from goalx_backend.markets import SELECTIONS
+
+
+def _load_lightgbm() -> Any:  # noqa: ANN401 - optional research module
+    """Load optional research dependency ``lightgbm`` lazily."""
+    try:
+        return importlib.import_module("lightgbm")
+    except ModuleNotFoundError as exc:
+        raise RuntimeError(
+            "lightgbm is optional; run `uv sync --group research`"
+        ) from exc
+
 
 GBM_SEED = 20261015
 _GBM_EPS = 1e-7
@@ -226,6 +237,7 @@ def fit_gbm_model(
     """
     if len(samples) < MIN_GBM_SAMPLES:
         raise ValueError(f"GBM 训练样本不足（{len(samples)}<{MIN_GBM_SAMPLES}）")
+    lgb = _load_lightgbm()
     names = tuple(feature_names)
     matrix, labels = _to_matrix(samples, names)
     dataset = lgb.Dataset(matrix, label=labels, feature_name=list(names))
@@ -301,6 +313,7 @@ def tune_gbm_model(
     n = len(samples)
     if n < GBM_TUNING_MIN_POOL:
         return None
+    lgb = _load_lightgbm()
     matrix, labels = _to_matrix(samples, tuple(feature_names))
     cut = n - max(MIN_GBM_SAMPLES, int(n * GBM_TUNING_VAL_FRACTION))
     train = lgb.Dataset(matrix[:cut], label=labels[:cut])

@@ -27,12 +27,12 @@ import duckdb
 from goalx_backend.data import identity_exclusions as ix_store
 from goalx_backend.data import jc_srct_identity as jsi
 from goalx_backend.data import quote_evidence
+from goalx_backend.data import team_aliases as team_align
 from goalx_backend.data.ingest.jc import JC_PROVIDER
 from goalx_backend.data.ingest.jc_silver import SP_EVENT_DATASET
 from goalx_backend.data.jc_srct_identity import JC_SP_DATASET
 from goalx_backend.data.pool import PoolListedPair, PoolOrders
 from goalx_backend.db import table_exists, utc_now_iso
-from goalx_backend.modelling import team_align
 
 #: 审计冻结口径（audit-official L93「45 次观测、135 条 propline:pinnacle
 #: 价格」）；修复部署前哨兵仍在采，超出部分=新增增量，逐项列账。

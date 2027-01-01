@@ -298,6 +298,60 @@ class FotmobCollectStats:
     failed: dict[str, str] = field(default_factory=dict)
 
 
+def parse_daily_schedule(body: bytes) -> list[dict[str, str]]:
+    """Parse FotMob daily ``matches?date=YYYYMMDD`` JSON into flat schedule items."""
+    decoded = json.loads(body.decode("utf-8-sig"))
+    if not isinstance(decoded, dict):
+        return []
+    out: list[dict[str, str]] = []
+    for league in _as_list(decoded.get("leagues")):
+        lg = _as_dict(league)
+        for raw_match in _as_list(lg.get("matches")):
+            m = _as_dict(raw_match)
+            mid = _first_present(m, "id", "matchId")
+            home = _as_dict(m.get("home"))
+            away = _as_dict(m.get("away"))
+            status = _as_dict(m.get("status"))
+            h_name = str(_first_present(home, "name", "longName") or "").strip()
+            a_name = str(_first_present(away, "name", "longName") or "").strip()
+            ko = str(
+                _first_present(status, "utcTime")
+                or _first_present(m, "timeUTC", "kickoff_utc")
+                or ""
+            ).strip()
+            if mid is not None and h_name and a_name and ko:
+                out.append(
+                    {
+                        "id": str(mid),
+                        "home_name": h_name,
+                        "away_name": a_name,
+                        "kickoff_utc": ko,
+                    }
+                )
+    return out
+
+
+def fetch_daily_schedule(
+    client: httpx.Client,
+    settings: Settings,
+    date_yyyymmdd: str,
+) -> list[dict[str, str]]:
+    """Fetch FotMob daily public schedule summary for auto-linking."""
+    if not settings.fotmob_enabled:
+        return []
+    base = settings.fotmob_base_url.rstrip("/")
+    resp = client.get(
+        f"{base}/matches",
+        params={"date": date_yyyymmdd},
+        timeout=15.0,
+    )
+    if resp.status_code in _RATE_LIMIT_STATUSES:
+        logger.warning("fotmob schedule rate limited ({})", resp.status_code)
+        return []
+    resp.raise_for_status()
+    return parse_daily_schedule(resp.content)
+
+
 def collect_match_details(  # noqa: PLR0913 - transport, clock and independent identity inputs
     store: CorpusStore,
     settings: Settings,

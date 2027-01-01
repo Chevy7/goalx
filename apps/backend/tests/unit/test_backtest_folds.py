@@ -219,6 +219,7 @@ def _assert_versions(fold: dict[str, Any]) -> None:
         "srct/fixture_universe": None
     }  # 夹具无 silver 层
     assert inputs["feature_version"] == fold["feature_version"]
+    pytest.importorskip("lightgbm")
     assert inputs["implementation"]["lightgbm"]
     assert "build_publications" not in inputs  # 没读的输入不挂空键
 
@@ -627,6 +628,7 @@ def test_model_fingerprint_separates_config_from_data(gold_env) -> None:
 
 def test_gbm_folds_track_sample_members_not_walk_pool(gold_env) -> None:
     """GBM 线折成员=实际进样本的行（无公平基准的行不在）；训练窗尾=实际最大比赛日。"""
+    pytest.importorskip("lightgbm")
     rows = league_rows(6)
     rows[3] = _row(  # W32 一场无收盘价：进 DC 训练池，但不是 GBM 样本
         str(rows[3]["sid"]),

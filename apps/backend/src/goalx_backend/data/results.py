@@ -1,4 +1,4 @@
-"""事实域仓储：DrawResult、历史回测底座（hist_matches）与 CostLedger。"""
+"""事实域仓储：DrawResult、历史回测底座（hist_matches Parquet）与 CostLedger。"""
 
 from __future__ import annotations
 
@@ -6,11 +6,209 @@ import json
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from goalx_backend.db import atomic, table_exists, utc_now_iso
-from goalx_backend.migrations import HIST_EXTENDED_COLUMNS, HIST_PERBOOK_AH_COLUMNS
 from goalx_backend.models import DrawResultInput
+from goalx_backend.money import cents_to_yuan, yuan_to_cents
+from goalx_backend.storage_layout import infer_domain_layout
+
+HIST_EXTENDED_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("avg_ou_over", "REAL"),
+    ("avg_ou_under", "REAL"),
+    ("avgc_ou_over", "REAL"),
+    ("avgc_ou_under", "REAL"),
+    ("ah_line", "REAL"),
+    ("avg_ah_home", "REAL"),
+    ("avg_ah_away", "REAL"),
+    ("ahc_line", "REAL"),
+    ("avgc_ah_home", "REAL"),
+    ("avgc_ah_away", "REAL"),
+    ("hthg", "INTEGER"),
+    ("htag", "INTEGER"),
+    ("htr", "TEXT"),
+    ("referee", "TEXT"),
+    ("shots_home", "INTEGER"),
+    ("shots_away", "INTEGER"),
+    ("shots_on_target_home", "INTEGER"),
+    ("shots_on_target_away", "INTEGER"),
+    ("corners_home", "INTEGER"),
+    ("corners_away", "INTEGER"),
+    ("fouls_home", "INTEGER"),
+    ("fouls_away", "INTEGER"),
+    ("yellow_home", "INTEGER"),
+    ("yellow_away", "INTEGER"),
+    ("red_home", "INTEGER"),
+    ("red_away", "INTEGER"),
+)
+
+HIST_PERBOOK_AH_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("pinn_ah_home", "REAL"),
+    ("pinn_ah_away", "REAL"),
+    ("pinn_ahc_home", "REAL"),
+    ("pinn_ahc_away", "REAL"),
+    ("b365_ah_home", "REAL"),
+    ("b365_ah_away", "REAL"),
+    ("b365_ahc_home", "REAL"),
+    ("b365_ahc_away", "REAL"),
+    ("max_ah_home", "REAL"),
+    ("max_ah_away", "REAL"),
+    ("max_ahc_home", "REAL"),
+    ("max_ahc_away", "REAL"),
+    ("bfe_ah_home", "REAL"),
+    ("bfe_ah_away", "REAL"),
+    ("bfe_ahc_home", "REAL"),
+    ("bfe_ahc_away", "REAL"),
+)
+
+_HIST_REQUIRED: tuple[str, ...] = (
+    "competition",
+    "season",
+    "match_date",
+    "home_team",
+    "away_team",
+    "fthg",
+    "ftag",
+    "ftr",
+    "psc_home",
+    "psc_draw",
+    "psc_away",
+    "avgc_home",
+    "avgc_draw",
+    "avgc_away",
+)
+_HIST_OPTIONAL: tuple[str, ...] = ("psh_home", "psh_draw", "psh_away")
+_HIST_CONFLICT_KEYS: tuple[str, ...] = (
+    "competition",
+    "season",
+    "match_date",
+    "home_team",
+    "away_team",
+)
+_HIST_COLUMNS: tuple[str, ...] = (
+    _HIST_REQUIRED
+    + _HIST_OPTIONAL
+    + tuple(name for name, _ in HIST_EXTENDED_COLUMNS)
+    + tuple(name for name, _ in HIST_PERBOOK_AH_COLUMNS)
+)
+
+
+class HistRow:
+    """Row-compatible dict/index wrapper for Parquet-backed ``hist_matches`` reads."""
+
+    def __init__(self, columns: tuple[str, ...], values: tuple[Any, ...]) -> None:
+        """Store parallel column names and values."""
+        self._data = dict(zip(columns, values, strict=True))
+        self._values = values
+
+    def __getitem__(self, key: str | int) -> object:
+        """Support both ``row['col']`` and ``row[idx]`` like ``sqlite3.Row``."""
+        if isinstance(key, int):
+            return self._values[key]
+        return self._data[key]
+
+    def keys(self) -> object:
+        """Return column names."""
+        return self._data.keys()
+
+    def get(self, key: str, default: object = None) -> object:
+        """Return column value or default."""
+        return self._data.get(key, default)
+
+
+def hist_matches_parquet_path(conn: sqlite3.Connection) -> Path | None:
+    """Resolve ``lake/silver/fdhist/hist_matches/compact.parquet`` for ``conn``."""
+    main_file = ""
+    for row in conn.execute("PRAGMA database_list").fetchall():
+        if str(row[1]) == "main":
+            main_file = str(row[2] or "")
+            break
+    if not main_file:
+        return None
+    inferred = infer_domain_layout(main_file)
+    if inferred is not None:
+        return (
+            inferred[1].lake_dir
+            / "silver"
+            / "fdhist"
+            / "hist_matches"
+            / "compact.parquet"
+        )
+    parent = Path(main_file).resolve().parent
+    rel = Path("silver") / "fdhist" / "hist_matches" / "compact.parquet"
+    corpus_cand = parent / "corpus" / rel
+    plain_cand = parent / rel
+    if corpus_cand.is_file():
+        return corpus_cand
+    if plain_cand.is_file():
+        return plain_cand
+    if (parent / "corpus").is_dir():
+        return corpus_cand
+    return plain_cand
+
+
+def _read_hist_dicts(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Read all ``hist_matches`` rows from Parquet (or legacy SQLite if present)."""
+    import polars as pl  # noqa: PLC0415
+
+    pq = hist_matches_parquet_path(conn)
+    if pq is not None and not pq.is_file():
+        # Check alternate single-DB sibling location if corpus/ was created later.
+        main_file = next(
+            (
+                str(r[2] or "")
+                for r in conn.execute("PRAGMA database_list").fetchall()
+                if str(r[1]) == "main"
+            ),
+            "",
+        )
+        if main_file and infer_domain_layout(main_file) is None:
+            parent = Path(main_file).resolve().parent
+            rel = Path("silver") / "fdhist" / "hist_matches" / "compact.parquet"
+            for alt in (parent / "corpus" / rel, parent / rel):
+                if alt.is_file():
+                    pq = alt
+                    break
+    if pq is not None and pq.is_file():
+        df = pl.read_parquet(pq)
+        dicts = df.to_dicts()
+        for idx, d in enumerate(dicts, start=1):
+            if d.get("id") is None:
+                d["id"] = idx
+        return dicts
+    if table_exists(conn, "hist_matches"):
+        cur = conn.execute("SELECT * FROM hist_matches ORDER BY id")
+        cols = [d[0] for d in cur.description or ()]
+        return [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
+    mem_hit = conn.execute(
+        "SELECT 1 FROM temp.sqlite_master "
+        "WHERE type = 'table' AND name = 'hist_matches'"
+    ).fetchone()
+    if mem_hit is not None:
+        cur = conn.execute("SELECT * FROM temp.hist_matches ORDER BY id")
+        cols = [d[0] for d in cur.description or ()]
+        return [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
+    return []
+
+
+def hist_all_dicts(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Public reader returning all ``hist_matches`` rows as dicts (Parquet-backed)."""
+    return _read_hist_dicts(conn)
+
+
+def _write_hist_parquet(pq: Path, rows: list[dict[str, Any]]) -> None:
+    import polars as pl  # noqa: PLC0415
+
+    pq.parent.mkdir(parents=True, exist_ok=True)
+    data: dict[str, list[Any]] = {"id": [int(r["id"]) for r in rows]}
+    for col in _HIST_COLUMNS:
+        data[col] = [r.get(col) for r in rows]
+    tmp = pq.with_suffix(".parquet.tmp")
+    pl.DataFrame(data, infer_schema_length=None).write_parquet(
+        tmp, compression="zstd", statistics=True
+    )
+    tmp.replace(pq)
 
 
 def with_kept_halves(
@@ -295,103 +493,107 @@ def draw_result_facts_for_sids(
 
 
 def upsert_hist_matches(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> int:
-    """
-    Upsert football-data.co.uk history rows（幂等重跑；票 21/73+I-02 扩列）.
-
-    扩列清单单一事实源 = migrations.HIST_EXTENDED_COLUMNS（v20 DDL 同源，
-    防漂移）+ HIST_PERBOOK_AH_COLUMNS（v64 同源）；老季/旧测试行缺键 → None。
-    """
-    required = (
-        "competition",
-        "season",
-        "match_date",
-        "home_team",
-        "away_team",
-        "fthg",
-        "ftag",
-        "ftr",
-        "psc_home",
-        "psc_draw",
-        "psc_away",
-        "avgc_home",
-        "avgc_draw",
-        "avgc_away",
-    )
-    optional = ("psh_home", "psh_draw", "psh_away")  # v19 早期列（老文件可缺）
-    conflict_keys = ("competition", "season", "match_date", "home_team", "away_team")
-    columns = (
-        required
-        + optional
-        + tuple(name for name, _ in HIST_EXTENDED_COLUMNS)
-        + tuple(name for name, _ in HIST_PERBOOK_AH_COLUMNS)
-    )
-    marks = ", ".join("?" for _ in columns)
-    updates = ", ".join(f"{c}=excluded.{c}" for c in columns if c not in conflict_keys)
-    sql = (
-        # 列名/占位符来自模块常量，非用户输入
-        f"INSERT INTO hist_matches ({', '.join(columns)}) VALUES ({marks}) "  # noqa: S608
-        + f"ON CONFLICT({', '.join(conflict_keys)}) DO UPDATE SET {updates}"
-    )
+    """Upsert football-data.co.uk rows into Zstd Parquet (or temp for :memory:)."""
+    if not rows:
+        return 0
+    existing = _read_hist_dicts(conn)
+    by_key: dict[tuple[Any, ...], dict[str, Any]] = {}
+    max_id = 0
+    for d in existing:
+        key = tuple(d.get(k) for k in _HIST_CONFLICT_KEYS)
+        by_key[key] = d
+        if isinstance(d.get("id"), int) and d["id"] > max_id:
+            max_id = d["id"]
     count = 0
     for row in rows:
-        params = tuple(row[c] if c in required else row.get(c) for c in columns)
-        cur = conn.execute(sql, params)
-        if cur.rowcount > 0:
-            count += 1
+        key = tuple(row[k] for k in _HIST_CONFLICT_KEYS)
+        prev = by_key.get(key)
+        entry: dict[str, Any] = dict(prev) if prev is not None else {}
+        if prev is None:
+            max_id += 1
+            entry["id"] = max_id
+        for col in _HIST_COLUMNS:
+            entry[col] = row[col] if col in _HIST_REQUIRED else row.get(col)
+        by_key[key] = entry
+        count += 1
+    merged = sorted(by_key.values(), key=lambda r: int(r["id"]))
+    pq = hist_matches_parquet_path(conn)
+    if pq is not None:
+        _write_hist_parquet(pq, merged)
+        return count
+    # :memory: connection fallback -> connection-scoped TEMP table (GC-safe).
+    col_defs = (
+        "id INTEGER PRIMARY KEY, "
+        "competition TEXT NOT NULL, season TEXT NOT NULL, match_date TEXT NOT NULL, "
+        "home_team TEXT NOT NULL, away_team TEXT NOT NULL, "
+        "fthg INTEGER NOT NULL, ftag INTEGER NOT NULL, ftr TEXT NOT NULL, "
+        "psc_home REAL, psc_draw REAL, psc_away REAL, "
+        "avgc_home REAL, avgc_draw REAL, avgc_away REAL, "
+        "psh_home REAL, psh_draw REAL, psh_away REAL, "
+        + ", ".join(
+            f"{n} {t}" for n, t in HIST_EXTENDED_COLUMNS + HIST_PERBOOK_AH_COLUMNS
+        )
+    )
+    conn.execute(f"CREATE TEMP TABLE IF NOT EXISTS hist_matches ({col_defs})")
+    conn.execute("DELETE FROM temp.hist_matches")
+    all_cols = ("id", *_HIST_COLUMNS)
+    marks = ", ".join("?" for _ in all_cols)
+    conn.executemany(
+        f"INSERT INTO temp.hist_matches ({', '.join(all_cols)}) VALUES ({marks})",  # noqa: S608
+        [tuple(r.get(c) for c in all_cols) for r in merged],
+    )
     return count
 
 
 def latest_hist_date(conn: sqlite3.Connection, competition: str) -> str | None:
     """某联赛历史底座的最新比赛日（训练 as-of 上界的缺省值）。"""
-    row = conn.execute(
-        "SELECT MAX(match_date) AS d FROM hist_matches WHERE competition = ?",
-        (competition,),
-    ).fetchone()
-    return str(row["d"]) if row and row["d"] is not None else None
+    dates = [
+        str(r["match_date"])
+        for r in _read_hist_dicts(conn)
+        if r.get("competition") == competition and r.get("match_date") is not None
+    ]
+    return max(dates) if dates else None
 
 
 def hist_rows_through(
     conn: sqlite3.Connection, competition: str, as_of: str
-) -> list[sqlite3.Row]:
-    """
-    某联赛 as_of（含）之前的全部历史行（防前视：上界由调用方给出）。
-
-    带 competition 列（票 14：训练面卫生过滤按联赛精确匹配排除窗）。
-    """
-    return conn.execute(
-        """
-        SELECT competition, match_date, home_team, away_team, fthg, ftag
-        FROM hist_matches
-        WHERE competition = ? AND match_date <= ?
-        ORDER BY match_date
-        """,
-        (competition, as_of),
-    ).fetchall()
+) -> list[Any]:
+    """某联赛 as_of（含）之前的全部历史行（防前视：上界由调用方给出）。"""
+    cols = ("competition", "match_date", "home_team", "away_team", "fthg", "ftag")
+    matched = [
+        r
+        for r in _read_hist_dicts(conn)
+        if r.get("competition") == competition and str(r.get("match_date", "")) <= as_of
+    ]
+    matched.sort(key=lambda r: str(r.get("match_date", "")))
+    return [HistRow(cols, tuple(r.get(c) for c in cols)) for r in matched]
 
 
 def hist_fingerprint(conn: sqlite3.Connection) -> str:
-    """
-    联赛历史赛果表的输入指纹（"行数:最晚比赛日"）。
-
-    表只增（fdhist 回填），这一对足以发现追加；自算 Elo 的保鲜判据用它——
-    热身行变了而完赛语料没变时也得重算。
-    """
-    row = conn.execute("SELECT count(*), max(match_date) FROM hist_matches").fetchone()
-    return f"{row[0]}:{row[1] or ''}"
+    """联赛历史赛果表的输入指纹（"行数:最晚比赛日"）。"""
+    rows = _read_hist_dicts(conn)
+    if not rows:
+        return "0:"
+    latest = max(str(r.get("match_date") or "") for r in rows)
+    return f"{len(rows)}:{latest}"
 
 
 def hist_result_rows(
     conn: sqlite3.Connection, *, as_of: str | None = None
-) -> list[sqlite3.Row]:
+) -> list[Any]:
     """全部联赛赛果行（票 78 Elo 热身输入；as_of 上界可选）。"""
-    base = """
-        SELECT competition, match_date, home_team, away_team, fthg, ftag
-        FROM hist_matches
-    """
-    order = " ORDER BY match_date, competition, home_team"
-    if as_of is None:
-        return conn.execute(base + order).fetchall()
-    return conn.execute(base + " WHERE match_date <= ?" + order, (as_of,)).fetchall()
+    cols = ("competition", "match_date", "home_team", "away_team", "fthg", "ftag")
+    rows = _read_hist_dicts(conn)
+    if as_of is not None:
+        rows = [r for r in rows if str(r.get("match_date", "")) <= as_of]
+    rows.sort(
+        key=lambda r: (
+            str(r.get("match_date", "")),
+            str(r.get("competition", "")),
+            str(r.get("home_team", "")),
+        )
+    )
+    return [HistRow(cols, tuple(r.get(c) for c in cols)) for r in rows]
 
 
 def hist_rows_in_season_window(
@@ -400,28 +602,33 @@ def hist_rows_in_season_window(
     season_from: str,
     season_to: str,
     competitions: tuple[str, ...],
-) -> list[sqlite3.Row]:
-    """
-    季窗×联赛域的联结读缝行（mining-loop 票 06：六轴 S7 消费）。
-
-    带 id/进球/裁判/psc 收盘——特征联结全列一次取齐；match_date 升序
-    （裁判生涯先验单遍累计依赖此序）。包外读口（ADR-0008）。空联赛域
-    fail-loud——SQLite 对 ``IN ()`` 合法解析为恒假，静默零行会顶掉好观测。
-    """
+) -> list[Any]:
+    """季窗×联赛域的联结读缝行（mining-loop 票 06：六轴 S7 消费）。"""
     if not competitions:
         msg = "hist_rows_in_season_window: 空联赛域（静默零行=读缝静默归零）"
         raise ValueError(msg)
-    comps_sql = ", ".join("?" * len(competitions))
-    return conn.execute(
-        f"""
-        SELECT id, season, competition, match_date, home_team, away_team,
-               fthg, ftag, referee, psc_home, psc_away
-        FROM hist_matches
-        WHERE season BETWEEN ? AND ? AND competition IN ({comps_sql})
-        ORDER BY match_date, id
-        """,  # noqa: S608 — 表/列名常量，占位符=联赛域
-        (season_from, season_to, *competitions),
-    ).fetchall()
+    allowed = set(competitions)
+    cols = (
+        "id",
+        "season",
+        "competition",
+        "match_date",
+        "home_team",
+        "away_team",
+        "fthg",
+        "ftag",
+        "referee",
+        "psc_home",
+        "psc_away",
+    )
+    rows = [
+        r
+        for r in _read_hist_dicts(conn)
+        if r.get("competition") in allowed
+        and season_from <= str(r.get("season", "")) <= season_to
+    ]
+    rows.sort(key=lambda r: (str(r.get("match_date", "")), int(r.get("id") or 0)))
+    return [HistRow(cols, tuple(r.get(c) for c in cols)) for r in rows]
 
 
 def voided_fixture_ids(conn: sqlite3.Connection) -> set[int]:
@@ -461,75 +668,97 @@ def settled_jingcai_fixtures(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     ).fetchall()
 
 
-def hist_team_names(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+def hist_team_names(conn: sqlite3.Connection) -> list[Any]:
     """历史底座的逐联赛队名清单（对齐覆盖率报告用）。"""
-    return conn.execute(
-        """
-        SELECT competition, home_team AS team FROM hist_matches
-        UNION
-        SELECT competition, away_team AS team FROM hist_matches
-        ORDER BY competition, team
-        """
-    ).fetchall()
+    seen: set[tuple[str, str]] = set()
+    for r in _read_hist_dicts(conn):
+        comp = str(r.get("competition", ""))
+        if r.get("home_team") is not None:
+            seen.add((comp, str(r["home_team"])))
+        if r.get("away_team") is not None:
+            seen.add((comp, str(r["away_team"])))
+    cols = ("competition", "team")
+    return [HistRow(cols, pair) for pair in sorted(seen)]
 
 
-def hist_close_odds_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+def hist_close_odds_rows(conn: sqlite3.Connection) -> list[Any]:
     """全量历史行的收盘基准列（PSC/AvgC，基准分期质检用）。"""
-    return conn.execute(
-        """
-        SELECT competition, season, match_date, psc_home, psc_draw, psc_away,
-               avgc_home, avgc_draw, avgc_away FROM hist_matches
-        ORDER BY season, match_date, competition, home_team
-        """
-    ).fetchall()
+    cols = (
+        "competition",
+        "season",
+        "match_date",
+        "psc_home",
+        "psc_draw",
+        "psc_away",
+        "avgc_home",
+        "avgc_draw",
+        "avgc_away",
+    )
+    rows = sorted(
+        _read_hist_dicts(conn),
+        key=lambda r: (
+            str(r.get("season", "")),
+            str(r.get("match_date", "")),
+            str(r.get("competition", "")),
+            str(r.get("home_team", "")),
+        ),
+    )
+    return [HistRow(cols, tuple(r.get(c) for c in cols)) for r in rows]
 
 
-def hist_pool_replay_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+def hist_pool_replay_rows(conn: sqlite3.Connection) -> list[Any]:
     """彩池 v2 复验回放列（票 51）：赛果 + PSC/PSH/AvgC 三组三向收盘基准。"""
-    return conn.execute(
-        """
-        SELECT competition, season, match_date, home_team, away_team, ftr,
-               psc_home, psc_draw, psc_away,
-               psh_home, psh_draw, psh_away,
-               avgc_home, avgc_draw, avgc_away
-        FROM hist_matches
-        ORDER BY season, match_date, competition, home_team
-        """
-    ).fetchall()
+    cols = (
+        "competition",
+        "season",
+        "match_date",
+        "home_team",
+        "away_team",
+        "ftr",
+        "psc_home",
+        "psc_draw",
+        "psc_away",
+        "psh_home",
+        "psh_draw",
+        "psh_away",
+        "avgc_home",
+        "avgc_draw",
+        "avgc_away",
+    )
+    rows = sorted(
+        _read_hist_dicts(conn),
+        key=lambda r: (
+            str(r.get("season", "")),
+            str(r.get("match_date", "")),
+            str(r.get("competition", "")),
+            str(r.get("home_team", "")),
+        ),
+    )
+    return [HistRow(cols, tuple(r.get(c) for c in cols)) for r in rows]
 
 
 def hist_match_stats(
     conn: sqlite3.Connection, season: str | None = None
 ) -> dict[str, int]:
     """Row counts and Pinnacle-close coverage for the backtest base."""
+    rows = _read_hist_dicts(conn)
     if season:
-        sql = """
-            SELECT COUNT(*) AS total,
-            SUM(CASE WHEN psc_home IS NOT NULL AND psc_draw IS NOT NULL
-                AND psc_away IS NOT NULL THEN 1 ELSE 0 END) AS psc_ok,
-            SUM(CASE WHEN avgc_home IS NOT NULL AND avgc_draw IS NOT NULL
-                AND avgc_away IS NOT NULL THEN 1 ELSE 0 END) AS avgc_ok
-            FROM hist_matches WHERE season = ?
-        """
-        params: tuple[str, ...] = (season,)
-    else:
-        sql = """
-            SELECT COUNT(*) AS total,
-            SUM(CASE WHEN psc_home IS NOT NULL AND psc_draw IS NOT NULL
-                AND psc_away IS NOT NULL THEN 1 ELSE 0 END) AS psc_ok,
-            SUM(CASE WHEN avgc_home IS NOT NULL AND avgc_draw IS NOT NULL
-                AND avgc_away IS NOT NULL THEN 1 ELSE 0 END) AS avgc_ok
-            FROM hist_matches
-        """
-        params = ()
-    row = conn.execute(sql, params).fetchone()
-    if row is None:
-        raise RuntimeError("hist_match_stats 查询失败")
-    return {
-        "total": int(row["total"]),
-        "psc_present": int(row["psc_ok"] or 0),
-        "avgc_present": int(row["avgc_ok"] or 0),
-    }
+        rows = [r for r in rows if r.get("season") == season]
+    psc_ok = sum(
+        1
+        for r in rows
+        if r.get("psc_home") is not None
+        and r.get("psc_draw") is not None
+        and r.get("psc_away") is not None
+    )
+    avgc_ok = sum(
+        1
+        for r in rows
+        if r.get("avgc_home") is not None
+        and r.get("avgc_draw") is not None
+        and r.get("avgc_away") is not None
+    )
+    return {"total": len(rows), "psc_present": psc_ok, "avgc_present": avgc_ok}
 
 
 def record_cost(
@@ -546,7 +775,7 @@ def record_cost(
     cur = conn.execute(
         """
             INSERT INTO cost_ledger
-(occurred_at, category, units, amount_cny, note,
+(occurred_at, category, units, amount_cents, note,
             meta)
 VALUES (?, ?, ?, ?, ?, ?)
         """,
@@ -554,7 +783,7 @@ VALUES (?, ?, ?, ?, ?, ?)
             occurred_at or utc_now_iso(),
             category,
             units,
-            amount_cny,
+            yuan_to_cents(amount_cny),
             note,
             json.dumps(meta, ensure_ascii=False) if meta else None,
         ),
@@ -601,14 +830,14 @@ def category_spend_cny(
     """指定类别自某时点起的金额合计（LLM 月预算熔断等跨域读取入口）。"""
     row = conn.execute(
         """
-            SELECT COALESCE(SUM(amount_cny), 0) AS s FROM cost_ledger
+            SELECT COALESCE(SUM(amount_cents), 0) AS s FROM cost_ledger
             WHERE category = ? AND occurred_at >= ?
         """,
         (category, since_utc),
     ).fetchone()
     if row is None:
         raise RuntimeError("category_spend_cny 查询失败")
-    return float(row["s"])
+    return cents_to_yuan(int(row["s"]))
 
 
 def cost_summary(
@@ -616,7 +845,8 @@ def cost_summary(
 ) -> list[sqlite3.Row]:
     """已记账成本按类别聚合（金额与 units 分列；票 36 期间成本摘要）。"""
     sql = """
-            SELECT category, SUM(units) AS units, SUM(amount_cny) AS amount_cny,
+            SELECT category, SUM(units) AS units,
+                   ROUND(SUM(amount_cents) / 100.0, 2) AS amount_cny,
                    COUNT(*) AS entries
             FROM cost_ledger
         """
@@ -632,7 +862,8 @@ def get_cost_entry(conn: sqlite3.Connection, entry_id: int) -> sqlite3.Row | Non
     """按主键读取单条 CostLedger 记录（支持补录历史日期而不受最近条数截断影响）。"""
     return conn.execute(
         """
-        SELECT id, occurred_at, category, units, amount_cny, note
+        SELECT id, occurred_at, category, units,
+               ROUND(amount_cents / 100.0, 2) AS amount_cny, note
         FROM cost_ledger
         WHERE id = ?
         """,
@@ -648,7 +879,8 @@ def list_cost_entries(
 ) -> list[sqlite3.Row]:
     """按发生时间倒序读取最近成本明细（CostLedger 独立账，WC-07）。"""
     sql = """
-        SELECT id, occurred_at, category, units, amount_cny, note
+        SELECT id, occurred_at, category, units,
+               ROUND(amount_cents / 100.0, 2) AS amount_cny, note
         FROM cost_ledger
     """
     params: list[object] = []
@@ -676,7 +908,9 @@ UNDERSTAT_DEFAULT_LEAGUES: tuple[str, ...] = tuple(UNDERSTAT_LEAGUES.values())
 def understat_compare_rows(
     conn: sqlite3.Connection, league: str, seasons: tuple[str, ...]
 ) -> list[sqlite3.Row]:
-    """某联赛多季场次行，按开球时刻排序（对比语料读取；season 过滤在内存）。"""
+    """某联赛多季场次行，按开球时刻排序（表退役后缺席返回空）。"""
+    if not table_exists(conn, "understat_matches"):
+        return []
     wanted = set(seasons)
     return [
         row
@@ -697,34 +931,46 @@ def understat_compare_rows(
 
 def hist_season_coverage(
     conn: sqlite3.Connection, competitions: tuple[str, ...]
-) -> list[sqlite3.Row]:
+) -> list[Any]:
     """逐联赛×赛季语料量与收盘赔率缺口（票 46 完整性报表的取数层）。"""
-    comp_ph = ", ".join("?" for _ in competitions)
-    return conn.execute(
-        f"""
-        SELECT competition, season, COUNT(*) AS rows,
-               SUM(psc_home IS NULL OR psc_draw IS NULL OR psc_away IS NULL)
-                   AS psc_missing,
-               SUM(avgc_home IS NULL OR avgc_draw IS NULL OR avgc_away IS NULL)
-                   AS avgc_missing
-        FROM hist_matches
-        WHERE competition IN ({comp_ph})
-        GROUP BY competition, season
-        ORDER BY competition, season
-        """,  # noqa: S608
-        competitions,
-    ).fetchall()
+    allowed = set(competitions)
+    buckets: dict[tuple[str, str], list[int]] = {}
+    for r in _read_hist_dicts(conn):
+        comp = str(r.get("competition", ""))
+        if comp not in allowed:
+            continue
+        season = str(r.get("season", ""))
+        agg = buckets.setdefault((comp, season), [0, 0, 0])
+        agg[0] += 1
+        if (
+            r.get("psc_home") is None
+            or r.get("psc_draw") is None
+            or r.get("psc_away") is None
+        ):
+            agg[1] += 1
+        if (
+            r.get("avgc_home") is None
+            or r.get("avgc_draw") is None
+            or r.get("avgc_away") is None
+        ):
+            agg[2] += 1
+    cols = ("competition", "season", "rows", "psc_missing", "avgc_missing")
+    return [
+        HistRow(cols, (c, s, v[0], v[1], v[2])) for (c, s), v in sorted(buckets.items())
+    ]
 
 
 def understat_training_rows(
     conn: sqlite3.Connection, league: str, *, through_iso: str
 ) -> list[sqlite3.Row]:
     """
-    某联赛已完场且 npxG 齐备的 understat 行（票 45 blend 训练取数）。
+    某联赛已完场且 npxG 齐备的 understat 行（表退役后缺席返回空）。
 
     through_iso：datetime_utc 严格早于该时刻（防前视，调用方传决策时点）。
     队名键 = 源 title（跨季稳定），供需与 fixture 侧别名解析对齐。
     """
+    if not table_exists(conn, "understat_matches"):
+        return []
     return conn.execute(
         """
         SELECT datetime_utc, home_team, away_team, npxg_home, npxg_away

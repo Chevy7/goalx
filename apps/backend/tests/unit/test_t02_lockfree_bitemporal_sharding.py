@@ -251,7 +251,7 @@ def test_sync_tasks_skip_persistent_duckdb_when_shards_exist_or_lock_busy(
         conn.close()
 
     @contextmanager
-    def _fake_conn():
+    def _fake_conn(*_args: object, **_kwargs: object):
         c = connect(db_path)
         try:
             yield c

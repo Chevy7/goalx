@@ -44,8 +44,6 @@ from pathlib import Path
 from typing import Literal, cast
 
 import httpx
-from limits import RateLimitItemPerMinute
-from limits.strategies import MovingWindowRateLimiter
 from loguru import logger
 from tenacity import (
     Retrying,
@@ -64,9 +62,12 @@ from goalx_backend.data.leagues import (
     scope_label_of,
 )
 from goalx_backend.db import utc_now_iso
+from goalx_backend.errors import GoalxError
 from goalx_backend.rate_limit import (
     PRIORITY_BACKFILL,
     PriorityTokenBucket,
+    RateSpec,
+    SlidingWindowLimiter,
     default_limiter,
     srct_priority_bucket,
     throttle,
@@ -120,7 +121,7 @@ CORPUS_SCOPE: tuple[str, ...] = CORPUS_SCOPE_LEAGUES
 # 滑动窗口硬顶 30/分钟（2026-09-28 提速令；jitter 均值 ≈24/min 在顶之下）
 JITTER_RANGE: tuple[float, float] = (1.4, 2.6)
 RATE_LIMIT_PER_MINUTE = 30
-_REQUEST_WINDOW = RateLimitItemPerMinute(RATE_LIMIT_PER_MINUTE)
+_REQUEST_WINDOW = RateSpec.per_minute(RATE_LIMIT_PER_MINUTE)
 # 公开别名（票 65 当期班同窗共用；测试经本属性放宽窗口）
 REQUEST_WINDOW = _REQUEST_WINDOW
 BACKOFF_BASE_SECONDS = 2.0
@@ -243,12 +244,16 @@ def _js_array_rows(text: str, name: str) -> list[str] | None:
     return re.findall(r'"([^"]*)"', block.group(1))
 
 
-class SrctContentError(Exception):
+class SrctContentError(GoalxError):
     """内容判别失败（伪 200/标记缺失）——确定性坏响应，不退避重试。"""
 
+    default_http_status = 502
 
-class NightStop(Exception):
+
+class NightStop(GoalxError):
     """夜班停机信号（预算触顶/熔断）——进度已落库，次夜断点续传。"""
+
+    default_http_status = 503
 
     reason: str = "night_stop"
 
@@ -1773,7 +1778,7 @@ def _bronze_row(
 
 def _gated(
     fetch: Callable[[], bytes],
-    limiter: MovingWindowRateLimiter,
+    limiter: SlidingWindowLimiter,
     sleeper: Callable[[float], None],
     budget: NightBudget | None,
     wire: list[int],
@@ -1801,7 +1806,7 @@ def _gated(
 def _attempt_fetch(
     spec: _EndpointSpec,
     sid: str,
-    limiter: MovingWindowRateLimiter,
+    limiter: SlidingWindowLimiter,
     sleeper: Callable[[float], None],
     budget: NightBudget | None = None,
     *,
@@ -1901,6 +1906,7 @@ def reparse_day_pages(store: CorpusStore) -> dict[str, int]:
             SRCT_PROVIDER,
             DAY_DATASET,
             [_bronze_row(key, DAY_DATASET, _page_sha(page), utc_now_iso(), fresh)],
+            shard_monthly=True,
         )
         counts["reparsed"] += 1
     if counts["stale"]:
@@ -1951,6 +1957,7 @@ def _bronze_append(
         SRCT_PROVIDER,
         dataset,
         [_bronze_row(key, dataset, _page_sha(page), fetched_at, payload)],
+        shard_monthly=True,
     )
     stats.parsed_ok += 1
     if dataset == STATS_DATASET and payload.get("has_xg"):
@@ -2266,7 +2273,7 @@ def backfill_detail_lineups(
     def _flush(pending: list[dict[str, object]]) -> None:
         if not pending:
             return
-        store.append_bronze(SRCT_PROVIDER, DETAIL_DATASET, pending)
+        store.append_bronze(SRCT_PROVIDER, DETAIL_DATASET, pending, shard_monthly=True)
         tally["appended"] += len(pending)
 
     pending: list[dict[str, object]] = []
@@ -2311,7 +2318,7 @@ def _load_day_page(  # noqa: PLR0913 与 collect_day 同集接缝（防封/预�
     settings: Settings,
     client: httpx.Client,
     date: str,
-    limiter: MovingWindowRateLimiter,
+    limiter: SlidingWindowLimiter,
     sleeper: Callable[[float], None],
     budget: NightBudget | None,
     stats: SrctCollectStats,
@@ -2410,7 +2417,7 @@ def collect_day(  # noqa: PLR0913 端点循环分支与防封/测试接缝随护
     jitter: tuple[float, float] | None = JITTER_RANGE,
     sleeper: Callable[[float], None] = time.sleep,
     rng: random.Random | None = None,
-    rate_limiter: MovingWindowRateLimiter | None = None,
+    rate_limiter: SlidingWindowLimiter | None = None,
     budget: NightBudget | None = None,
     depth: str = DEPTH_FULL,
     refresh_day_page: bool = False,
@@ -2601,7 +2608,7 @@ def _fetch_apac_sid_specs(  # noqa: PLR0913 限流/抖动/预算/统计与主循
     total_specs: int,
     missing_specs: list[_EndpointSpec],
     *,
-    limiter: MovingWindowRateLimiter,
+    limiter: SlidingWindowLimiter,
     sleeper: Callable[[float], None],
     jitter: tuple[float, float] | None,
     jitter_rng: random.Random,
@@ -2651,7 +2658,7 @@ def collect_apac_postmatch_window(  # noqa: PLR0913 夜班防封/预算/测试�
     jitter: tuple[float, float] | None = JITTER_RANGE,
     sleeper: Callable[[float], None] = time.sleep,
     rng: random.Random | None = None,
-    rate_limiter: MovingWindowRateLimiter | None = None,
+    rate_limiter: SlidingWindowLimiter | None = None,
     budget: NightBudget | None = None,
     priority_bucket: PriorityTokenBucket | None = None,
     should_stop: Callable[[], str | None] | None = None,
@@ -2860,6 +2867,7 @@ def _recollect_page(
             SRCT_PROVIDER,
             ODDS_DATASET,
             [_bronze_row(sid, ODDS_DATASET, _page_sha(page), utc_now_iso(), payload)],
+            shard_monthly=True,
         )
     return RecollectResult(
         sid=sid,
@@ -2932,6 +2940,7 @@ def _recollect_held(
                     payload,
                 )
             ],
+            shard_monthly=True,
         )
         out[index] = RecollectResult(
             sid=sid,
@@ -2956,7 +2965,7 @@ def recollect_odds(  # noqa: PLR0913 接缝与 collect_day 同集（防封/预�
     sleeper: Callable[[float], None] | None = None,
     jitter: tuple[float, float] | None = JITTER_RANGE,
     rng: random.Random | None = None,
-    rate_limiter: MovingWindowRateLimiter | None = None,
+    rate_limiter: SlidingWindowLimiter | None = None,
     budget: NightBudget | None = None,
 ) -> RecollectReport:
     """

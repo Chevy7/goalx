@@ -1,6 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import { expect, test } from "vitest";
-import type { Bet } from "../api/goalx";
+import type { Bet } from "../api/types";
 import { type SubmitLeg, submitBasketUnits } from "./basket-submit";
 
 /**

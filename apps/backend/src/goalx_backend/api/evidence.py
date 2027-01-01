@@ -14,10 +14,9 @@ import sqlite3
 from typing import Annotated, Literal
 
 import anyio
-from ag_ui.core import RunAgentInput
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
 
 from goalx_backend.api.deps import ReadOnlyDbDep, get_db
 from goalx_backend.config import Settings, get_settings
@@ -26,6 +25,11 @@ from goalx_backend.data import pool as pool_store
 from goalx_backend.data import results as rs_store
 from goalx_backend.db import utc_now_iso
 from goalx_backend.llm.ask import ask_analyst_events, extract_question
+from goalx_backend.llm.client import (
+    LlmBudgetExceeded,
+    LlmKeyMissing,
+    resolve_ask_model,
+)
 from goalx_backend.llm.event_trigger import (
     EventTriggerContext,
     should_trigger_event_intel,
@@ -426,36 +430,81 @@ def submit_blind_review(payload: BlindReviewPayload, db: DbDep) -> RecordedView:
     return RecordedView(recorded=recorded)
 
 
+class AskMessageItem(BaseModel):
+    """Legacy message item accepted by ``AskAnalystRequest``."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str | None = None
+    role: str
+    content: str | list[dict[str, object]] = ""
+
+
+class AskAnalystRequest(BaseModel):
+    """Typed request body for ``POST /api/v1/fixtures/{fixture_id}/ask``."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    question: str | None = None
+    messages: list[AskMessageItem] | None = None
+    thread_id: str | None = Field(default=None, alias="threadId")
+
+
 @router.post(
     "/api/v1/fixtures/{fixture_id}/ask",
-    summary="追问 analyst(AG-UI 1.0 事件流,票 15)",
+    summary="追问 analyst（原生 SSE JSON 帧流，v4 Ticket 04）",
     responses={
         404: {"description": "fixture 不存在"},
-        422: {"description": "请求体非 AG-UI RunAgentInput 或无用户问题"},
+        422: {"description": "请求体无效或无用户问题"},
+        429: {"description": "月度预算熔断拒绝调用（BUDGET_EXCEEDED）"},
     },
 )
 async def ask_analyst(fixture_id: int, request: Request, db: DbDep) -> Response:
     """
-    追问端点：请求体 = AG-UI ``RunAgentInput``。
+    追问端点：接受 ``question`` 或兼容 ``messages`` + ``thread_id``。
 
-    schema 由 ag-ui-protocol 1.0 规范定义，不在本契约内复制；响应 =
-    AG-UI 1.0 事件 SSE。prompt 只注入该场已存证情报（回答只引存证
-    条目）；无情报场次走诚实降级话术（不调模型，零成本）；每次调用
-    按 usage 记 cost_ledger（用途标签 ask；断开/失败路径 usage 未定不
-    记账，票 08②）。追问是增量交互面——不落任何预测/证据工件。
+    响应为原生 SSE JSON 帧（``delta`` / ``done`` / ``error``）。prompt 只注入
+    该场已存证情报；无情报场次走诚实降级话术（不调模型，零成本）；预算熔断
+    在开流前返回 HTTP ``429`` + ``error_code="BUDGET_EXCEEDED"``。
     """
     if await anyio.to_thread.run_sync(fx_store.get_fixture, db, fixture_id) is None:
         raise HTTPException(status_code=404, detail="fixture not found")
     try:
-        payload = RunAgentInput.model_validate(await request.json())
-    except ValueError as exc:  # pydantic ValidationError/JSONDecodeError 均属之
+        payload = AskAnalystRequest.model_validate(await request.json())
+    except ValueError as exc:
         raise HTTPException(
-            status_code=422, detail=f"invalid AG-UI RunAgentInput: {exc}"
+            status_code=422, detail=f"invalid AskAnalystRequest: {exc}"
         ) from exc
-    question = extract_question(payload.messages)
+    question = (payload.question or "").strip() or (
+        extract_question(payload.messages) if payload.messages else ""
+    )
     if not question:
-        raise HTTPException(status_code=422, detail="messages 中无用户问题")
+        raise HTTPException(status_code=422, detail="question 或 messages 中无用户问题")
     settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
+    moment = utc_now_iso()
+    intels = await anyio.to_thread.run_sync(
+        lambda: intel_for_fixture(db, fixture_id, as_of=moment)
+    )
+    model_name: str | None = None
+    if intels:
+        try:
+            model_name = await anyio.to_thread.run_sync(resolve_ask_model, db, settings)
+        except LlmBudgetExceeded:
+            return JSONResponse(
+                status_code=429,
+                content={
+                    "detail": "本月 LLM 预算已达上限，追问暂不可用",
+                    "error_code": "BUDGET_EXCEEDED",
+                },
+            )
+        except LlmKeyMissing:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "detail": "未配置 LLM API 密钥，追问暂不可用",
+                    "error_code": "LLM_KEY_MISSING",
+                },
+            )
     return StreamingResponse(
         ask_analyst_events(
             db,
@@ -463,6 +512,8 @@ async def ask_analyst(fixture_id: int, request: Request, db: DbDep) -> Response:
             fixture_id,
             question,
             thread_id=payload.thread_id or f"fixture-{fixture_id}",
+            model_name=model_name,
+            now=moment,
         ),
         media_type="text/event-stream",
     )

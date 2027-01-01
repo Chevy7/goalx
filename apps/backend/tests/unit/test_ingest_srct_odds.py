@@ -32,9 +32,9 @@ from goalx_backend.data.ingest import srct, srct_odds
 @pytest.fixture(autouse=True)
 def _wide_rate_window(monkeypatch: pytest.MonkeyPatch) -> None:
     """放宽滑窗硬顶（noop sleeper 下滑窗顶会忙转到真实时间翻窗）。"""
-    from limits import RateLimitItemPerMinute
+    from goalx_backend.rate_limit import RateSpec
 
-    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateLimitItemPerMinute(10**6))
+    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateSpec.per_minute(10**6))
 
 
 def _day_page(sid: str, league: str = "英超", label: str = "1日20:00") -> bytes:
@@ -591,7 +591,7 @@ def test_last_visible_reconstruction_excludes_live(tmp_path: Path) -> None:
         assert last_home == 1.40  # 赛前末个可见（13:00 回摆价）
         live_max = con.execute(
             """
-            SELECT max(published_at) FROM odds_change_event
+            SELECT max(published_at) AT TIME ZONE 'UTC' FROM odds_change_event
             WHERE sid = '90001' AND market = 'ah' AND minute IS NOT NULL
             """
         ).fetchone()[0]

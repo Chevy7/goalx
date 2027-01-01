@@ -49,14 +49,14 @@ goalx 是本机单机运行的足彩量化研究系统：单进程 `Granian --wo
 </plist>
 ```
 
-**五域三库 `v2` 存储与 RPO=0 热备**：
+**五域三库 `v2` 存储与 RPO=0 增量热备（`PRAGMA user_version = 2`）**：
 
-- `workstation.sqlite`（**RPO=0**，44 STRICT 表，`synchronous=FULL`）：注单、全五种固定赔率玩法（`had/hhad/crs/ttg/hafu`）及 `auto-v2`/`live` 锁单的内容寻址 `BetLeg`/`bet_price_timeline` 报价凭证、资金流水、研判笔记；写连接默认以 `file:...?mode=ro` 挂载 `reference` 与 `catalog` 从库，`/readyz` 对未完成内容寻址列迁移的旧 `v2` 库硬拦 `503`。
-- `reference.sqlite`（**RPO=0**，29 STRICT 表，`synchronous=FULL`）：参考字典、别名、球队与赛事主数据。
-- `catalog.sqlite`（**可重建**，82 STRICT 表）：`odds_snapshots`、`srct_player_impact`、比赛与目录缓存。
-- `lake/`：不可变 `raw/` 原件 + 铜层（当前高频辅助源 `polymarket`、`fotmob`、`weather` 默认启用按 `YYYY-MM` 月度分片，`jc`/`srct` 保持存量单文件且读取器与零网络流式自愈 `heal_corrupt_bronze` 原生支持多月分片按分片隔离修复）+ 银层 Parquet（双时态 `first_materialized_at` 及独立 `endogenous_match_features` 内生特征视图，零改动 `gold_features_v5` Schema）+ 金层 Parquet；统一经 `corpus_duckdb` 无锁内存视图桥查询（同进程构建全程强制 `attach_sqlite=False` 单 `libsqlite3` 隔离，构建内存帽 `4GB` / `threads = 2`，运行读面 `768MB`）。
-- `runtime/`：瞬态进程锁与内嵌调度器 `<corpus_root>/runtime/scheduler_heartbeat.json` 心跳文件。
-- 每日 `23:45` `core-backup`（或手工 `backup-core`）通过 SQLite Online Backup API 生成 SHA-256 校验归档与 GFS（7d + 4w）保留；在未切至五域布局的旧环境上自动回退保护现役 `data/goalx.db` + `data/goalx-research.db`。
+- `workstation.sqlite`（**RPO=0**，STRICT，`synchronous=FULL`）：整数分 `*_cents` 真金账本与成本账、注单、全五种固定赔率玩法内容寻址 `BetLeg`/`bet_price_timeline` 报价凭证、研判笔记；写连接默认以 `file:...?mode=ro` 挂载 `reference` 与 `catalog` 从库，`/readyz` 校验 Schema 版本与内容寻址列。
+- `reference.sqlite`（**RPO=0**，STRICT，`synchronous=FULL`）：参考字典、别名、球队/赛事与 `venues` 球场主表。
+- `catalog.sqlite`（**可重建**，STRICT）：`odds_snapshots`、`srct_player_impact`、比赛与目录缓存（已清退僵尸表）。
+- `lake/`：不可变 `raw/` 原件 + 铜层（`polymarket`/`fotmob`/`weather` 及 `jc`/`srct` 新写入按 `YYYY-MM` 月度分片，存量单文件保持只读零改动，`heal_corrupt_bronze` 流式按分片隔离修复）+ 银层 Parquet（`Polars` 历史日分区原子 Compaction 为 `compact.parquet`、双时态 `first_materialized_at` 与独立 `endogenous_match_features` 内生特征视图）+ 金层 Parquet；统一经 `corpus_duckdb` 无锁内存视图桥查询（同进程构建全程强制 `attach_sqlite=False` 单 `libsqlite3` 隔离）。
+- `runtime/`：瞬态进程锁（含 `serve.lock`，CLI 检测到活跃锁时将源T 令牌桶折半至 `15/min`）与内嵌调度器 `<corpus_root>/runtime/scheduler_heartbeat.json` 心跳文件。
+- 每日 `23:45` `core-backup`（或手工 `backup-core`）通过 SQLite Online Backup API 归档双 RPO=0 库，并增量拷贝观测原件与签名校准工件（SHA-256 校验与 GFS 7d+4w 保留）；当备份目录与 `state_root` 位于同一物理磁盘卷时，`morning-check` 与 `/api/v1/ops/sentinel` 输出 `same_volume_backup_risk` 黄色预警。
 
 健康检查：
 
@@ -90,7 +90,7 @@ uv run --no-sync python -m goalx_backend.cli calibration-refresh \
 
 启动时 `EmbeddedScheduler` 自动将异常退出遗留的 `running` 水位恢复为 `interrupted`，并在睡眠唤醒后按 `catchup_after` 执行确定性 **Kahn 拓扑排序**补跑（绝不让下游观测/封账抢先于上游物化执行）。
 
-## 2. 定时调度（Asia/Shanghai，48 项装配 / 33 启用 / 15 停排或退役）
+## 2. 定时调度（Asia/Shanghai，49 项装配 / 33 启用 / 16 停排或退役）
 
 查看现役启用项：`uv run --no-sync python -c "from goalx_backend.schedules import select_jobs; print([(j.key, j.cron) for j in select_jobs()])"`。
 
@@ -111,15 +111,15 @@ uv run --no-sync python -m goalx_backend.cli calibration-refresh \
 | `auto-paper-day` / `auto-paper-evening` | `31 12,16 * * *` / `1 21 * * *` | **停排** | 自动纸面探针（默认关闭） | 0 |
 | `stack-watchdog` | `*/30 * * * *` | **退役** | 进程内自指看门狗已摘除，改由外置三联看门狗执行 | 0 |
 
-### 注册表任务（`datasets.py`，35 项：23 启用 / 12 停排或并入 DAG）
+### 注册表任务（`datasets.py`，36 项：23 启用 / 13 停排或并入 DAG）
 
 | key | cron | 状态 | 内容 | 成本 |
 |---|---|---|---|---|
-| `pool-snapshot` | `20 10,16,22 * * *` | **启用** | 彩池期次/对阵/官方上期彩果 | 0 |
+| `pool-snapshot` | `20 10,16,22 * * *` | **启用** | 彩池期次/对阵/官方上期彩果（含 `90`/`pick9`/`94`/`98` 与自动 `rollover_in` 滚存结转） | 0 |
 | `srct-night` | `0 1 * * *` | **启用** | 源T 夜间批量回填 + **亚太早场五赛事滚动 `120` 天近窗及日常新完场 `match_stats + match_analysis` 两页原件补采**（`--apac-lookback-days 120`，共享 `NightBudget` 与 `30/min` `PriorityTokenBucket`，零赔率页请求，欧洲 15 项 `CorpusScope` 分母零改动） | 语料预算 |
 | `official-reconcile` | `30 8 * * *` | **启用** | 赛果日终审计（双参照源，不落事实） | 0 |
 | `tm-coach-sync` | `20 3 * * 1` | **启用** | Transfermarkt 教练任期同步 | 0 |
-| `odds-anchor-dense` | `*/5 * * * *` | **启用** | 检查停售/开售与决策前后拍取官方整页 | 官方预算 |
+| `odds-anchor-dense` | `*/5 * * * *` | **启用** | 检查停售/开售与决策前后拍取官方整页（`19:30–22:05` 黄金窗加密至 `*/2` 配 `360s` 确认门禁） | 官方预算 |
 | `track2-snapshots` | `*/10 * * * *` | **启用** | track2 时点采样（开球前 24h/12h，零候选零请求） | 0 |
 | `intel-collect` | `40 10,22 * * *` | **启用** | 情报采集（内部推导 + 伤停源） | 0 |
 | `srct-shift` | `*/15 * * * *` | **启用** | 当期班常规巡检，先在售主线，再按余量取其他档位 | 语料预算 |
@@ -133,7 +133,7 @@ uv run --no-sync python -m goalx_backend.cli calibration-refresh \
 | `lottery-ann-weekly` | `30 9 * * 2` | **启用** | 官方彩票公告周检 | 0 |
 | `quarterly-sweep` | `30 9 1 1,4,7,10 *` | **启用** | 季度轻量扫尾 | 0 |
 | `monthly-read` | `35 9 1 * *` | **启用** | 月度定量读数 | 0 |
-| `shadow-retrain` | `35 10 * * *` | **启用** | 影子重训定拍 | 0 |
+| `shadow-retrain` | `35 10 * * *` | **停排** | 旧 DC 周/日影子重训已停排（`resume=False`），全面切换至 `PricingKernel (track='canonical')` 定拍快照与完场自动计分 | 0 |
 | `core-backup` | `45 23 * * *` | **启用** | 每日 RPO=0 核心数据库在线热备 + SHA-256 清单 + GFS（7d+4w）保留 | 0 |
 | `polymarket-shadow` | `*/15 * * * *` | **启用** | Polymarket 公开只读盘口/订单簿/成交分片追加（无锁不建持久化分析库） | 0 |
 | `fotmob-sync` | `25 11,17,21 * * *` | **启用** | FotMob 赛前首发/伤停/xG 分片追加（无锁） | 0 |

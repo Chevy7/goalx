@@ -14,13 +14,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from agents import OpenAIChatCompletionsModel, set_tracing_disabled
 from openai import AsyncOpenAI, OpenAI, PermissionDeniedError, RateLimitError
 from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
 
 from goalx_backend.config import Settings
 from goalx_backend.data.results import category_spend_cny, record_cost
 from goalx_backend.db import atomic
+from goalx_backend.errors import GoalxError
 
 COST_CATEGORY = "llm_call"
 
@@ -41,12 +41,18 @@ _LEVEL_POOL_ONLY = 2
 _LEVEL_FREE_ONLY = 3
 
 
-class LlmBudgetExceeded(RuntimeError):
+class LlmBudgetExceeded(GoalxError, RuntimeError):
     """月预算熔断拒绝调用（票 08 不变量：超限抛错不静默）。"""
 
+    default_error_code = "BUDGET_EXCEEDED"
+    default_http_status = 429
 
-class LlmKeyMissing(RuntimeError):
+
+class LlmKeyMissing(GoalxError, RuntimeError):
     """GLM_API_KEY 未配置——调用前显式失败，不落入空 key 请求。"""
+
+    default_error_code = "LLM_KEY_MISSING"
+    default_http_status = 503
 
 
 class ModelTier(StrEnum):
@@ -243,23 +249,15 @@ def glm_chat(
     )
 
 
-def agent_model(settings: Settings, model: str) -> OpenAIChatCompletionsModel:
-    """
-    openai-agents 框架的 GLM 模型工厂（ADR 0004 / 票 03 定案）。
-
-    GLM 无 /responses API——必须走 OpenAIChatCompletionsModel（异步，
-    只吃 AsyncOpenAI）并关闭 agents 的 tracing（票 02）。agents 路径的
-    记账由调用方在 Run 结束后从 usage 汇总补记（本工厂不拦截）。
-    """
-    set_tracing_disabled(True)
-    return OpenAIChatCompletionsModel(
-        model=model,
-        openai_client=AsyncOpenAI(
-            api_key=settings.glm_api_key,
-            base_url=settings.glm_base_url,
-            timeout=settings.glm_request_timeout,
-            max_retries=3,
-        ),
+def async_openai_client(
+    settings: Settings, *, base_url: str | None = None
+) -> AsyncOpenAI:
+    """Create a native AsyncOpenAI client for streaming chat completions."""
+    return AsyncOpenAI(
+        api_key=settings.glm_api_key,
+        base_url=base_url or settings.glm_base_url,
+        timeout=settings.glm_request_timeout,
+        max_retries=3,
     )
 
 
@@ -270,7 +268,7 @@ __all__ = [
     "LlmKeyMissing",
     "ModelTier",
     "Purpose",
-    "agent_model",
+    "async_openai_client",
     "breaker_level",
     "estimate_cost_cny",
     "glm_chat",

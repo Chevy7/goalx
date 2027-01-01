@@ -3,7 +3,7 @@
  * Venue Lens resolution (MD-06 / M-3 / Ex-3).
  */
 
-import type { TodayFixture } from "../api/goalx";
+import type { TodayFixture } from "../api/types";
 import type { DeskSortKey, DeskTierFilter, DeskVenueFilter } from "./route-search";
 
 export type VenueLens = "cross_venue" | "sporttery" | "polymarket";

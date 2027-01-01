@@ -255,6 +255,21 @@ export function useWorkstation(): WorkstationState {
 	return useSyncExternalStore(workstationStore.subscribe, workstationStore.getSnapshot, () => DEFAULT_STATE);
 }
 
+export interface TapeNavigator {
+	move: (delta: 1 | -1) => boolean;
+	openFocused: () => boolean;
+}
+
+let activeTapeNavigator: TapeNavigator | null = null;
+
+export function registerTapeNavigator(nav: TapeNavigator | null): void {
+	activeTapeNavigator = nav;
+}
+
+export function getTapeNavigator(): TapeNavigator | null {
+	return activeTapeNavigator;
+}
+
 export const workstationActions = {
 	toggleRail: (): void => workstationStore.toggleRail(),
 	toggleDock: (): void => workstationStore.toggleDock(),

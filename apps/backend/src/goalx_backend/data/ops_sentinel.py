@@ -38,10 +38,13 @@ from goalx_backend.data import (
     propline_proof,
     results,
 )
+from goalx_backend.data import team_aliases as team_align
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.publications import latest_publications
 from goalx_backend.db import table_exists, utc_now_iso
-from goalx_backend.modelling import calibrated, team_align
+from goalx_backend.modelling import calibrated
+from goalx_backend.storage_backup import check_backup_volume_isolation
+from goalx_backend.storage_layout import StorageLayout
 
 ANCHOR_BOOK_DICTIONARY: dict[str, str] = {
     "cid177": "平博 1X2 (Pinnacle)",
@@ -623,6 +626,13 @@ def ops_sentinel_snapshot(
     if disk["status"] == "degraded":
         degraded_reasons.append("disk_usage_unavailable")
 
+    backup_layout = StorageLayout.from_settings(settings)
+    backup_volume_isolation = check_backup_volume_isolation(
+        backup_layout.state_root, backup_layout.resolved_backup_dir
+    )
+    if backup_volume_isolation["status"] == "warn":
+        degraded_reasons.append("same_volume_backup_risk")
+
     findings_raw = ops_alerts.evaluate_health(conn, store, settings, now=current)
     findings = [
         {
@@ -682,6 +692,7 @@ def ops_sentinel_snapshot(
         "watermarks": watermarks,
         "quarantine": quarantine,
         "disk": disk,
+        "backup_volume_isolation": backup_volume_isolation,
         "calibration": cal_health.to_dict(),
         "channels": {
             "macos_enabled": bool(settings.alert_macos_enabled),

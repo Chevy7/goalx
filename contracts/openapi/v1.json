@@ -899,8 +899,8 @@
         "tags": [
           "bets"
         ],
-        "summary": "建议仓位(只读): 纸面 flat / 真金 ¼Kelly + 单注上限截断",
-        "description": "只读注额建议（票 wb-06，不自动改单）。\n\nEV≤0 → ¥0；paper 一律 flat（红线，与组合引擎 flat 档同口径）；\nlive = ¼ fractional Kelly（f* = EV/(odds-1) 取 1/4）截断单注 cap%；\n不足 1% 下限→竞彩最低注 ¥2 参与或跳过（人裁决，measure-09）。\n串关注额=单关口径（传联合赔率/联合 EV，整注一个 Kelly，不分腿）。",
+        "summary": "建议仓位(只读): 纸面 flat / 真金 ¼Kelly + 免税硬帽截断",
+        "description": "只读注额建议（票 wb-06 / v4 Ex-C8，不自动改单）。\n\nEV≤0 → ¥0；paper 一律 flat；live = ¼ fractional Kelly × 收缩系数 +\n``evaluate_tax_cliff`` 免税硬帽截断（感知同计税组在途潜在最高奖金）。",
         "operationId": "stake_advice_api_v1_stake_advice_post",
         "requestBody": {
           "content": {
@@ -3224,6 +3224,28 @@
         }
       }
     },
+    "/api/v1/validation/kernel-health": {
+      "get": {
+        "tags": [
+          "validation"
+        ],
+        "summary": "现役 PricingKernel (canonical) 四维体检面",
+        "description": "五玩法校准曲线/ECE、EV_lower 覆盖、CLV 分布与校准工件到期倒计时。",
+        "operationId": "get_pricing_kernel_health_api_v1_validation_kernel_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PricingKernelHealthView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/backtest/baseline-quality": {
       "get": {
         "tags": [
@@ -3473,8 +3495,8 @@
         "tags": [
           "evidence"
         ],
-        "summary": "追问 analyst(AG-UI 1.0 事件流,票 15)",
-        "description": "追问端点：请求体 = AG-UI ``RunAgentInput``。\n\nschema 由 ag-ui-protocol 1.0 规范定义，不在本契约内复制；响应 =\nAG-UI 1.0 事件 SSE。prompt 只注入该场已存证情报（回答只引存证\n条目）；无情报场次走诚实降级话术（不调模型，零成本）；每次调用\n按 usage 记 cost_ledger（用途标签 ask；断开/失败路径 usage 未定不\n记账，票 08②）。追问是增量交互面——不落任何预测/证据工件。",
+        "summary": "追问 analyst（原生 SSE JSON 帧流，v4 Ticket 04）",
+        "description": "追问端点：接受 ``question`` 或兼容 ``messages`` + ``thread_id``。\n\n响应为原生 SSE JSON 帧（``delta`` / ``done`` / ``error``）。prompt 只注入\n该场已存证情报；无情报场次走诚实降级话术（不调模型，零成本）；预算熔断\n在开流前返回 HTTP ``429`` + ``error_code=\"BUDGET_EXCEEDED\"``。",
         "operationId": "ask_analyst_api_v1_fixtures__fixture_id__ask_post",
         "parameters": [
           {
@@ -3500,7 +3522,10 @@
             "description": "fixture 不存在"
           },
           "422": {
-            "description": "请求体非 AG-UI RunAgentInput 或无用户问题"
+            "description": "请求体无效或无用户问题"
+          },
+          "429": {
+            "description": "月度预算熔断拒绝调用（BUDGET_EXCEEDED）"
           }
         }
       }
@@ -4822,6 +4847,80 @@
         "title": "AnchorMatrixView",
         "description": "Weekly anchor sentinel axes and per-competition coverage matrix."
       },
+      "ArtifactStatusView": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "diagnostic_only": {
+            "type": "boolean",
+            "title": "Diagnostic Only"
+          },
+          "artifact_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Version"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "remaining_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining Hours"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "diagnostic_only"
+        ],
+        "title": "ArtifactStatusView",
+        "description": "Active ``CalibrationArtifact`` signature and expiry countdown."
+      },
       "AttributionBucket": {
         "properties": {
           "key": {
@@ -5036,6 +5135,56 @@
         ],
         "title": "BacktestRunView",
         "description": "一行回测 run。"
+      },
+      "BackupVolumeIsolationView": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "warn"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "state_root": {
+            "type": "string",
+            "title": "State Root"
+          },
+          "backup_dir": {
+            "type": "string",
+            "title": "Backup Dir"
+          },
+          "state_root_dev": {
+            "type": "integer",
+            "title": "State Root Dev"
+          },
+          "backup_dir_dev": {
+            "type": "integer",
+            "title": "Backup Dir Dev"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "state_root",
+          "backup_dir",
+          "state_root_dev",
+          "backup_dir_dev"
+        ],
+        "title": "BackupVolumeIsolationView",
+        "description": "Physical volume isolation status between state_root and backup_dir."
       },
       "BankrollEventView": {
         "properties": {
@@ -6741,6 +6890,25 @@
         "title": "ClvBucketStats",
         "description": "距开赛分桶（单关）的 beat 汇总。"
       },
+      "ClvBucketView": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "label",
+          "count"
+        ],
+        "title": "ClvBucketView",
+        "description": "Single histogram bucket of CLV vs sharp close."
+      },
       "ClvDenominator": {
         "properties": {
           "settled_bets": {
@@ -6794,6 +6962,58 @@
         ],
         "title": "ClvDenominator",
         "description": "报表分母：采集面四计 + 去重面五计（键集冻结，票 06）。"
+      },
+      "ClvDistributionView": {
+        "properties": {
+          "sample_size": {
+            "type": "integer",
+            "title": "Sample Size",
+            "default": 0
+          },
+          "mean_clv": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Clv"
+          },
+          "median_clv": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Clv"
+          },
+          "beat_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Beat Rate"
+          },
+          "buckets": {
+            "items": {
+              "$ref": "#/components/schemas/ClvBucketView"
+            },
+            "type": "array",
+            "title": "Buckets"
+          }
+        },
+        "type": "object",
+        "title": "ClvDistributionView",
+        "description": "Distribution of realized CLV vs sharp close."
       },
       "ClvGroupStats": {
         "properties": {
@@ -8629,6 +8849,123 @@
         "title": "EdgeSourceFaceView",
         "description": "分来源账户行（edge-program 票 01）：分来源 P&L + CLV 滚动。\n\nclv 均值/标准误按场簇并一（票 13：同场多锚并成一场，跨场统计）。"
       },
+      "EndogenousFeaturesView": {
+        "properties": {
+          "venue_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Venue Name"
+          },
+          "stadium_cluster": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stadium Cluster"
+          },
+          "away_travel_km": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Away Travel Km"
+          },
+          "home_rest_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Home Rest Hours"
+          },
+          "away_rest_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Away Rest Hours"
+          },
+          "rest_diff_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rest Diff Hours"
+          },
+          "referee_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Referee Name"
+          },
+          "referee_prior_matches": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Referee Prior Matches"
+          },
+          "referee_penalty_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Referee Penalty Rate"
+          },
+          "referee_red_card_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Referee Red Card Rate"
+          }
+        },
+        "type": "object",
+        "title": "EndogenousFeaturesView",
+        "description": "PIT endogenous venue/travel/rest/referee discipline summary (v4 Ex-C9)."
+      },
       "Environment": {
         "type": "string",
         "enum": [
@@ -9305,6 +9642,16 @@
               }
             ],
             "title": "Result Void"
+          },
+          "endogenous_features": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EndogenousFeaturesView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -10640,6 +10987,39 @@
         "title": "IntelQuality",
         "description": "情报质量列（报告列不设门槛）。"
       },
+      "IntervalCoverageView": {
+        "properties": {
+          "sample_size": {
+            "type": "integer",
+            "title": "Sample Size",
+            "default": 0
+          },
+          "nominal_coverage": {
+            "type": "number",
+            "title": "Nominal Coverage",
+            "default": 0.84
+          },
+          "empirical_coverage": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Empirical Coverage"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "accumulating"
+          }
+        },
+        "type": "object",
+        "title": "IntervalCoverageView",
+        "description": "Conservative ``EV_lower`` / ``p_lower`` interval coverage reading."
+      },
       "JingcaiRoutingCardView": {
         "properties": {
           "listed": {
@@ -10852,6 +11232,70 @@
         ],
         "title": "Joint",
         "description": "Conditional independence point model with conservative dependence sensitivity."
+      },
+      "KernelMarketHealthView": {
+        "properties": {
+          "market": {
+            "type": "string",
+            "title": "Market"
+          },
+          "sample_size": {
+            "type": "integer",
+            "title": "Sample Size"
+          },
+          "ece": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ece"
+          },
+          "rps_or_brier": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rps Or Brier"
+          },
+          "logloss": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Logloss"
+          },
+          "calibration_bins": {
+            "items": {
+              "$ref": "#/components/schemas/MarketCalibrationBinView"
+            },
+            "type": "array",
+            "title": "Calibration Bins"
+          },
+          "track_source": {
+            "type": "string",
+            "title": "Track Source",
+            "default": "canonical"
+          }
+        },
+        "type": "object",
+        "required": [
+          "market",
+          "sample_size"
+        ],
+        "title": "KernelMarketHealthView",
+        "description": "Per-market calibration reliability and skill summary."
       },
       "KernelWaterfallStep": {
         "properties": {
@@ -11140,6 +11584,35 @@
           "crs",
           "hafu"
         ]
+      },
+      "MarketCalibrationBinView": {
+        "properties": {
+          "bin_index": {
+            "type": "integer",
+            "title": "Bin Index"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "mean_pred": {
+            "type": "number",
+            "title": "Mean Pred"
+          },
+          "empirical_rate": {
+            "type": "number",
+            "title": "Empirical Rate"
+          }
+        },
+        "type": "object",
+        "required": [
+          "bin_index",
+          "count",
+          "mean_pred",
+          "empirical_rate"
+        ],
+        "title": "MarketCalibrationBinView",
+        "description": "Single empirical reliability curve bin."
       },
       "MarketIdentifiabilitySummary": {
         "properties": {
@@ -11794,6 +12267,55 @@
             ],
             "title": "Freshness Shadow Date"
           },
+          "empty_state_kind": {
+            "type": "string",
+            "enum": [
+              "has_candidates",
+              "engineering_blocked",
+              "valid_no_edge"
+            ],
+            "title": "Empty State Kind",
+            "default": "valid_no_edge"
+          },
+          "blocking_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Blocking Reasons"
+          },
+          "priced_fixture_count": {
+            "type": "integer",
+            "title": "Priced Fixture Count",
+            "default": 0
+          },
+          "admitted_candidate_count": {
+            "type": "integer",
+            "title": "Admitted Candidate Count",
+            "default": 0
+          },
+          "best_ev_lower": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best Ev Lower"
+          },
+          "closest_threshold_gap": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closest Threshold Gap"
+          },
           "caliber": {
             "type": "string",
             "title": "Caliber"
@@ -12136,6 +12658,16 @@
           },
           "disk": {
             "$ref": "#/components/schemas/DiskStatusView"
+          },
+          "backup_volume_isolation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BackupVolumeIsolationView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "calibration": {
             "$ref": "#/components/schemas/CalibrationHealthView"
@@ -14561,6 +15093,16 @@
             "type": "boolean",
             "title": "State Is Pre Sale Safe",
             "default": false
+          },
+          "sales_volume_prior": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SalesVolumePriorView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -14671,6 +15213,16 @@
               }
             ],
             "title": "Bonus Yuan"
+          },
+          "sales_volume_prior": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SalesVolumePriorView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -15672,6 +16224,45 @@
         "title": "PortfolioTicketAllocation",
         "description": "单张候选票的税后并发组合凯利配额结果。"
       },
+      "PricingKernelHealthView": {
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "title": "As Of"
+          },
+          "track": {
+            "type": "string",
+            "title": "Track",
+            "default": "canonical"
+          },
+          "markets": {
+            "items": {
+              "$ref": "#/components/schemas/KernelMarketHealthView"
+            },
+            "type": "array",
+            "title": "Markets"
+          },
+          "interval_coverage": {
+            "$ref": "#/components/schemas/IntervalCoverageView"
+          },
+          "clv_distribution": {
+            "$ref": "#/components/schemas/ClvDistributionView"
+          },
+          "artifact_status": {
+            "$ref": "#/components/schemas/ArtifactStatusView"
+          }
+        },
+        "type": "object",
+        "required": [
+          "as_of",
+          "markets",
+          "interval_coverage",
+          "clv_distribution",
+          "artifact_status"
+        ],
+        "title": "PricingKernelHealthView",
+        "description": "Four-dimensional health surface for ``PricingKernel (canonical)``."
+      },
       "PublicationItemView": {
         "properties": {
           "dataset": {
@@ -16226,6 +16817,40 @@
         "title": "ReviewQueueView",
         "description": "待复核清单。"
       },
+      "SalesVolumePriorView": {
+        "properties": {
+          "low_yuan": {
+            "type": "number",
+            "title": "Low Yuan"
+          },
+          "median_yuan": {
+            "type": "number",
+            "title": "Median Yuan"
+          },
+          "high_yuan": {
+            "type": "number",
+            "title": "High Yuan"
+          },
+          "rollover_boost_factor": {
+            "type": "number",
+            "title": "Rollover Boost Factor"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "low_yuan",
+          "median_yuan",
+          "high_yuan",
+          "rollover_boost_factor",
+          "source"
+        ],
+        "title": "SalesVolumePriorView",
+        "description": "售前销量区间先验（Pre-G3 历史均值 + 高滚存温和加成）。"
+      },
       "ScoreMatrixLabView": {
         "properties": {
           "lam_home": {
@@ -16733,6 +17358,19 @@
             "exclusiveMinimum": 0.0,
             "title": "Cap Fraction",
             "default": 0.05
+          },
+          "same_group_existing_prize": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Same Group Existing Prize",
+            "default": 0.0
+          },
+          "shrinkage_factor": {
+            "type": "number",
+            "maximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Shrinkage Factor",
+            "default": 1.0
           }
         },
         "type": "object",
@@ -16743,7 +17381,7 @@
           "odds"
         ],
         "title": "StakeAdviceRequest",
-        "description": "建议仓位输入（票 wb-06）：串关由调用方传联合赔率/联合 EV（整注口径）。"
+        "description": "建议仓位输入（票 wb-06 / v4 Ex-C8）：串关由调用方传联合赔率/联合 EV。"
       },
       "StakeSuggestion": {
         "properties": {
@@ -16781,6 +17419,33 @@
             "title": "Capped",
             "default": false
           },
+          "tax_free_cap": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tax Free Cap"
+          },
+          "tax_zone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tax Zone"
+          },
+          "same_group_existing_prize": {
+            "type": "number",
+            "title": "Same Group Existing Prize",
+            "default": 0.0
+          },
           "reason": {
             "type": "string",
             "title": "Reason"
@@ -16793,7 +17458,7 @@
           "reason"
         ],
         "title": "StakeSuggestion",
-        "description": "建议输出：注额 + 档位 + 理由（只读，不自动改单）。"
+        "description": "建议输出：注额 + 档位 + 税阶硬帽 + 理由（只读，不自动改单）。"
       },
       "StakeTier": {
         "type": "string",

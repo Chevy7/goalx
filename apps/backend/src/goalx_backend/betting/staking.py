@@ -53,13 +53,16 @@ class StakeTier(StrEnum):
 
 
 class StakeSuggestion(BaseModel):
-    """建议输出：注额 + 档位 + 理由（只读，不自动改单）。"""
+    """建议输出：注额 + 档位 + 税阶硬帽 + 理由（只读，不自动改单）。"""
 
     stake: float
     tier: StakeTier
     fraction: float | None = None
     full_kelly_fraction: float | None = None
     capped: bool = False
+    tax_free_cap: float | None = None
+    tax_zone: str | None = None
+    same_group_existing_prize: float = 0.0
     reason: str
 
 
@@ -74,15 +77,92 @@ def _pct(value: float) -> str:
     return f"{value * 100:.1f}%"
 
 
+def _expected_log_growth(
+    bankroll: float, stake: float, win_prob: float, net_payout: float
+) -> float:
+    """Expected log-wealth growth ``p * ln(1 + (net - s)/B) + (1-p) * ln(1 - s/B)``."""
+    if bankroll <= 0.0 or stake <= 0.0:
+        return 0.0
+    if stake >= bankroll:
+        return -math.inf
+    win_term = 1.0 + (net_payout - stake) / bankroll
+    loss_term = 1.0 - stake / bankroll
+    if win_term <= 0.0 or loss_term <= 0.0:
+        return -math.inf
+    p = max(0.0, min(1.0, win_prob))
+    return p * math.log(win_term) + (1.0 - p) * math.log(loss_term)
+
+
+def _apply_tax_cliff_guard(
+    *,
+    bankroll: float,
+    candidate_stake: float,
+    ev: float,
+    odds: float,
+    same_group_existing_prize: float,
+    reason: str,
+    capped: bool,
+) -> tuple[float, bool, float, str, str]:
+    """Clamp candidate stake via ``evaluate_tax_cliff`` avoiding 20% dead zone."""
+    from goalx_backend.betting import tax_cliff as tc  # noqa: PLC0415
+
+    conservative_prob = max(0.0, min(1.0, (ev + 1.0) / odds))
+    ev_res = tc.evaluate_tax_cliff(
+        [odds],
+        candidate_stake,
+        same_group_existing_prize=same_group_existing_prize,
+        conservative_prob=conservative_prob,
+    )
+    cap_stake = ev_res.tax_free_stake_cap
+    if ev_res.zone == "tax_free":
+        return candidate_stake, capped, cap_stake, ev_res.zone, reason
+    if ev_res.zone == "dead_zone":
+        new_stake = max(0.0, min(candidate_stake, cap_stake))
+        note = (
+            "；已受免税硬帽约束（同计税组在途潜在派彩 "
+            f"¥{same_group_existing_prize:.2f}，"
+            f"免税注额上限 ¥{cap_stake:.0f}），避开 (¥10,000, ¥12,500] 20% 税死区"
+        )
+        return new_stake, True, cap_stake, "tax_free", reason + note
+    # above_cliff: allow cross-cliff only if after-tax log-growth strictly beats cap.
+    cap_eval = tc.evaluate_tax_cliff(
+        [odds],
+        cap_stake,
+        same_group_existing_prize=same_group_existing_prize,
+        conservative_prob=conservative_prob,
+    )
+    g_high = _expected_log_growth(
+        bankroll, candidate_stake, conservative_prob, ev_res.net_payout_after_tax
+    )
+    g_cap = _expected_log_growth(
+        bankroll, cap_stake, conservative_prob, cap_eval.net_payout_after_tax
+    )
+    if ev_res.allow_cross_cliff_override and g_high > g_cap:
+        note = (
+            f"；跨带涉税提示：税后对数增长率优于免税上限 ¥{cap_stake:.0f}"
+            f"（预计代扣 20% 偶然所得税 ¥{ev_res.estimated_tax:.2f}）"
+        )
+        return candidate_stake, capped, cap_stake, "above_cliff", reason + note
+    note = (
+        f"；已受免税硬帽约束（同计税组在途潜在派彩 ¥{same_group_existing_prize:.2f}，"
+        f"免税注额上限 ¥{cap_stake:.0f}），高带税后效用未占优"
+    )
+    clamped = max(0.0, min(candidate_stake, cap_stake))
+    return clamped, True, cap_stake, "tax_free", reason + note
+
+
 def suggest_stake(
     mode: BetMode,
     bankroll: float,
     ev: float,
     odds: float,
     cap_fraction: float = MAX_BET_FRACTION,
+    *,
+    same_group_existing_prize: float = 0.0,
+    shrinkage_factor: float = 1.0,
 ) -> StakeSuggestion:
     """
-    建议注额（纯函数）。
+    建议注额（纯函数，收敛至 Baker-McHale 收缩凯利 + ``evaluate_tax_cliff`` 硬帽）。
 
     Args:
         mode: 纸面/真金——纸面一律 flat（红线），真金 ¼ fractional Kelly。
@@ -90,9 +170,8 @@ def suggest_stake(
         ev: 单位 EV（如 0.05 = +5%；串关传联合 EV = Π(1+EV_i) − 1）。
         odds: decimal 赔率（串关传联合赔率；须 >1）。
         cap_fraction: live 单注上限占 bankroll 比例（≤5%，默认 5%）。
-
-    Returns:
-        StakeSuggestion：注额/档位/占比/满 Kelly 对照/是否截断/理由文本。
+        same_group_existing_prize: 同计税组当日在途潜在最高奖金（元）。
+        shrinkage_factor: Baker-McHale 不确定度收缩系数（默认 1.0，范围 (0, 1]）。
 
     """
     if odds <= 1:
@@ -105,6 +184,7 @@ def suggest_stake(
         return StakeSuggestion(
             stake=0.0,
             tier=StakeTier.EV_NON_POSITIVE,
+            same_group_existing_prize=same_group_existing_prize,
             reason=(
                 f"EV {_pct(ev)} ≤ 0——建议不投（¥0）。EV 是诊断量非机会信号："
                 "无正期望时不给注额，防止“看系统有推荐再自己加码”。"
@@ -112,7 +192,14 @@ def suggest_stake(
         )
     if mode is BetMode.PAPER:
         return _flat_stake(bankroll)
-    return _quarter_kelly_stake(bankroll, ev, odds, cap_fraction)
+    return _quarter_kelly_stake(
+        bankroll,
+        ev,
+        odds,
+        cap_fraction,
+        same_group_existing_prize=same_group_existing_prize,
+        shrinkage_factor=shrinkage_factor,
+    )
 
 
 def _flat_stake(bankroll: float) -> StakeSuggestion:
@@ -147,26 +234,33 @@ def _flat_stake(bankroll: float) -> StakeSuggestion:
 
 
 def _quarter_kelly_stake(
-    bankroll: float, ev: float, odds: float, cap_fraction: float
+    bankroll: float,
+    ev: float,
+    odds: float,
+    cap_fraction: float,
+    *,
+    same_group_existing_prize: float = 0.0,
+    shrinkage_factor: float = 1.0,
 ) -> StakeSuggestion:
     """
     真金 ¼ fractional Kelly：f* = EV/(odds−1) 取 1/4，截断单注 cap% 上限。
 
-    比例建议不足 1% 下限（measure-09 语义）→ 按竞彩最低注参与并明示
-    人裁决，**不再抬到 1% 比例**——抬底会把微小优势放大数倍满 Kelly
-    （odds 6/EV 1%：¼Kelly 0.05% 抬到 1% = 5 倍满 Kelly）。
+    结合 Baker-McHale 收缩与 ``evaluate_tax_cliff`` 免税硬帽（Ex-C8），
+    比例建议不足 1% 下限（measure-09 语义）→ 按竞彩最低注参与并明示人裁决。
     """
     if bankroll <= 0:
         return StakeSuggestion(
             stake=0.0,
             tier=StakeTier.UNFUNDED,
+            same_group_existing_prize=same_group_existing_prize,
             reason=(
                 "真金建议 = ¼ fractional Kelly（f* = EV/(odds−1) 取 1/4，"
                 "单注上限截断），但资金池未入金——暂无注额建议（入金后按比例校准）"
             ),
         )
+    shrink = max(0.0, min(1.0, shrinkage_factor))
     full = ev / (odds - 1)
-    quarter = full * KELLY_FRACTION
+    quarter = full * KELLY_FRACTION * shrink
     capped = quarter > cap_fraction
     if quarter < MIN_BET_FRACTION:
         stake = MIN_STAKE_CNY
@@ -178,36 +272,43 @@ def _quarter_kelly_stake(
         )
         if stake > bankroll * cap_fraction:
             reason += "；bankroll 较小：最低注已超出上限——建议先入金再按比例投注"
-        return StakeSuggestion(
-            stake=stake,
-            tier=StakeTier.QUARTER_KELLY,
-            fraction=stake / bankroll,
-            full_kelly_fraction=full,
-            capped=capped,
-            reason=reason,
-        )
-    fraction = min(quarter, cap_fraction)
-    stake = max(_floor_even_yuan(bankroll * fraction), MIN_STAKE_CNY)
-    reason = (
-        f"真金 ¼ fractional Kelly：f* = EV/(odds−1) = {_pct(full)}"
-        f"，取 1/4 = {_pct(quarter)}"
-    )
-    if capped:
-        reason += f"，已按单注上限 {cap_fraction * 100:.0f}% 截断 → {_pct(fraction)}"
     else:
-        reason += f" → 占比 {_pct(fraction)}"
-    reason += (
-        f" → ¥{stake:.2f}；单注比例上限 {cap_fraction * 100:.0f}%"
-        f"（不足下限场景按竞彩最低 ¥{MIN_STAKE_CNY:.0f} 人裁决）"
+        fraction = min(quarter, cap_fraction)
+        stake = max(_floor_even_yuan(bankroll * fraction), MIN_STAKE_CNY)
+        reason = (
+            f"真金 ¼ fractional Kelly：f* = EV/(odds−1) = {_pct(full)}"
+            f"，取 1/4 = {_pct(quarter)}"
+        )
+        if capped:
+            reason += (
+                f"，已按单注上限 {cap_fraction * 100:.0f}% 截断 → {_pct(fraction)}"
+            )
+        else:
+            reason += f" → 占比 {_pct(fraction)}"
+        reason += (
+            f" → ¥{stake:.2f}；单注比例上限 {cap_fraction * 100:.0f}%"
+            f"（不足下限场景按竞彩最低 ¥{MIN_STAKE_CNY:.0f} 人裁决）"
+        )
+        if stake > bankroll * cap_fraction:
+            reason += "；bankroll 较小：最低注已超出上限——建议先入金再按比例投注"
+    stake, capped, tax_free_cap, tax_zone, reason = _apply_tax_cliff_guard(
+        bankroll=bankroll,
+        candidate_stake=stake,
+        ev=ev,
+        odds=odds,
+        same_group_existing_prize=same_group_existing_prize,
+        reason=reason,
+        capped=capped,
     )
-    if stake > bankroll * cap_fraction:
-        reason += "；bankroll 较小：最低注已超出上限——建议先入金再按比例投注"
     return StakeSuggestion(
         stake=stake,
         tier=StakeTier.QUARTER_KELLY,
         fraction=stake / bankroll,
         full_kelly_fraction=full,
         capped=capped,
+        tax_free_cap=tax_free_cap,
+        tax_zone=tax_zone,
+        same_group_existing_prize=same_group_existing_prize,
         reason=reason,
     )
 

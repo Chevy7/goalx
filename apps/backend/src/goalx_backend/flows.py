@@ -271,6 +271,6 @@ def stack_watchdog_flow() -> dict[str, object]:
 
 def morning_materialize_flow() -> dict[str, object]:
     """早高峰 08:05 六段顺序物化 DAG 薄壳（单锁顺序推进，消除早间抢锁）。"""
-    summary = tasks.morning_materialize_run()
+    summary = tasks.morning_materialize_run(spawn_stages=True)
     logger.info("morning materialize: {}", summary)
     return summary

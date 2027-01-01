@@ -1512,13 +1512,116 @@ def _collect_sharp_1x2_events(
     return events, filtered_future
 
 
-def _collect_sharp_line_events(
+def _model_line_win_prob(
+    lam_home: float,
+    lam_away: float,
+    line: float,
+    *,
+    kind: Literal["ah", "ou"],
+    rho: float = 0.0,
+    kappa: float = 0.0,
+) -> float:
+    """Break-even win prob ``W / (1 - P_push)`` on quarter/half/integer lines."""
+    matrix = (
+        ScoreMatrix.from_overdispersed(
+            lam_home, lam_away, rho=rho, overdispersion=kappa, size=MATRIX_SIZE
+        )
+        if kappa > 0.0
+        else ScoreMatrix.from_lambdas(lam_home, lam_away, rho=rho, size=MATRIX_SIZE)
+    )
+    shift = 0.25 if abs(round(line * 4) % 2) == 1 else 0.0
+    sublines = (line - shift, line + shift) if shift > 0.0 else (line,)
+    total_win = 0.0
+    total_push = 0.0
+    for ln in sublines:
+        win = 0.0
+        push = 0.0
+        for h, row in enumerate(matrix.grid):
+            for a, p in enumerate(row):
+                margin = (h - a + ln) if kind == "ah" else (h + a - ln)
+                if margin > 1e-9:  # noqa: PLR2004
+                    win += p
+                elif abs(margin) <= 1e-9:  # noqa: PLR2004
+                    push += p
+        total_win += win
+        total_push += push
+    n = float(len(sublines))
+    denom = max(_EPS, 1.0 - total_push / n)
+    return _clamp((total_win / n) / denom, 1e-6, 1.0 - 1e-6)
+
+
+def _project_line_prob_to_anchor(  # noqa: PLR0913 - explicit line projection inputs
+    prob_at_line: float,
+    line: float,
+    anchor_line: float,
+    *,
+    kind: Literal["ah", "ou"],
+    base_lam_home: float,
+    base_lam_away: float,
+    rho: float = 0.0,
+    kappa: float = 0.0,
+) -> float:
+    """
+    Project a de-vigged quote probability at ``line`` onto ``anchor_line``.
+
+    Solves the 1-D intensity shift (spread ``s`` for AH, total ``tau`` for OU)
+    matching ``prob_at_line`` at ``line``, then evaluates the equivalent
+    probability at ``anchor_line``. Exact identity when ``line == anchor_line``.
+    """
+    if abs(line - anchor_line) < _QUARTER_LINE_TOL:
+        return prob_at_line
+    target = _clamp(prob_at_line, 1e-5, 1.0 - 1e-5)
+    base_tau = max(MIN_TOTAL, min(MAX_TOTAL, base_lam_home + base_lam_away))
+    if kind == "ah":
+
+        def _err_ah(spread: float) -> float:
+            lh = max(MIN_RATE, 0.5 * (base_tau + spread))
+            la = max(MIN_RATE, 0.5 * (base_tau - spread))
+            return (
+                _model_line_win_prob(lh, la, line, kind="ah", rho=rho, kappa=kappa)
+                - target
+            ) ** 2
+
+        res = minimize_scalar(
+            _err_ah, bounds=(-MAX_SPREAD, MAX_SPREAD), method="bounded"
+        )
+        best_s = float(res.x)
+        lh = max(MIN_RATE, 0.5 * (base_tau + best_s))
+        la = max(MIN_RATE, 0.5 * (base_tau - best_s))
+        return _model_line_win_prob(
+            lh, la, anchor_line, kind="ah", rho=rho, kappa=kappa
+        )
+
+    share_h = _clamp(base_lam_home / max(_EPS, base_lam_home + base_lam_away), 0.1, 0.9)
+
+    def _err_ou(tau: float) -> float:
+        lh = max(MIN_RATE, tau * share_h)
+        la = max(MIN_RATE, tau * (1.0 - share_h))
+        return (
+            _model_line_win_prob(lh, la, line, kind="ou", rho=rho, kappa=kappa) - target
+        ) ** 2
+
+    res = minimize_scalar(_err_ou, bounds=(MIN_TOTAL, MAX_TOTAL), method="bounded")
+    best_tau = float(res.x)
+    lh = max(MIN_RATE, best_tau * share_h)
+    la = max(MIN_RATE, best_tau * (1.0 - share_h))
+    return _model_line_win_prob(lh, la, anchor_line, kind="ou", rho=rho, kappa=kappa)
+
+
+def _collect_sharp_line_events(  # noqa: PLR0913 - explicit cross-line projection params
     quotes: Sequence[BookLineQuote],
     window_start: datetime,
     cutoff: datetime,
+    *,
+    kind: Literal["ah", "ou"] = "ah",
+    lam_home: float | None = None,
+    lam_away: float | None = None,
+    rho: float = 0.0,
+    kappa: float = 0.0,
 ) -> tuple[list[tuple[datetime, AnchorTier, float]], int]:
+    """Collect 60m sharp line events projected onto the latest primary anchor line."""
     filtered_future = 0
-    by_line: dict[float, list[tuple[datetime, AnchorTier, float]]] = {}
+    raw_events: list[tuple[datetime, AnchorTier, float, float]] = []
     for q in quotes:
         obs = _require_aware_utc(q.observed_at, "BookLineQuote.observed_at")
         if obs > cutoff:
@@ -1539,29 +1642,51 @@ def _collect_sharp_line_events(
             continue
         tier, _ = classified
         prob_a = power_implied((q.side_a_odds, q.side_b_odds))[0]
-        by_line.setdefault(round(q.line, 4), []).append((obs, tier, prob_a))
-    if not by_line:
+        raw_events.append((obs, tier, round(q.line, 4), prob_a))
+    if not raw_events:
         return [], filtered_future
-    # Select the reference line with the highest sharp quote count (tie-break:
-    # closest to p=0.5, then latest timestamp).
-    best_line = max(
-        by_line,
-        key=lambda ln: (
-            len(by_line[ln]),
-            -abs(by_line[ln][-1][2] - 0.5),
-            by_line[ln][-1][0],
-        ),
+    distinct_lines = {ln for _, _, ln, _ in raw_events}
+    if len(distinct_lines) == 1:
+        return [(obs, tier, prob) for obs, tier, _, prob in raw_events], filtered_future
+    # Anchor to the latest primary sharp line (tie-break: highest tier, closest to 0.5).
+    latest_item = max(
+        raw_events,
+        key=lambda item: (item[0], -_SHARP_FAMILY_ORDER[item[1]], -abs(item[3] - 0.5)),
     )
-    return by_line[best_line], filtered_future
+    anchor_line = latest_item[2]
+    base_lh = lam_home if (lam_home is not None and lam_home > 0.0) else 1.45
+    base_la = lam_away if (lam_away is not None and lam_away > 0.0) else 1.20
+    projected = [
+        (
+            obs,
+            tier,
+            _project_line_prob_to_anchor(
+                prob,
+                ln,
+                anchor_line,
+                kind=kind,
+                base_lam_home=base_lh,
+                base_lam_away=base_la,
+                rho=rho,
+                kappa=kappa,
+            ),
+        )
+        for obs, tier, ln, prob in raw_events
+    ]
+    return projected, filtered_future
 
 
-def run_sharp_nowcaster(
+def run_sharp_nowcaster(  # noqa: PLR0913 - optional baseline kernel params for jump projection
     quotes_1x2: Sequence[Book1X2Quote],
     quotes_ah: Sequence[BookLineQuote] = (),
     quotes_ou: Sequence[BookLineQuote] = (),
     *,
     cutoff: datetime,
     window_minutes: float = 60.0,
+    lam_home: float | None = None,
+    lam_away: float | None = None,
+    rho: float = 0.0,
+    kappa: float = 0.0,
 ) -> SharpNowcastResult:
     """Run friction-deadband log-odds Kalman filter across 3 sharp book families."""
     cut_utc = _require_aware_utc(cutoff, "cutoff")
@@ -1570,8 +1695,26 @@ def run_sharp_nowcaster(
     window_start = cut_utc - timedelta(minutes=window_minutes)
 
     ev_1x2, f_1x2 = _collect_sharp_1x2_events(quotes_1x2, window_start, cut_utc)
-    ev_ah, f_ah = _collect_sharp_line_events(quotes_ah, window_start, cut_utc)
-    ev_ou, f_ou = _collect_sharp_line_events(quotes_ou, window_start, cut_utc)
+    ev_ah, f_ah = _collect_sharp_line_events(
+        quotes_ah,
+        window_start,
+        cut_utc,
+        kind="ah",
+        lam_home=lam_home,
+        lam_away=lam_away,
+        rho=rho,
+        kappa=kappa,
+    )
+    ev_ou, f_ou = _collect_sharp_line_events(
+        quotes_ou,
+        window_start,
+        cut_utc,
+        kind="ou",
+        lam_home=lam_home,
+        lam_away=lam_away,
+        rho=rho,
+        kappa=kappa,
+    )
 
     active_set = {item[1] for item in (*ev_1x2, *ev_ah, *ev_ou)}
     active_families = tuple(sorted(active_set, key=lambda t: _SHARP_FAMILY_ORDER[t]))
@@ -1826,6 +1969,10 @@ def solve_pricing_kernel(
         bundle.quotes_ah,
         bundle.quotes_ou,
         cutoff=cutoff,
+        lam_home=lam_h,
+        lam_away=lam_a,
+        rho=rho_final,
+        kappa=kappa_final,
     )
     return PricingKernelResult(
         identification=Identification(

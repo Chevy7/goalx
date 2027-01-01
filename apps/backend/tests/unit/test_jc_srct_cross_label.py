@@ -650,6 +650,12 @@ def test_v1_bridge_has_no_family_probe(tmp_path: Path) -> None:
         score="2:0",
     )
     rconn = db.connect_research(":memory:")
+    from apps.backend.tests.conftest import seed_retired_archive_tables
+
+    seed_retired_archive_tables(
+        rconn,
+        ("jc_srct_identity", "jc_srct_identity_state", "jc_srct_name_variants"),
+    )
     ib.materialize_jc_srct_identity(rconn, store, duck_con)
     got = rconn.execute(
         "SELECT status, sid FROM jc_srct_identity WHERE jc_match_id = ?", ("1007206",)

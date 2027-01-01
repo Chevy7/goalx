@@ -521,6 +521,106 @@ def record_srct_outage_propline_alert(
     return inserted
 
 
+@dataclass(frozen=True)
+class FastlaneAdmittedCandidate:
+    """One pre-SaleStop fastlane ``admitted=True`` positive-EV alert input."""
+
+    fixture_id: int
+    match_label: str
+    market: str
+    selection: str
+    odds: float
+    walk_away_floor: float
+    ev_lower: float
+    ttl_seconds: int
+    goal_line: float | None = None
+
+
+def notify_fastlane_admitted_candidates(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    candidates: Sequence[FastlaneAdmittedCandidate],
+    *,
+    now: datetime | None = None,
+    cooldown_seconds: int | None = None,
+    macos_runner: Callable[..., Any] = subprocess.run,
+) -> list[DispatchedAlert]:
+    """Send cooldown-deduped macOS desktop notifications for admitted +EV hits."""
+    if not candidates:
+        return []
+    current = now or datetime.now(UTC)
+    checked_at = current.isoformat(timespec="seconds") if now else utc_now_iso()
+    eff_cooldown = timedelta(
+        seconds=(
+            cooldown_seconds
+            if cooldown_seconds is not None
+            else settings.alert_cooldown_seconds
+        )
+    )
+    latest_by_fp = _latest_events_by_fingerprint(conn)
+    pending: list[tuple[str, str, str, dict[str, Any]]] = []
+    for cand in candidates:
+        line_str = f"{cand.goal_line:g}" if cand.goal_line is not None else "none"
+        fp = (
+            f"fastlane_admitted:{cand.fixture_id}:{cand.market}:"
+            f"{cand.selection}:{line_str}"
+        )
+        prev = latest_by_fp.get(fp)
+        if prev is not None and _in_cooldown(
+            prev, current=current, cooldown=eff_cooldown
+        ):
+            continue
+        ttl_mins = max(0, round(cand.ttl_seconds / 60))
+        title = f"GoalX +EV 准入: {cand.match_label}"
+        body = (
+            f"{cand.market.upper()} {cand.selection} @{cand.odds:.2f} | "
+            f"EV_lower {cand.ev_lower * 100:+.1f}% | "
+            f"低于 @{cand.walk_away_floor:.2f} 停打 | TTL {ttl_mins}m"
+        )
+        pending.append(
+            (
+                fp,
+                title,
+                body,
+                {
+                    "fixture_id": cand.fixture_id,
+                    "market": cand.market,
+                    "selection": cand.selection,
+                    "goal_line": cand.goal_line,
+                    "odds": round(cand.odds, 4),
+                    "walk_away_floor": round(cand.walk_away_floor, 4),
+                    "ev_lower": round(cand.ev_lower, 6),
+                    "ttl_seconds": cand.ttl_seconds,
+                },
+            )
+        )
+    if not pending:
+        return []
+    # Dispatch external macOS notification strictly outside SQLite write transactions.
+    dispatched: list[DispatchedAlert] = []
+    for fp, title, body, detail in pending:
+        macos_status = _send_macos_notification(
+            title,
+            body,
+            enabled=settings.alert_macos_enabled,
+            runner=macos_runner,
+        )
+        dispatched.append(
+            DispatchedAlert(
+                fingerprint=fp,
+                kind="alert",
+                severity="info",
+                title=title,
+                body=body,
+                macos_delivery=macos_status,
+                email_delivery="skipped",
+                detail=detail,
+            )
+        )
+    _persist_alerts(conn, dispatched, recorded_at=checked_at)
+    return dispatched
+
+
 def run_ops_alert_check(  # noqa: PLR0913 - 测试接缝显式注入
     conn: sqlite3.Connection,
     store: CorpusStore,

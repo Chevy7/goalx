@@ -327,7 +327,7 @@ def test_duckdb_view_queryable(tmp_path: Path) -> None:
         ).fetchall()
         assert dict(counts) == {"had": 2, "hhad": 1, "ttg": 8}
         traj = con.execute(
-            "SELECT published_at FROM jc_sp_change_event "
+            "SELECT epoch_ms(published_at) FROM jc_sp_change_event "
             "WHERE match_id='100' AND playtype='had' "
             "ORDER BY published_at"
         ).fetchall()

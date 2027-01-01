@@ -208,19 +208,20 @@ def _read(
     limits: Mapping[str, datetime] | None = None,
 ) -> list[Sheet]:
     sql = """select sid,source,content_hash,payload,checksum,
-       try_cast(published_at as timestamptz) as ready
-       from prematch_news where ready<=?"""
+       epoch_ms(try_cast(published_at as timestamptz)) as ready_ms
+       from prematch_news where try_cast(published_at as timestamptz)<=?"""
     params: list[object] = [cut]
     if sids is not None:
         sql += " and sid in (select unnest(?))"
         params.append(list(sids))
     else:
-        sql += " and ready>=?"
+        sql += " and try_cast(published_at as timestamptz)>=?"
         params.append(cut - timedelta(days=91))
     out = []
-    for sid, source, digest, payload, checksum, ready in con.execute(
+    for sid, source, digest, payload, checksum, ready_ms in con.execute(
         sql, params
     ).fetchall():
+        ready = datetime.fromtimestamp(ready_ms / 1000.0, tz=UTC)
         if limits is not None and (sid not in limits or ready > limits[sid]):
             continue
         if not payload or _sha(payload) != checksum:

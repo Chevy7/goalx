@@ -1,54 +1,74 @@
-import { useChat } from "@ai-sdk/react";
-import { type FormEvent, useMemo, useRef, useState } from "react";
-import { createAskTransport } from "../../api/agui-transport";
-import type { IntelItem } from "../../api/goalx";
+import { type FormEvent, useEffect, useRef, useState } from "react";
+import { streamAskAnalyst } from "../../api/sse";
+import type { IntelItem } from "../../api/types";
 import { shortTime, TABULAR_NUMS } from "../../lib/ui";
 
 /**
- * 票 15：追问 analyst（AG-UI 1.0 流式交互面，V4 产品形态定案）。
+ * v4 Ticket 04: Native SSE analyst Q&A panel (zero @ai-sdk / @ag-ui deps).
  *
- * useChat + 自定义 transport（@ag-ui/client，A 案冻结）；后端只注入
- * 该场已存证情报——引用徽章按证据链情报渲染（来源+时点），证据弱点
- * 由 analyst 在回答末尾明说。无情报场次走后端诚实降级话术。
- *
- * 票 04：徽章按各条回答的决策时刻过滤（面板级时点边界）——本栈
- * useChat 不给消息打 createdAt，提交时（=后端 ask 的 moment）入队
- * 盖戳，助手消息按到达顺序领戳；晚于决策时刻采集的情报不回溯挂
- * 徽章（refetch 进来的新情报不会假装当时已可知）。残余：客户端与
- * 服务端时钟偏差会平移戳点（面板级容忍，不追服务端 recorded_at）。
+ * Keeps decision-moment citation filtering (only intel collected at or before
+ * question submission time is attached to an assistant answer).
  */
 
-type ChatMessage = { id: string; role: string };
+type ChatMessage = {
+	id: string;
+	role: "user" | "assistant";
+	text: string;
+	decidedAt?: number;
+};
 
 export function AskAnalystPanel({ fixtureId, intels }: { fixtureId: number; intels: IntelItem[] }) {
-	const transport = useMemo(() => createAskTransport(fixtureId), [fixtureId]);
-	const chat = useChat({ id: `ask-${fixtureId}`, transport });
+	const [messages, setMessages] = useState<ChatMessage[]>([]);
 	const [input, setInput] = useState("");
-	const decidedAt = useRef(new Map<string, number>());
-	const pendingMoments = useRef<number[]>([]);
-	for (const message of chat.messages as ChatMessage[]) {
-		if (message.role === "assistant" && !decidedAt.current.has(message.id)) {
-			// 提交时入队的决策时刻按序领取；队空（无对应提交）= 零徽章 fail-closed
-			const moment = pendingMoments.current.shift();
-			if (moment !== undefined) decidedAt.current.set(message.id, moment);
-		}
-	}
+	const [streaming, setStreaming] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+	const abortRef = useRef<AbortController | null>(null);
 
-	// 决策时刻 as_of 过滤；无戳兜底 = 零徽章（泄漏边界 fail-closed）
-	const intelsAsOf = (messageId: string): IntelItem[] => {
-		const moment = decidedAt.current.get(messageId);
-		return moment === undefined ? [] : intels.filter((intel) => new Date(intel.collected_at).getTime() <= moment);
+	useEffect(() => {
+		return () => {
+			abortRef.current?.abort();
+		};
+	}, []);
+
+	const intelsAsOf = (moment?: number): IntelItem[] => {
+		if (moment === undefined) return [];
+		return intels.filter((intel) => new Date(intel.collected_at).getTime() <= moment);
 	};
 
-	function submit(event: FormEvent) {
+	async function submit(event: FormEvent) {
 		event.preventDefault();
 		const text = input.trim();
-		if (!text || chat.status === "submitted" || chat.status === "streaming") {
-			return;
-		}
-		pendingMoments.current.push(Date.now()); // 决策时刻 = 提问时，非回答渲染时
-		void chat.sendMessage({ text });
+		if (!text || streaming) return;
+		const moment = Date.now();
+		const userId = crypto.randomUUID();
+		const assistantId = crypto.randomUUID();
 		setInput("");
+		setError(null);
+		setStreaming(true);
+		setMessages((prev) => [
+			...prev,
+			{ id: userId, role: "user", text },
+			{ id: assistantId, role: "assistant", text: "", decidedAt: moment },
+		]);
+		const controller = new AbortController();
+		abortRef.current = controller;
+		try {
+			await streamAskAnalyst({
+				fixtureId,
+				question: text,
+				signal: controller.signal,
+				onDelta: (delta) => {
+					setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, text: m.text + delta } : m)));
+				},
+			});
+		} catch (err) {
+			if (!controller.signal.aborted) {
+				setError(err instanceof Error ? err.message : "追问失败");
+			}
+		} finally {
+			if (abortRef.current === controller) abortRef.current = null;
+			setStreaming(false);
+		}
 	}
 
 	return (
@@ -57,8 +77,9 @@ export function AskAnalystPanel({ fixtureId, intels }: { fixtureId: number; inte
 				回答只引用上方已存证情报（来源/时点随徽章）；证据覆盖不足处 analyst 会明说——advisory 参考，不改注策。
 			</p>
 			<div className="mt-2 space-y-2" data-testid="ask-messages">
-				{chat.messages.map((message) => {
-					const cited = message.role === "assistant" && chat.status !== "streaming" ? intelsAsOf(message.id) : [];
+				{messages.map((message, index) => {
+					const isLastAssistant = message.role === "assistant" && streaming && index === messages.length - 1;
+					const cited = message.role === "assistant" && !isLastAssistant ? intelsAsOf(message.decidedAt) : [];
 					return (
 						<div
 							key={message.id}
@@ -69,15 +90,8 @@ export function AskAnalystPanel({ fixtureId, intels }: { fixtureId: number; inte
 							}
 							data-testid={`ask-msg-${message.role}`}
 						>
-							<span>
-								{message.parts
-									.filter((part): part is { type: "text"; text: string } => part.type === "text")
-									.map((part) => part.text)
-									.join("")}
-							</span>
-							{message.role === "assistant" &&
-							chat.status === "streaming" &&
-							chat.messages.at(-1)?.id === message.id ? (
+							<span>{message.text}</span>
+							{isLastAssistant ? (
 								<span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-info align-middle" aria-hidden />
 							) : null}
 							{cited.length > 0 ? (
@@ -97,15 +111,15 @@ export function AskAnalystPanel({ fixtureId, intels }: { fixtureId: number; inte
 					);
 				})}
 			</div>
-			{chat.error ? (
+			{error ? (
 				<p className="mt-1 text-xs text-destructive" data-testid="ask-error">
-					{chat.error instanceof Error ? chat.error.message : "追问失败"}——可重试或稍后再问。
-					<button type="button" className="ml-1 underline" onClick={() => chat.clearError()}>
+					{error}——可重试或稍后再问。
+					<button type="button" className="ml-1 underline" onClick={() => setError(null)}>
 						清除
 					</button>
 				</p>
 			) : null}
-			<form className="mt-2 flex gap-2" onSubmit={submit}>
+			<form className="mt-2 flex gap-2" onSubmit={(e) => void submit(e)}>
 				<input
 					value={input}
 					onChange={(event) => setInput(event.target.value)}
@@ -116,11 +130,11 @@ export function AskAnalystPanel({ fixtureId, intels }: { fixtureId: number; inte
 				/>
 				<button
 					type="submit"
-					disabled={!input.trim() || chat.status === "submitted" || chat.status === "streaming"}
+					disabled={!input.trim() || streaming}
 					data-testid="ask-submit"
 					className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-40"
 				>
-					{chat.status === "streaming" ? "回答中…" : "追问"}
+					{streaming ? "回答中…" : "追问"}
 				</button>
 			</form>
 			<p className={`mt-1 text-xs text-muted-foreground ${TABULAR_NUMS}`}>

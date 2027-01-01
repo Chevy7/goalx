@@ -367,7 +367,7 @@ def test_wave_a_external_sync_wrappers(
     from goalx_backend import tasks
 
     @contextmanager
-    def _fake_conn():
+    def _fake_conn(*_args: object, **_kwargs: object):
         yield db
 
     monkeypatch.setattr(tasks, "task_conn", _fake_conn)

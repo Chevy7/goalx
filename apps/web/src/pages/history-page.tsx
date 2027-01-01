@@ -1,15 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { Download } from "lucide-react";
-import { useMemo, useState } from "react";
-import {
-	type Bet,
-	type BetsDayBucket,
-	type BetsModeSummary,
-	type BetsSummaryFilters,
-	fetchBetsHistory,
-	fetchBetsSummary,
-} from "../api/goalx";
+import { useMemo, useRef, useState } from "react";
+import type { Bet, BetsDayBucket, BetsModeSummary, BetsSummaryFilters } from "../api/types";
 import { PageFrame } from "../components/app-shell";
 import { ChartErrorBoundary } from "../components/charts/chart-error-boundary";
 import type { EChartsOption } from "../components/charts/echarts";
@@ -18,10 +12,11 @@ import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
 import { StatusBadge } from "../components/status-badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
+import { betsHistoryQueryOptions, betsSummaryQueryOptions, fetchBetsHistory } from "../features/betting";
 import { resolveChartPalette } from "../lib/oklch";
-import { betsHistoryKey, betsSummaryFilteredKey } from "../lib/query-keys";
 import { beijingBusinessDate, legText, pnlClass, shortTime, signedCny, stakeText, TABULAR_NUMS } from "../lib/ui";
 import { useNow } from "../lib/use-now";
+import { observeVirtualRect } from "../lib/virtual-table";
 
 type Mode = "paper" | "live";
 
@@ -244,11 +239,7 @@ export function HistoryPage({
 		[startDay, competition, marketCode, strategy, slipForm, status],
 	);
 
-	const summaryQuery = useQuery({
-		queryKey: betsSummaryFilteredKey(summaryFilters as Record<string, unknown>),
-		queryFn: () => fetchBetsSummary(summaryFilters),
-		placeholderData: (prev) => prev,
-	});
+	const summaryQuery = useQuery(betsSummaryQueryOptions({ filters: summaryFilters, keepPreviousData: true }));
 
 	const historyParams = useMemo(
 		() => ({
@@ -260,11 +251,7 @@ export function HistoryPage({
 		[summaryFilters, mode, page],
 	);
 
-	const historyQuery = useQuery({
-		queryKey: betsHistoryKey(historyParams as Record<string, unknown>),
-		queryFn: () => fetchBetsHistory(historyParams),
-		placeholderData: (prev) => prev,
-	});
+	const historyQuery = useQuery(betsHistoryQueryOptions({ ...historyParams, keepPreviousData: true }));
 
 	const summaryData = summaryQuery.data;
 	const face = summaryData?.[mode];
@@ -324,6 +311,26 @@ export function HistoryPage({
 			setExporting(false);
 		}
 	}
+
+	const detailScrollRef = useRef<HTMLDivElement>(null);
+	const useDetailWindowing = pageRows.length > 50;
+	const detailVirtualizer = useVirtualizer({
+		count: pageRows.length,
+		getScrollElement: () => detailScrollRef.current,
+		estimateSize: () => 40,
+		overscan: 6,
+		initialRect: { width: 1200, height: 520 },
+		observeElementRect: observeVirtualRect(520),
+	});
+	const detailVirtualItems = useDetailWindowing ? detailVirtualizer.getVirtualItems() : [];
+	const detailPadTop = useDetailWindowing && detailVirtualItems.length > 0 ? (detailVirtualItems[0]?.start ?? 0) : 0;
+	const detailPadBottom =
+		useDetailWindowing && detailVirtualItems.length > 0
+			? Math.max(0, detailVirtualizer.getTotalSize() - (detailVirtualItems[detailVirtualItems.length - 1]?.end ?? 0))
+			: 0;
+	const detailRenderIndices = useDetailWindowing
+		? detailVirtualItems.map((item) => item.index)
+		: pageRows.map((_, idx) => idx);
 
 	return (
 		<PageFrame title="历史" embedded={embedded}>
@@ -711,7 +718,14 @@ export function HistoryPage({
 												</p>
 											) : (
 												<>
-													<div className="overflow-x-auto rounded-lg border border-border">
+													<div
+														ref={detailScrollRef}
+														className={
+															useDetailWindowing
+																? "max-h-[520px] overflow-auto rounded-lg border border-border"
+																: "overflow-x-auto rounded-lg border border-border"
+														}
+													>
 														<Table data-density="compact">
 															<TableHeader>
 																<TableRow>
@@ -725,7 +739,14 @@ export function HistoryPage({
 																</TableRow>
 															</TableHeader>
 															<TableBody>
-																{pageRows.map((bet) => {
+																{detailPadTop > 0 ? (
+																	<tr>
+																		<td colSpan={7} style={{ height: detailPadTop, padding: 0, border: 0 }} />
+																	</tr>
+																) : null}
+																{detailRenderIndices.map((idx) => {
+																	const bet = pageRows[idx];
+																	if (!bet) return null;
 																	const firstFid = bet.legs[0]?.fixture_id;
 																	const comps = [
 																		...new Set(
@@ -771,6 +792,11 @@ export function HistoryPage({
 																		</TableRow>
 																	);
 																})}
+																{detailPadBottom > 0 ? (
+																	<tr>
+																		<td colSpan={7} style={{ height: detailPadBottom, padding: 0, border: 0 }} />
+																	</tr>
+																) : null}
 															</TableBody>
 														</Table>
 													</div>

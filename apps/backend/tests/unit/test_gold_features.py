@@ -363,9 +363,65 @@ _HIST_SEED: list[tuple[str, str, str, int, int, str, float, float, float]] = [
 
 
 def _seed_running_face(db_path: Path) -> None:
+    from apps.backend.tests.conftest import seed_retired_archive_tables
+
+    from goalx_backend.data import results as rs_store
+
     conn = db.connect(db_path)
     db.migrate(conn)
-    conn.executemany(_HIST_INSERT, _HIST_SEED)
+    seed_retired_archive_tables(conn, ("understat_matches", "understat_sync_runs"))
+    rs_store.upsert_hist_matches(
+        conn,
+        [
+            {
+                **dict.fromkeys(rs_store._HIST_REQUIRED),
+                "competition": "E0",
+                "season": "2122",
+                "match_date": day,
+                "home_team": home,
+                "away_team": away,
+                "fthg": fthg,
+                "ftag": ftag,
+                "ftr": ftr,
+                "psc_home": psch,
+                "psc_draw": pscd,
+                "psc_away": psca,
+                "psh_home": 2.05,
+                "psh_draw": 3.30,
+                "psh_away": 3.10,
+                "avgc_home": 1.95,
+                "avgc_draw": 3.55,
+                "avgc_away": 3.95,
+                "avg_ou_over": 1.95,
+                "avg_ou_under": 1.85,
+                "avgc_ou_over": 1.90,
+                "avgc_ou_under": 1.80,
+                "ah_line": -0.5,
+                "avg_ah_home": 1.95,
+                "avg_ah_away": 1.95,
+                "ahc_line": -0.25,
+                "avgc_ah_home": 1.90,
+                "avgc_ah_away": 1.92,
+                "hthg": 1,
+                "htag": 0,
+                "htr": "H",
+                "referee": "RefX",
+                "shots_home": 12,
+                "shots_away": 8,
+                "shots_on_target_home": 5,
+                "shots_on_target_away": 3,
+                "corners_home": 6,
+                "corners_away": 4,
+                "fouls_home": 11,
+                "fouls_away": 9,
+                "yellow_home": 2,
+                "yellow_away": 2,
+                "red_home": 0,
+                "red_away": 0,
+            }
+            for day, home, away, fthg, ftag, ftr, psch, pscd, psca in _HIST_SEED
+        ],
+    )
     # understat xG 主源行（批 3 名字身份轮）：五行真名 H1/A1 恰达学习票数
     # （≥5）→ 双语映射学得、按名配对五场；u6 名字无映射（票数不足/异队）
     # → 禁兜底诚实弃配（no_mapping 桶，xG 留空不硬凑）
@@ -421,9 +477,9 @@ def _seed_elo_silver(store: CorpusStore) -> None:
 
 @pytest.fixture(autouse=True)
 def _wide_rate_window(monkeypatch: pytest.MonkeyPatch) -> None:
-    from limits import RateLimitItemPerMinute
+    from goalx_backend.rate_limit import RateSpec
 
-    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateLimitItemPerMinute(10**6))
+    monkeypatch.setattr(srct, "_REQUEST_WINDOW", RateSpec.per_minute(10**6))
 
 
 Built = tuple[CorpusStore, Settings, gold.GoldBuildReport]
@@ -1316,7 +1372,11 @@ def test_gold_records_what_it_read_and_consumers_can_recheck(built: Built) -> No
         assert verdict["consistent"] is False
         assert list(verdict["diff"]) == ["silver:srct/xg_observation"]
         assert "replaced" in verdict["diff"]["silver:srct/xg_observation"][0]
-        face.execute("UPDATE hist_matches SET referee = 'RefY' WHERE id = 1")
+        from goalx_backend.data import results as rs_store
+
+        mutated = dict(rs_store.hist_all_dicts(face)[0])
+        mutated["referee"] = "RefY"
+        rs_store.upsert_hist_matches(face, [mutated])
         face.commit()
         verdict = gold.verify_inputs_unchanged(store, face)
         assert set(verdict["diff"]) == {

@@ -1,4 +1,4 @@
-import type { GoalsFixture, GoalsSelection } from "../api/goalx";
+import type { GoalsFixture, GoalsSelection } from "../api/types";
 import type { GoalsLeg } from "../lib/basket-types";
 import { effectiveGoalsConservativeEv, type GoalsMarket, isGoalsPickable } from "../lib/combo-engine";
 import { TABULAR_NUMS } from "../lib/ui";

@@ -49,7 +49,6 @@ from datetime import time as dt_time
 from typing import cast
 
 import httpx
-from limits.strategies import MovingWindowRateLimiter
 from loguru import logger
 
 from goalx_backend.config import Settings
@@ -57,6 +56,7 @@ from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import srct
 from goalx_backend.rate_limit import (
     PriorityTokenBucket,
+    SlidingWindowLimiter,
     default_limiter,
     srct_priority_bucket,
 )
@@ -466,7 +466,7 @@ def _refresh_trailing_days(  # noqa: PLR0913 接缝与 collect_day 同集（防�
     summary: SrctNightSummary,
     *,
     budget: srct.NightBudget,
-    limiter: MovingWindowRateLimiter,
+    limiter: SlidingWindowLimiter,
     jitter: tuple[float, float] | None,
     sleeper: Callable[[float], None],
     rng: random.Random | None,
@@ -535,7 +535,7 @@ def _run_day_tasks(  # noqa: PLR0913 夜班逐日编排共享上下文
     summary: SrctNightSummary,
     budget: srct.NightBudget,
     request_cap: int,
-    limiter: MovingWindowRateLimiter,
+    limiter: SlidingWindowLimiter,
     jitter: tuple[float, float] | None,
     sleep_fn: Callable[[float], None],
     rng: random.Random | None,

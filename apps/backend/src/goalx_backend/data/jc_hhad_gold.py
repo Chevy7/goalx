@@ -109,13 +109,16 @@ def _capture_inputs(
             files.extend(entries)
         else:
             absent.append(label)
-    bronze = read_manifest.bronze_entry(
-        store.bronze_path(JC_PROVIDER, JC_SP_DATASET), dataset=MANIFEST_BRONZE
-    )
-    if bronze is None:
+    bronze_files = store._bronze_files(JC_PROVIDER, JC_SP_DATASET)
+    bronze_entries = [
+        e
+        for p in bronze_files
+        if (e := read_manifest.bronze_entry(p, dataset=MANIFEST_BRONZE)) is not None
+    ]
+    if not bronze_entries:
         absent.append(MANIFEST_BRONZE)
     else:
-        files.append(bronze)
+        files.extend(bronze_entries)
     rows, digest = bridge_rows_digest(bridge_path)
     return read_manifest.capture(
         MANIFEST_LABEL,
@@ -141,11 +144,15 @@ def _drift_checks(
         checks[label] = lambda root=root, before=before, label=label: (
             read_manifest.parquet_drift(root, before, dataset=label)
         )
-    bronze = next(iter(manifest.files_of(MANIFEST_BRONZE)), None)
-    bronze_path = store.bronze_path(JC_PROVIDER, JC_SP_DATASET)
+    bronze_entries = manifest.files_of(MANIFEST_BRONZE)
+    parent = store.bronze_path(JC_PROVIDER, JC_SP_DATASET).parent
     checks[MANIFEST_BRONZE] = lambda: (
         []
-        if bronze is not None and read_manifest.prefix_unchanged(bronze_path, bronze)
+        if bronze_entries
+        and all(
+            read_manifest.prefix_unchanged(parent / entry.rel, entry)
+            for entry in bronze_entries
+        )
         else [f"{MANIFEST_BRONZE}: prefix rewritten during build"]
     )
     recorded = {entry.name: entry for entry in manifest.tables}[MANIFEST_BRIDGE]
@@ -252,12 +259,11 @@ def build_jc_hhad_gold(
     """
     built_at = utc_now_iso()
     inputs = _capture_inputs(store, bridge_path, taken_at=built_at)
-    bronze = next(iter(inputs.files_of(MANIFEST_BRONZE)), None)
+    bronze_entries = inputs.files_of(MANIFEST_BRONZE)
+    total_bytes = sum(e.size for e in bronze_entries) if bronze_entries else None
     face, mid_of_sid, audit = build_jc_hhad_face_full(duck_con, bridge_path)
     kickoffs = load_kickoffs(duck_con, fallback_sids=face)
-    flags = load_single_flags(
-        store, limit_bytes=None if bronze is None else bronze.size
-    )
+    flags = load_single_flags(store, limit_bytes=total_bytes)
     rows: list[dict[str, object]] = []
     n_single = 0
     for sid in sorted(face):

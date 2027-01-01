@@ -1,4 +1,4 @@
-import type { ThreeVenueRouting } from "../../api/goalx";
+import type { ThreeVenueRouting } from "../../api/types";
 import { TABULAR_NUMS } from "../../lib/ui";
 
 type SelectionTripleInput = NonNullable<ThreeVenueRouting["jingcai"]["had_odds"]>;

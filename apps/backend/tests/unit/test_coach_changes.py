@@ -19,17 +19,26 @@ def _insert_hist(
     db: sqlite3.Connection,
     rows: list[tuple[str, str, str, str, str]],
 ) -> None:
-    """(competition, season, match_date, home, away) → hist_matches 行。"""
-    for comp, season, day, home, away in rows:
-        db.execute(
-            """
-            INSERT INTO hist_matches
-                (competition, season, match_date, home_team, away_team,
-                 fthg, ftag, ftr)
-            VALUES (?, ?, ?, ?, ?, 1, 0, 'H')
-            """,
-            (comp, season, day, home, away),
-        )
+    """(competition, season, match_date, home, away) → temp.hist_matches 行。"""
+    from goalx_backend.data import results as rs_store
+
+    rs_store.upsert_hist_matches(
+        db,
+        [
+            {
+                **dict.fromkeys(rs_store._HIST_REQUIRED),
+                "competition": comp,
+                "season": season,
+                "match_date": day,
+                "home_team": home,
+                "away_team": away,
+                "fthg": 1,
+                "ftag": 0,
+                "ftr": "H",
+            }
+            for comp, season, day, home, away in rows
+        ],
+    )
     db.commit()
 
 

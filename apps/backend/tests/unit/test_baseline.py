@@ -12,6 +12,9 @@ from goalx_backend.evaluation import baseline
 def seed_hist(
     db, match_date: str, *, psc: bool = True, avgc: bool = True, n: int = 1
 ) -> None:
+    from apps.backend.tests.conftest import ensure_temp_hist_matches
+
+    ensure_temp_hist_matches(db)
     max_id = int(
         db.execute("SELECT COALESCE(MAX(id), 0) AS m FROM hist_matches").fetchone()["m"]
     )

@@ -1,21 +1,17 @@
 import { HttpResponse, http } from "msw";
 import { expect, test } from "vitest";
-import { server } from "../mocks/server";
+import { server } from "../../mocks/server";
 import {
 	createBet,
 	fetchBankroll,
 	fetchBets,
 	fetchBetsSummary,
 	fetchCostSummary,
-	fetchDrawResults,
-	fetchGoalsMarket,
 	fetchSlips,
-	fetchTodayFixtures,
-	importDrawResults,
-	previewDrawResults,
 	recordPurchase,
-	runSettlement,
-} from "./goalx";
+} from "../betting";
+import { fetchDrawResults, importDrawResults, previewDrawResults, runSettlement } from "../ops";
+import { fetchGoalsMarket, fetchTodayFixtures } from "./queries";
 
 test("fetchers round-trip against msw handlers", async () => {
 	const today = await fetchTodayFixtures("2026-09-12");

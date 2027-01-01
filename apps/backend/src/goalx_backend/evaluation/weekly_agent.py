@@ -49,6 +49,7 @@ from loguru import logger
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.db import atomic, utc_now_iso
+from goalx_backend.errors import GoalxError
 from goalx_backend.evaluation import (
     contraction,
     edge_scan,
@@ -57,6 +58,7 @@ from goalx_backend.evaluation import (
     rag,
     six_axes,
 )
+from goalx_backend.money import yuan_to_cents
 
 #: 每次周拍提案上限（票面：≤5 条/次，不收裸想法）
 MAX_PROPOSALS_PER_RUN = 5
@@ -162,7 +164,7 @@ def record_proposal_cost(
             """
             INSERT INTO llm_proposal_costs
                 (proposal_id, phase, model, prompt_tokens, completion_tokens,
-                 cost_cny, ts)
+                 cost_cents, ts)
             VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
@@ -171,7 +173,7 @@ def record_proposal_cost(
                 outcome.model,
                 outcome.prompt_tokens,
                 outcome.completion_tokens,
-                outcome.cost_cny,
+                yuan_to_cents(outcome.cost_cny),
                 utc_now_iso(),
             ),
         )
@@ -569,8 +571,7 @@ def run_weekly_batch(
     并逐调用落 LLM 花费。非暂停拍钉探索钟锚点（当天，一次性）+ 记一轮
     回路轮次（2026-11-11 人裁：探索钟=轮次止损，idle 心跳也计轮）；
     报告附回放待排程假设面（hypothesis_registry.replay_pending）。
-    lesson_deduper=票 06 语义查重缝（生产=tasks 适配件注入
-    FastembedEmbedder+connect_rag；缺席/教训索引空=票 03 精确面）。
+    lesson_deduper=FTS5 active-lesson deduper（缺席/索引空=精确面）。
     """
     resolved_date = run_date or fx_store.beijing_business_date()
     level = contraction.current_level(conn)
@@ -801,8 +802,10 @@ def write_beat_files(
 # ---- 人审注册（proposal-register：过审提案 freeze 进 hypothesis_registry） ----
 
 
-class ProposalRegistrationError(ValueError):
+class ProposalRegistrationError(GoalxError, ValueError):
     """提案不满足人审前置（无对抗质疑/撞 refuted 库）——拒绝注册，零写入。"""
+
+    default_http_status = 422
 
 
 def parse_beat_file(path: Path) -> dict[str, Any]:

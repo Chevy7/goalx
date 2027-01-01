@@ -31,11 +31,21 @@ def test_single_root_pyproject_without_win32() -> None:
     assert root_cfg["build-system"]["build-backend"] == "hatchling.build"
     assert root_cfg["project"]["name"] == "goalx"
     deps = "\n".join(root_cfg["project"]["dependencies"])
+    research_deps = "\n".join(
+        item
+        for item in root_cfg["dependency-groups"]["research"]
+        if isinstance(item, str)
+    )
     dev_deps = "\n".join(
         item for item in root_cfg["dependency-groups"]["dev"] if isinstance(item, str)
     )
     assert "polars==" in deps
-    assert "lightgbm>=" in deps
+    assert "openai>=" in deps
+    assert "pyrate-limiter>=" in deps
+    assert "lightgbm" not in deps
+    assert "penaltyblog" not in deps
+    assert "fastembed" not in deps
+    assert "lightgbm>=" in research_deps
     assert "tach==" in dev_deps
     assert "ty==" in dev_deps
     uv_envs = root_cfg["tool"]["uv"]["environments"]
@@ -202,7 +212,7 @@ def test_lockfree_reader_succeeds_under_cross_process_duckdb_write_lock(
                 f"SELECT count(*) FROM {srct_silver.FIXTURE_DATASET}"
             ).fetchone()
             assert row == (2,)
-            assert corpus_duckdb.hist_matches_count(con) == 0
+            assert corpus_duckdb.hist_matches_count(con) is None
             with pytest.raises(duckdb.Error, match=r"(?i)read[- ]?only"):
                 con.execute("CREATE TABLE goalx._should_fail (id INT)")
         # tasks.corpus_anchor (used by POST /api/v1/draw-sync/run) is also lock-free.

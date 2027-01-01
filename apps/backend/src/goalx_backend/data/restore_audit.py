@@ -161,6 +161,15 @@ def _elo_face(
 
 def _understat_face(conn: sqlite3.Connection) -> dict[str, Any]:
     """Understat 台账：逐 run 对账（最后成功日/失败具名/受影响赛事）。"""
+    from goalx_backend.db import table_exists  # noqa: PLC0415
+
+    if not table_exists(conn, "understat_sync_runs"):
+        return {
+            "last_success": None,
+            "consecutive_failures": 0,
+            "failed_runs": [],
+            "affected_matches_since_last_success": 0,
+        }
     rows = conn.execute(
         """
         SELECT id, observed_at, matches, results, failed, seasons

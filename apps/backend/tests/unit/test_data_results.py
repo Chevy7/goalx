@@ -6,8 +6,7 @@ import sqlite3
 
 from goalx_backend.data import fixtures as fx
 from goalx_backend.data import results as rs
-from goalx_backend.db import _apply_chain, connect
-from goalx_backend.migrations import MIGRATIONS
+from goalx_backend.db import connect, migrate
 from goalx_backend.models import DrawResultInput
 
 
@@ -133,7 +132,7 @@ def test_draw_result_first_seen_survives_correction(db, monkeypatch) -> None:
 def test_baseline_has_first_seen_and_close_reconciled_columns() -> None:
     """扁平化基线确认：first_seen_at 与 close_reconciled_at 列在位。"""
     conn = connect(":memory:")
-    _apply_chain(conn, MIGRATIONS)
+    migrate(conn)
     assert "first_seen_at" in {
         row[1] for row in conn.execute("PRAGMA table_info(draw_results)")
     }

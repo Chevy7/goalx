@@ -454,10 +454,12 @@ def test_resave_after_mutation_rejected(tmp_path) -> None:
 
 
 def test_implementation_versions_cover_numeric_dependency_dists() -> None:
-    """票 11：数值栈三 dist 进版本清单（身份可解释跨依赖升级的重放差异）。"""
+    """票 11 / v4 Ticket 04：scipy/numpy 必装，研究组 optional dist 显式落账。"""
     versions = dcm.implementation_versions()
-    for dist in ("scipy", "lightgbm", "numpy"):
+    for dist in ("scipy", "numpy"):
         assert versions.get(dist) not in (None, "unknown")
+    for dist in ("lightgbm", "penaltyblog"):
+        assert dist in versions
 
 
 def test_artifact_id_changes_when_dependency_version_changes(monkeypatch) -> None:
