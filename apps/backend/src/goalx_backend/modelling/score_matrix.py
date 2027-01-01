@@ -565,20 +565,25 @@ class ScoreMatrix:
         return joint
 
     def pool_margin(
-        self, market_code: str, *, goal_line: float = 0.0
+        self,
+        market_code: str,
+        *,
+        goal_line: float = 0.0,
+        half_split: float | tuple[float, float] = HALF_SPLIT,
     ) -> dict[str, float]:
         """
         池票玩法的单场边际分布。
 
         goals4=档位边际（票 10：原 crs 精确比分形状与"档位边际"语义不符，
-        对齐 goals4_bands；crs 视图本身不动，另按需取用）。
+        对齐 goals4_bands；crs 视图本身不动，另按需取用）；htft6 透传标量或
+        主客非对称 ``half_split``。
         """
         if market_code in ("ttt14", "pick9"):
             return self.pool_wdl()
         if market_code == "goals4":
             return self.goals4_bands()
         if market_code == "htft6":
-            return self.hafu()
+            return self.hafu(half_split=half_split)
         if market_code == "hhad":
             return self.hhad(goal_line)
         raise ValueError(f"未知池票/玩法边际: {market_code}")

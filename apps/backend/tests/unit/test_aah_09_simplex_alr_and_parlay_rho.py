@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -23,6 +24,7 @@ from goalx_backend.betting.pricing_gate import (
 )
 from goalx_backend.modelling.pricing_kernel import (
     Book1X2Quote,
+    PricingKernelResult,
     run_sharp_nowcaster,
 )
 
@@ -456,3 +458,438 @@ def test_common_mode_rho_stress_in_parlay_gate_companion_and_optimizer() -> None
         round(exp_est.p_joint_lower, 6), abs=1e-6
     )
     assert match_explicit[0].p_joint_lower < match_corr[0].p_joint_lower
+
+
+def _make_asym_ht_kernel(
+    *,
+    cut: datetime,
+    alpha_ht_home: float,
+    alpha_ht_away: float,
+    kappa: float = 0.09,
+) -> PricingKernelResult:
+    from dataclasses import replace
+
+    from goalx_backend.modelling.pricing_kernel import (
+        BookLineQuote,
+        MarketQuotesBundle,
+        _ah_fair_home_prob,
+        _ou_fair_over_prob,
+        solve_pricing_kernel,
+    )
+    from goalx_backend.modelling.score_matrix import ScoreMatrix
+
+    obs = cut - timedelta(minutes=2)
+    ft_ref = ScoreMatrix.from_lambdas(1.40, 1.40)
+    had = ft_ref.had()
+    p_ah = _ah_fair_home_prob(ft_ref, -0.5)
+    p_ou = _ou_fair_over_prob(ft_ref, 2.75)
+    ht_ref = ScoreMatrix.from_lambdas(1.40 * alpha_ht_home, 1.40 * alpha_ht_away)
+    p_ht_ah = _ah_fair_home_prob(ht_ref, -0.5)
+    p_ht_ou = _ou_fair_over_prob(ht_ref, 1.25)
+    solved = solve_pricing_kernel(
+        MarketQuotesBundle(
+            fixture_key="f-asym",
+            decision_clock=cut,
+            quotes_1x2=(
+                Book1X2Quote(
+                    "srct:1x2:177", 1 / had["h"], 1 / had["d"], 1 / had["a"], obs
+                ),
+            ),
+            quotes_ah=(
+                BookLineQuote("srct:ah:47", -0.5, 1 / p_ah, 1 / (1 - p_ah), obs),
+            ),
+            quotes_ou=(
+                BookLineQuote("srct:ou:47", 2.75, 1 / p_ou, 1 / (1 - p_ou), obs),
+            ),
+            quotes_ht_ah=(
+                BookLineQuote(
+                    "srct:ht_ah:47", -0.5, 1 / p_ht_ah, 1 / (1 - p_ht_ah), obs
+                ),
+            ),
+            quotes_ht_ou=(
+                BookLineQuote(
+                    "srct:ht_ou:47", 1.25, 1 / p_ht_ou, 1 / (1 - p_ht_ou), obs
+                ),
+            ),
+        )
+    )
+    assert solved is not None
+    mat = ScoreMatrix.from_overdispersed(1.40, 1.40, rho=0.0, overdispersion=kappa)
+    return replace(
+        solved,
+        lam_home=1.40,
+        lam_away=1.40,
+        rho=0.0,
+        alpha_ht=0.45,
+        alpha_ht_home=alpha_ht_home,
+        alpha_ht_away=alpha_ht_away,
+        kappa=kappa,
+        matrix=mat,
+    )
+
+
+def test_asymmetric_half_split_adverse_diagnostic_pool_margin_and_overdispersed() -> (
+    None
+):
+    """Ex-R3 Seam 1: 非对称半场拆分透传至 adverse/灰阶/htft6 且校准扰动保留 kappa。"""
+    from goalx_backend.betting import decision
+    from goalx_backend.data import decision_supply as supply
+    from goalx_backend.modelling import calibrated
+    from goalx_backend.modelling.score_matrix import ScoreMatrix
+
+    now = datetime(2026, 12, 31, 13, 0, tzinfo=UTC)
+    prev_at = now - timedelta(minutes=15)
+    k_prev = _make_asym_ht_kernel(
+        cut=prev_at, alpha_ht_home=0.54, alpha_ht_away=0.36, kappa=0.09
+    )
+    k_curr = _make_asym_ht_kernel(
+        cut=now, alpha_ht_home=0.36, alpha_ht_away=0.54, kappa=0.09
+    )
+    assert k_prev.alpha_ht == k_curr.alpha_ht == 0.45
+    assert k_curr.half_split == (0.36, 0.54)
+
+    target = supply.Target(
+        fid=1,
+        sid="9901",
+        confirmed_at=prev_at - timedelta(hours=2),
+        kickoff=now + timedelta(hours=3),
+        cutoff=now + timedelta(hours=1),
+        teams=("Home", "Away", "英超"),
+    )
+    p_prev = supply.Page(
+        target=target,
+        market="1x2",
+        requested=prev_at,
+        received=prev_at,
+        published=prev_at,
+        digest="a" * 64,
+        ref="srct/1",
+        prices=(supply.Price(bookmaker="srct:1x2:177", values=(2.4, 3.3, 2.8)),),
+    )
+    p_curr = p_prev.model_copy(update={"requested": now, "received": now})
+    play = supply.Play(
+        status="Selling",
+        single=True,
+        parlay=True,
+        change=prev_at,
+        closes=None,
+        line=None,
+        prices={"hh": 4.10},
+    )
+    prior_listing = supply.Listing(
+        kickoff=now + timedelta(hours=3),
+        business_date="2026-12-31",
+        code="周四001",
+        on_sale=True,
+        home="Home",
+        away="Away",
+        plays={"hafu": play},
+    )
+    ref = decision.Reference(
+        pages={"1x2": p_curr},
+        kernel=k_curr,
+        previous=k_prev,
+        previous_pages={"1x2": p_prev},
+        prior_listing=prior_listing,
+    )
+    assert (k_prev.hafu()["hh"] - k_curr.hafu()["hh"]) > 0.07
+    assert ref.adverse("hafu", "hh", play, None) is True
+
+    diag = decision.build_diagnostic_reference(
+        kernel=k_curr,
+        market="hafu",
+        code="hh",
+        price=4.10,
+        goal_line=None,
+        anchor_book_count=2,
+        blocking_reason_code="calibration_missing",
+    )
+    assert diag.consensus_prob_point == pytest.approx(
+        round(k_curr.hafu()["hh"], 6), abs=1e-6
+    )
+    assert k_curr.pool_margin("htft6") == k_curr.hafu()
+    assert k_curr.matrix.pool_margin("htft6", half_split=(0.36, 0.54)) == k_curr.hafu()
+
+    # Overdispersed central perturbation retains kappa = 0.09 (not Poisson kappa = 0)
+    bucket = calibrated.Bucket.of("ttg", 3.5, "tier1", 3.0, k_curr.market_dims)
+    cell = calibrated.Cell(
+        version="cal-od-v1",
+        model=calibrated.MODEL,
+        policy=k_curr.verdict("ttg", "0").policy_version,
+        bucket=bucket,
+        available=now - timedelta(days=1),
+        expires=now + timedelta(days=7),
+        floor=1e-6,
+        shocks=((0.12, 0.12, 0.0, 0.0),),
+        validated=True,
+    )
+    est_od = calibrated.estimate(k_curr, cell, "0", None, 0.0)
+    assert est_od is not None
+    lo_g = ScoreMatrix.from_overdispersed(
+        1.40 * math.exp(-0.12),
+        1.40 * math.exp(-0.12),
+        rho=0.0,
+        overdispersion=0.09,
+    )
+    hi_g = ScoreMatrix.from_overdispersed(
+        1.40 * math.exp(0.12),
+        1.40 * math.exp(0.12),
+        rho=0.0,
+        overdispersion=0.09,
+    )
+    expected_sigma_od = abs(hi_g.ttg()["0"] - lo_g.ttg()["0"]) / 2.0
+    lo_pois = ScoreMatrix.from_lambdas(
+        1.40 * math.exp(-0.12), 1.40 * math.exp(-0.12), rho=0.0
+    )
+    hi_pois = ScoreMatrix.from_lambdas(
+        1.40 * math.exp(0.12), 1.40 * math.exp(0.12), rho=0.0
+    )
+    poisson_sigma = abs(hi_pois.ttg()["0"] - lo_pois.ttg()["0"]) / 2.0
+    assert est_od.sigma == pytest.approx(expected_sigma_od, abs=1e-12)
+    assert abs(est_od.sigma - poisson_sigma) > 1e-4
+
+
+def _make_server_priced_entry(
+    conn: object,
+    fid: int,
+    at: datetime,
+    *,
+    cell_key: str | None,
+) -> object:
+    import sqlite3
+
+    from goalx_backend.betting import approval, decision
+    from goalx_backend.data.pit import EvidenceGrade
+    from goalx_backend.data.selection import CanonicalSelectionValuation as Priced
+    from goalx_backend.modelling.calibrated import Estimate
+
+    assert isinstance(conn, sqlite3.Connection)
+    page = approval.menu_receipt(conn, at)
+    assert page is not None
+    face = approval.official_face(conn, page, fid, at)
+    assert face is not None
+    odds = 2.25
+    face.menu.markets["hhad"].prices["h"] = odds
+    est = Estimate(0.48, 0.02, 0.46)
+    val = Priced(
+        status="priced",
+        fixture_id=fid,
+        market_code="hhad",
+        selection_code="h",
+        goal_line=-1,
+        valuation_id=f"v-rho-{fid}",
+        quote_version="q",
+        calibration_version="cal-v1",
+        policy_version="strict_change_5m",
+        evidence_grade=EvidenceGrade.STRICT,
+        model_version="m1-joint-v1",
+        data_version="data",
+        decision_cutoff_utc=at,
+        quote_published_at_utc=at,
+        local_received_at_utc=at,
+        quote_confirmed_at_utc=at,
+        reference_anchor_at_utc=at,
+        effective_salestop_utc=face.stop("hhad"),
+        reasons=(),
+        quoted_odds=odds,
+        p_hat=0.48,
+        sigma_p=est.sigma,
+        p_feasible_min=est.feasible,
+        p_lower=est.lower,
+        ev_point=odds * 0.48 - 1,
+        ev_lower=odds * est.lower - 1,
+        ev_upper=odds * est.upper - 1,
+        single_eligible=True,
+        parlay_eligible=True,
+    )
+    ms = int(at.timestamp() * 1000)
+    proof = decision.saleable.DecisionEvidence(ms + 60000, ms, False, ms, ms, ms)
+    return decision.Entry(val, face, proof, calibration_cell_key=cell_key)
+
+
+def _seed_two_epl_fixtures(
+    db_path: object, at: datetime, shared_cell: str
+) -> list[dict[str, object]]:
+    from pathlib import Path
+
+    from goalx_backend import db as db_mod
+    from goalx_backend.data import fixtures as fx_store
+    from goalx_backend.models import Tier
+
+    assert isinstance(db_path, Path)
+    conn = db_mod.connect(db_path)
+    db_mod.migrate(conn)
+    comp_id = fx_store.upsert_competition(conn, "英超", tier=Tier.TIER1)
+    teams = [
+        fx_store.upsert_team(conn, n) for n in ("TeamA", "TeamB", "TeamC", "TeamD")
+    ]
+    fid1 = fx_store.upsert_fixture(
+        conn, comp_id, "2026-10-17T15:00:00+00:00", teams[0], teams[1]
+    )
+    fid2 = fx_store.upsert_fixture(
+        conn, comp_id, "2026-10-17T18:00:00+00:00", teams[2], teams[3]
+    )
+    assert (fid1, fid2) == (1, 2)
+    conn.commit()
+    e1 = _make_server_priced_entry(conn, 1, at, cell_key=shared_cell)
+    e2 = _make_server_priced_entry(conn, 2, at, cell_key=shared_cell)
+    refs = [e.value.ref().model_dump(mode="json") for e in (e1, e2)]  # type: ignore[attr-defined]
+    conn.close()
+    return refs
+
+
+@pytest.mark.usefixtures("official_page")
+def test_http_parlay_routes_auto_inject_common_mode_rho_stress(
+    tmp_path: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ex-R3 Seam 2: 三大在线串关路由不传 rho_stress 即自动注入分层共模相关压力。"""
+    from pathlib import Path
+
+    from fastapi.testclient import TestClient
+
+    from goalx_backend.betting import decision
+    from goalx_backend.config import Settings
+    from goalx_backend.main import create_app
+
+    assert isinstance(tmp_path, Path)
+    at = datetime(2026, 10, 17, 11, tzinfo=UTC)
+    db_path = tmp_path / "rho_routes.sqlite"
+    shared_cell = "cal-v1:hhad|b1|tier1|h3|d:1x2,ah,ou"
+    refs = _seed_two_epl_fixtures(db_path, at, shared_cell)
+
+    def _book(c: object, cut: datetime, ids: object = None) -> dict[object, object]:
+        return {
+            (1, "hhad", "h"): _make_server_priced_entry(
+                c, 1, cut, cell_key=shared_cell
+            ),
+            (2, "hhad", "h"): _make_server_priced_entry(
+                c, 2, cut, cell_key=shared_cell
+            ),
+        }
+
+    monkeypatch.setattr(decision, "read_book", _book)
+    settings = Settings(
+        db_path=db_path,
+        research_db_path=tmp_path / "rs.sqlite",
+        corpus_root=tmp_path / "corpus",
+        enable_embedded_scheduler=False,
+    )
+    est_indep = joint_parlay_uncertainty([0.48, 0.48], [0.02, 0.02], rho_stress=0.0)
+    est_008 = joint_parlay_uncertainty([0.48, 0.48], [0.02, 0.02], rho_stress=0.08)
+    est_010 = joint_parlay_uncertainty([0.48, 0.48], [0.02, 0.02], rho_stress=0.10)
+    est_003 = joint_parlay_uncertainty([0.48, 0.48], [0.02, 0.02], rho_stress=0.03)
+    est_025 = joint_parlay_uncertainty([0.48, 0.48], [0.02, 0.02], rho_stress=0.25)
+
+    with TestClient(create_app(settings=settings)) as client:
+        # 1. /api/v1/bets/ticket-valuation (2-leg multi-factor 0.10 vs 1-leg single)
+        tv = client.post(
+            "/api/v1/bets/ticket-valuation",
+            json={"ticket_id": "tv-2", "legs": refs, "stake": 2},
+        )
+        assert tv.status_code == 200, tv.text
+        tv_body = tv.json()
+        assert tv_body["sigma_p"] == pytest.approx(est_010.sigma_joint, abs=1e-9)
+        assert tv_body["sigma_p"] > est_indep.sigma_joint
+        assert tv_body["p_lower"] == pytest.approx(est_010.p_joint_lower, abs=1e-9)
+
+        tv_single = client.post(
+            "/api/v1/bets/ticket-valuation",
+            json={"ticket_id": "tv-1", "legs": refs[:1], "stake": 2},
+        )
+        assert tv_single.status_code == 200
+        assert tv_single.json()["p_lower"] == pytest.approx(0.45, abs=1e-9)
+
+        # 2. /api/v1/bets/companion-legs (no rho_stress parameter)
+        comp = client.post(
+            "/api/v1/bets/companion-legs",
+            json={"primary": refs[0], "stake": 2},
+        )
+        assert comp.status_code == 200, comp.text
+        cand = comp.json()["candidates"][0]
+        assert cand["joint_p_conservative"] == pytest.approx(
+            est_010.p_joint_lower, abs=1e-9
+        )
+
+        # 3. /api/v1/bets/parlay-optimize (DB competition lookup + 0.10/0.08/0.03/0.25)
+        base_legs = [
+            {
+                "leg_ref": "L1",
+                "fixture_id": 1,
+                "business_date": "2026-10-17",
+                "home_team": "TeamA",
+                "away_team": "TeamB",
+                "kickoff_utc": "2026-10-17T15:00:00Z",
+                "menu_batch_id": "b1",
+                "market_code": "hhad",
+                "selection_code": "h",
+                "goal_line": -1.0,
+                "odds": 2.25,
+                "p_hat": 0.48,
+                "sigma_p": 0.02,
+                "calibration_cell_key": shared_cell,
+            },
+            {
+                "leg_ref": "L2",
+                "fixture_id": 2,
+                "business_date": "2026-10-17",
+                "home_team": "TeamC",
+                "away_team": "TeamD",
+                "kickoff_utc": "2026-10-17T18:00:00Z",
+                "menu_batch_id": "b1",
+                "market_code": "hhad",
+                "selection_code": "h",
+                "goal_line": -1.0,
+                "odds": 2.25,
+                "p_hat": 0.48,
+                "sigma_p": 0.02,
+                "calibration_cell_key": shared_cell,
+            },
+        ]
+        # Omitted competition -> resolved from DB ("英超") + shared cell -> 0.10
+        po_010 = client.post(
+            "/api/v1/bets/parlay-optimize",
+            json={"mode": "paper", "stake_yuan": 100, "legs": base_legs},
+        )
+        assert po_010.status_code == 200, po_010.text
+        assert po_010.json()["matched_parlays"][0]["p_joint_lower"] == pytest.approx(
+            round(est_010.p_joint_lower, 6), abs=1e-6
+        )
+
+        # Different cell, same DB competition + date -> 0.08
+        legs_008 = [base_legs[0], base_legs[1] | {"calibration_cell_key": "other-cell"}]
+        po_008 = client.post(
+            "/api/v1/bets/parlay-optimize",
+            json={"mode": "paper", "stake_yuan": 100, "legs": legs_008},
+        )
+        assert po_008.json()["matched_parlays"][0]["p_joint_lower"] == pytest.approx(
+            round(est_008.p_joint_lower, 6), abs=1e-6
+        )
+
+        # Cross-competition ("西甲") + different cell -> 0.03
+        legs_003 = [
+            base_legs[0],
+            base_legs[1]
+            | {"competition": "西甲", "calibration_cell_key": "other-cell"},
+        ]
+        po_003 = client.post(
+            "/api/v1/bets/parlay-optimize",
+            json={"mode": "paper", "stake_yuan": 100, "legs": legs_003},
+        )
+        assert po_003.json()["matched_parlays"][0]["p_joint_lower"] == pytest.approx(
+            round(est_003.p_joint_lower, 6), abs=1e-6
+        )
+
+        # Explicit higher rho_stress=0.25 -> preserved, never diluted downward
+        po_025 = client.post(
+            "/api/v1/bets/parlay-optimize",
+            json={
+                "mode": "paper",
+                "stake_yuan": 100,
+                "rho_stress": 0.25,
+                "legs": base_legs,
+            },
+        )
+        assert po_025.json()["matched_parlays"][0]["p_joint_lower"] == pytest.approx(
+            round(est_025.p_joint_lower, 6), abs=1e-6
+        )

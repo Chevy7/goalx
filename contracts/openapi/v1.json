@@ -12454,6 +12454,42 @@
             ],
             "title": "Anchor Tier",
             "default": "pinnacle"
+          },
+          "competition": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Competition"
+          },
+          "calibration_cell_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calibration Cell Key"
+          },
+          "stadium_cluster": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stadium Cluster"
           }
         },
         "type": "object",

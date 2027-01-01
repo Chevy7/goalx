@@ -44,6 +44,7 @@ class OfficialFace:
     listing: supply.Listing
     menu: jc_menu.AnchorMenu
     tier: CompetitionLiquidityTier
+    competition: str = ""
 
     def stop(self, market: str) -> datetime:
         """An explicitly earlier market deadline always wins."""
@@ -100,6 +101,7 @@ def official_face(
         classify_competition_liquidity_tier(
             detail["competition_name"], detail["competition_tier"]
         ),
+        competition=str(detail["competition_name"] or ""),
     )
 
 

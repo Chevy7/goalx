@@ -342,11 +342,24 @@ class PricingKernelResult:
             )
         return self.identification.check(market, selection, goal_line)
 
-    def hafu(self) -> dict[str, float]:
-        """按定价核反解（或先验回退）的半场强度比生成半全场九格视图。"""
+    @property
+    def half_split(self) -> float | tuple[float, float]:
+        """规范半场进球分配比（对称返回标量，非对称返回主客二元组）。"""
         if self.alpha_ht_home == self.alpha_ht_away:
-            return self.matrix.hafu(half_split=self.alpha_ht_home)
-        return self.matrix.hafu(half_split=(self.alpha_ht_home, self.alpha_ht_away))
+            return self.alpha_ht_home
+        return (self.alpha_ht_home, self.alpha_ht_away)
+
+    def hafu(self) -> dict[str, float]:
+        """按定价核反解（或先验回退）的规范半场强度比生成半全场九格视图。"""
+        return self.matrix.hafu(half_split=self.half_split)
+
+    def pool_margin(
+        self, market_code: str, *, goal_line: float = 0.0
+    ) -> dict[str, float]:
+        """按定价核规范半场拆分投影池票玩法单场边际分布。"""
+        return self.matrix.pool_margin(
+            market_code, goal_line=goal_line, half_split=self.half_split
+        )
 
 
 @dataclass(frozen=True)

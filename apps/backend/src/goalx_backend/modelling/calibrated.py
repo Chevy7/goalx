@@ -135,6 +135,11 @@ class Bucket:
             "dimensions": list(self.dimensions),
         }
 
+    def canonical_key(self) -> str:
+        """Deterministic cell identifier for cross-leg common-mode grouping."""
+        dims = ",".join(self.dimensions)
+        return f"{self.market}|b{self.price_band}|{self.tier}|h{self.horizon}|d:{dims}"
+
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> Bucket:
         """Parse and validate a serialized bucket key."""
@@ -723,11 +728,7 @@ def estimate(
 ) -> Estimate | None:
     """Propagate covariance with log-intensity central perturbations of ScoreMatrix."""
     market = cell.bucket.market
-    base_split: float | tuple[float, float] = (
-        kernel.alpha_ht
-        if kernel.alpha_ht_home == kernel.alpha_ht_away
-        else (kernel.alpha_ht_home, kernel.alpha_ht_away)
-    )
+    base_split = kernel.half_split
     p = projection(kernel.matrix, base_split, market, line).get(code)
     if p is None or not 0 < p < 1 or not 0 <= feasible_min <= p:
         return None
@@ -757,7 +758,9 @@ def estimate(
                 or min(1 - h * a * rho, 1 + h * rho, 1 + a * rho, 1 - rho) < 0
             ):
                 return None
-            grid = ScoreMatrix.from_lambdas(h, a, rho=rho)
+            grid = ScoreMatrix.from_overdispersed(
+                h, a, rho=rho, overdispersion=kernel.kappa
+            )
             ends.append(projection(grid, split, market, line)[code])
         variance += ((ends[1] - ends[0]) / 2) ** 2
     sigma = max(math.sqrt(variance), cell.floor)

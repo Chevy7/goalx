@@ -4859,6 +4859,12 @@ export interface components {
              * @enum {string}
              */
             anchor_tier: "pinnacle" | "crown_fallback" | "sbobet_fallback" | "soft_only" | "none";
+            /** Competition */
+            competition?: string | null;
+            /** Calibration Cell Key */
+            calibration_cell_key?: string | null;
+            /** Stadium Cluster */
+            stadium_cluster?: string | null;
         };
         /**
          * ParlayOptimizeRequest

@@ -75,12 +75,19 @@ def test_ex_q3_joint_sign_single_haircut_exposure_and_fee(db):
     assert item.value.ev_point == pytest.approx(0.08)
     negative = [_item(db, i, AT, 2.10, p=0.50) for i in (1, 2)]
     quote = ticket.evaluate(negative, AT, 2, EMPTY, costs=STRESS)
-    expected_neg_lower = 0.50 * 0.50 - 1.5 * math.hypot(0.50 * 0.02, 0.50 * 0.02)
+    # Fixture 1 ("英超") + Fixture 2 ("西甲") -> cross-match base rho_stress = 0.03
+    neg_sens = 0.50 * 0.02
+    expected_neg_lower = 0.50 * 0.50 - 1.5 * math.sqrt(
+        2 * neg_sens**2 + 2 * 0.03 * neg_sens**2
+    )
     assert quote.p_lower == pytest.approx(expected_neg_lower)
     assert set(quote.reasons) == {"ev_lower_non_positive"}
     pair = [item, _item(db, 2, AT)]
     joint = ticket.evaluate(pair, AT, 2, EMPTY, costs=STRESS)
-    expected_pair_lower = 0.48 * 0.48 - 1.5 * math.hypot(0.48 * 0.02, 0.48 * 0.02)
+    pair_sens = 0.48 * 0.02
+    expected_pair_lower = 0.48 * 0.48 - 1.5 * math.sqrt(
+        2 * pair_sens**2 + 2 * 0.03 * pair_sens**2
+    )
     assert not joint.reasons
     assert joint.p_lower == pytest.approx(expected_pair_lower)
     assert joint.p_lower > 0.45**2
@@ -170,7 +177,10 @@ def test_server_reloads_legs_and_ignores_client_estimates(tmp_path, monkeypatch)
         allocation = client.post(kelly, json=req)
         assert allocation.status_code == 200, allocation.text
         alloc = allocation.json()["allocations"][0]
-        expected_pair_lower = 0.48 * 0.48 - 1.5 * math.hypot(0.48 * 0.02, 0.48 * 0.02)
+        pair_sens = 0.48 * 0.02
+        expected_pair_lower = 0.48 * 0.48 - 1.5 * math.sqrt(
+            2 * pair_sens**2 + 2 * 0.03 * pair_sens**2
+        )
         assert alloc["p_conservative"] == pytest.approx(expected_pair_lower, abs=1e-4)
         assert alloc["baker_mchale_shrink"] == 1
         assert alloc["recommended_stake"] > 0

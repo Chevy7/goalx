@@ -37,6 +37,7 @@ from goalx_backend.betting.parlay_optimizer import (
     check_cross_pool_dominance,
     match_global_two_leg_parlays,
 )
+from goalx_backend.betting.pricing_gate import ParlayLegCorrelationMeta
 from goalx_backend.betting.staking import StakeSuggestion, suggest_stake
 from goalx_backend.betting.tax_cliff import (
     PortfolioKellyResponse,
@@ -1875,6 +1876,9 @@ class ParlayLegNodePayload(BaseModel):
     parlay_eligible: bool = True
     adverse_selection_trap: bool = False
     anchor_tier: AnchorTier = "pinnacle"
+    competition: str | None = Field(default=None, max_length=120)
+    calibration_cell_key: str | None = Field(default=None, max_length=256)
+    stadium_cluster: str | None = Field(default=None, max_length=120)
 
 
 class CrossPoolCheckInput(BaseModel):
@@ -2030,30 +2034,58 @@ def parlay_optimize(
             )
         )
 
-    leg_nodes = [
-        ParlayLegNode(
-            leg_ref=leg.leg_ref,
-            fixture_id=leg.fixture_id,
-            business_date=leg.business_date,
-            home_team=leg.home_team,
-            away_team=leg.away_team,
-            kickoff_utc=datetime.fromisoformat(leg.kickoff_utc),
-            menu_batch_id=leg.menu_batch_id,
-            market_code=leg.market_code,
-            selection_code=leg.selection_code,
-            odds=leg.odds,
-            p_hat=leg.p_hat,
-            sigma_p=leg.sigma_p,
-            goal_line=leg.goal_line,
-            correlation_group=leg.correlation_group,
-            sharp_velocity_pp_per_15m=leg.sharp_velocity_pp_per_15m,
-            is_open=leg.is_open,
-            parlay_eligible=leg.parlay_eligible,
-            adverse_selection_trap=leg.adverse_selection_trap,
-            anchor_tier=leg.anchor_tier,
-        )
+    missing_comp_fids = [
+        leg.fixture_id
         for leg in payload.legs
+        if not (leg.competition and leg.competition.strip())
     ]
+    briefs_by_fid = (
+        fx_store.fixture_briefs_by_ids(db, missing_comp_fids)
+        if missing_comp_fids
+        else {}
+    )
+    leg_nodes: list[ParlayLegNode] = []
+    for leg in payload.legs:
+        comp_name = (
+            leg.competition.strip()
+            if leg.competition and leg.competition.strip()
+            else (
+                str(brief.competition or "")
+                if (brief := briefs_by_fid.get(leg.fixture_id)) is not None
+                else ""
+            )
+        )
+        corr_meta = ParlayLegCorrelationMeta(
+            fixture_id=leg.fixture_id,
+            competition=comp_name,
+            business_date=leg.business_date,
+            calibration_cell_key=leg.calibration_cell_key,
+            stadium_cluster=leg.stadium_cluster,
+        )
+        leg_nodes.append(
+            ParlayLegNode(
+                leg_ref=leg.leg_ref,
+                fixture_id=leg.fixture_id,
+                business_date=leg.business_date,
+                home_team=leg.home_team,
+                away_team=leg.away_team,
+                kickoff_utc=datetime.fromisoformat(leg.kickoff_utc),
+                menu_batch_id=leg.menu_batch_id,
+                market_code=leg.market_code,
+                selection_code=leg.selection_code,
+                odds=leg.odds,
+                p_hat=leg.p_hat,
+                sigma_p=leg.sigma_p,
+                goal_line=leg.goal_line,
+                correlation_group=leg.correlation_group,
+                sharp_velocity_pp_per_15m=leg.sharp_velocity_pp_per_15m,
+                is_open=leg.is_open,
+                parlay_eligible=leg.parlay_eligible,
+                adverse_selection_trap=leg.adverse_selection_trap,
+                anchor_tier=leg.anchor_tier,
+                correlation_meta=corr_meta,
+            )
+        )
 
     try:
         matched = match_global_two_leg_parlays(
