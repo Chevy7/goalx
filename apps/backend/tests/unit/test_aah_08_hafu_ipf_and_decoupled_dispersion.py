@@ -152,10 +152,11 @@ def test_decoupled_overdispersion_bit_identical_and_deep_handicap_effect() -> No
     assert indep.had()["d"] < shared.had()["d"]
 
     def _cov(mat: ScoreMatrix) -> float:
-        eh = sum(h * mat.cell(h, a) for h in range(10) for a in range(10))
-        ea = sum(a * mat.cell(h, a) for h in range(10) for a in range(10))
+        n = len(mat.grid)
+        eh = sum(h * mat.cell(h, a) for h in range(n) for a in range(n))
+        ea = sum(a * mat.cell(h, a) for h in range(n) for a in range(n))
         return sum(
-            (h - eh) * (a - ea) * mat.cell(h, a) for h in range(10) for a in range(10)
+            (h - eh) * (a - ea) * mat.cell(h, a) for h in range(n) for a in range(n)
         )
 
     assert abs(_cov(indep)) < 1e-12

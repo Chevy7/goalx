@@ -4,7 +4,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { expect, test } from "vitest";
-import type { TodayFixture } from "../api/goalx";
+import type { TodayFixture } from "../api/types";
 import { sanitizeDeskSearchForView } from "../lib/route-search";
 import { workstationActions, workstationStore } from "../lib/workstation-store";
 import { fixtureEvidenceFixture } from "../mocks/handlers";

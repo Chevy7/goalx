@@ -1268,6 +1268,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/validation/kernel-health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 现役 PricingKernel (canonical) 四维体检面
+         * @description 五玩法校准曲线/ECE、EV_lower 覆盖、CLV 分布与校准工件到期倒计时。
+         */
+        get: operations["get_pricing_kernel_health_api_v1_validation_kernel_health_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/backtest/baseline-quality": {
         parameters: {
             query?: never;
@@ -1903,6 +1923,26 @@ export interface components {
             weekly_axes: components["schemas"]["WeeklyAnchorAxisView"][];
             /** Competitions */
             competitions: components["schemas"]["CompetitionAnchorRowView"][];
+        };
+        /**
+         * ArtifactStatusView
+         * @description Active ``CalibrationArtifact`` signature and expiry countdown.
+         */
+        ArtifactStatusView: {
+            /** Status */
+            status: string;
+            /** Diagnostic Only */
+            diagnostic_only: boolean;
+            /** Artifact Version */
+            artifact_version?: string | null;
+            /** Sha256 */
+            sha256?: string | null;
+            /** Expires At */
+            expires_at?: string | null;
+            /** Remaining Hours */
+            remaining_hours?: number | null;
+            /** Reason */
+            reason?: string | null;
         };
         /**
          * AttributionBucket
@@ -2618,6 +2658,16 @@ export interface components {
             beat_rate: number;
         };
         /**
+         * ClvBucketView
+         * @description Single histogram bucket of CLV vs sharp close.
+         */
+        ClvBucketView: {
+            /** Label */
+            label: string;
+            /** Count */
+            count: number;
+        };
+        /**
          * ClvDenominator
          * @description 报表分母：采集面四计 + 去重面五计（键集冻结，票 06）。
          */
@@ -2640,6 +2690,25 @@ export interface components {
             deduped_duplicates: number;
             /** Fixtures */
             fixtures: number;
+        };
+        /**
+         * ClvDistributionView
+         * @description Distribution of realized CLV vs sharp close.
+         */
+        ClvDistributionView: {
+            /**
+             * Sample Size
+             * @default 0
+             */
+            sample_size: number;
+            /** Mean Clv */
+            mean_clv?: number | null;
+            /** Median Clv */
+            median_clv?: number | null;
+            /** Beat Rate */
+            beat_rate?: number | null;
+            /** Buckets */
+            buckets?: components["schemas"]["ClvBucketView"][];
         };
         /**
          * ClvGroupStats
@@ -4188,6 +4257,29 @@ export interface components {
             avg_sources: number | null;
         };
         /**
+         * IntervalCoverageView
+         * @description Conservative ``EV_lower`` / ``p_lower`` interval coverage reading.
+         */
+        IntervalCoverageView: {
+            /**
+             * Sample Size
+             * @default 0
+             */
+            sample_size: number;
+            /**
+             * Nominal Coverage
+             * @default 0.84
+             */
+            nominal_coverage: number;
+            /** Empirical Coverage */
+            empirical_coverage?: number | null;
+            /**
+             * Status
+             * @default accumulating
+             */
+            status: string;
+        };
+        /**
          * JingcaiRoutingCardView
          * @description 竞彩固定赔率场域路由摘要（只读）。
          */
@@ -4256,6 +4348,29 @@ export interface components {
             rule_version: string;
             /** Reasons */
             reasons: string[];
+        };
+        /**
+         * KernelMarketHealthView
+         * @description Per-market calibration reliability and skill summary.
+         */
+        KernelMarketHealthView: {
+            /** Market */
+            market: string;
+            /** Sample Size */
+            sample_size: number;
+            /** Ece */
+            ece?: number | null;
+            /** Rps Or Brier */
+            rps_or_brier?: number | null;
+            /** Logloss */
+            logloss?: number | null;
+            /** Calibration Bins */
+            calibration_bins?: components["schemas"]["MarketCalibrationBinView"][];
+            /**
+             * Track Source
+             * @default canonical
+             */
+            track_source: string;
         };
         /**
          * KernelWaterfallStep
@@ -4363,6 +4478,20 @@ export interface components {
         };
         /** @enum {string} */
         Market: "had" | "hhad" | "ttg" | "crs" | "hafu";
+        /**
+         * MarketCalibrationBinView
+         * @description Single empirical reliability curve bin.
+         */
+        MarketCalibrationBinView: {
+            /** Bin Index */
+            bin_index: number;
+            /** Count */
+            count: number;
+            /** Mean Pred */
+            mean_pred: number;
+            /** Empirical Rate */
+            empirical_rate: number;
+        };
         /**
          * MarketIdentifiabilitySummary
          * @description 五玩法可识别性布尔摘要（列表默认瘦身模式使用）。
@@ -4610,6 +4739,28 @@ export interface components {
             } | null;
             /** Freshness Shadow Date */
             freshness_shadow_date?: string | null;
+            /**
+             * Empty State Kind
+             * @default valid_no_edge
+             * @enum {string}
+             */
+            empty_state_kind: "has_candidates" | "engineering_blocked" | "valid_no_edge";
+            /** Blocking Reasons */
+            blocking_reasons?: string[];
+            /**
+             * Priced Fixture Count
+             * @default 0
+             */
+            priced_fixture_count: number;
+            /**
+             * Admitted Candidate Count
+             * @default 0
+             */
+            admitted_candidate_count: number;
+            /** Best Ev Lower */
+            best_ev_lower?: number | null;
+            /** Closest Threshold Gap */
+            closest_threshold_gap?: number | null;
             /** Caliber */
             caliber: string;
         };
@@ -6148,6 +6299,24 @@ export interface components {
             merged_group_gross_prize: number;
             /** Dead Zone Blocked */
             dead_zone_blocked: boolean;
+        };
+        /**
+         * PricingKernelHealthView
+         * @description Four-dimensional health surface for ``PricingKernel (canonical)``.
+         */
+        PricingKernelHealthView: {
+            /** As Of */
+            as_of: string;
+            /**
+             * Track
+             * @default canonical
+             */
+            track: string;
+            /** Markets */
+            markets: components["schemas"]["KernelMarketHealthView"][];
+            interval_coverage: components["schemas"]["IntervalCoverageView"];
+            clv_distribution: components["schemas"]["ClvDistributionView"];
+            artifact_status: components["schemas"]["ArtifactStatusView"];
         };
         /**
          * PublicationItemView
@@ -9464,6 +9633,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["M3ProtocolReport"];
+                };
+            };
+        };
+    };
+    get_pricing_kernel_health_api_v1_validation_kernel_health_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PricingKernelHealthView"];
                 };
             };
         };

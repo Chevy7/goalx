@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+	findAstPolicyViolations,
 	findLeakedFeatureBarrelExports,
 	findRawColorPrimitives,
 	isCanonicalTokenFile,
@@ -33,6 +34,29 @@ test("flags leaked wire DTO and wildcard exports on feature barrels", () => {
 		".ts",
 	);
 	assert.deepEqual(leaked, ["* from ./api", "FooResponse"]);
+});
+
+test("flags inline useQuery and double casts outside allowed zones", () => {
+	const pageViolations = findAstPolicyViolations(
+		"const q = useQuery({ queryKey: ['x'], queryFn: fn });\nconst y = x as unknown as string;\n",
+		"src/pages/demo.tsx",
+		".tsx",
+	);
+	assert.equal(pageViolations.some((v) => v.includes("inline useQuery")), true);
+	assert.equal(pageViolations.some((v) => v.includes("double unsafe cast")), true);
+
+	assert.deepEqual(
+		findAstPolicyViolations(
+			"export const opts = () => queryOptions({ queryKey: ['x'], queryFn: fn });\n",
+			"src/features/desk/queries.ts",
+			".ts",
+		),
+		[],
+	);
+	assert.deepEqual(
+		findAstPolicyViolations("const y = x as unknown as string;\n", "src/api/client.ts", ".ts"),
+		[],
+	);
 });
 
 test("runFrontendGates catches violations and passes clean tree", async () => {

@@ -4,7 +4,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { beforeEach, expect, test } from "vitest";
-import type { TodayFixture } from "../api/goalx";
+import type { TodayFixture } from "../api/types";
 import { basketActions } from "../lib/basket-store";
 import { workstationActions } from "../lib/workstation-store";
 import { todayFixture } from "../mocks/handlers";

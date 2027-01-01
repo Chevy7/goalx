@@ -1,16 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useRouterState } from "@tanstack/react-router";
 import { Fragment, useEffect, useMemo, useState } from "react";
-import {
-	fetchFixtureEvidence,
-	fetchReviewQueue,
-	type ReviewQueueItem,
-	submitBlindReview,
-	submitReviewVerdict,
-	type TrackTriple,
-} from "../api/goalx";
+import type { ReviewQueueItem, TrackTriple } from "../api/types";
 import { PageFrame } from "../components/app-shell";
 import { EmptyState } from "../components/empty-state";
+import {
+	fixtureEvidenceQueryOptions,
+	reviewQueueQueryOptions,
+	submitBlindReview,
+	submitReviewVerdict,
+} from "../features/evidence";
 import { fixtureEvidenceKey, reviewQueueKey } from "../lib/query-keys";
 import { pct, shortTime, TABULAR_NUMS } from "../lib/ui";
 
@@ -190,7 +189,7 @@ const REVIEW_PAGE_SIZE = 20;
 
 function BlindReviewPanel({ initialFixtureId }: { initialFixtureId: number | null }) {
 	const cycle = useMemo(() => biweekCycle(), []);
-	const queueQuery = useQuery({ queryKey: reviewQueueKey, queryFn: fetchReviewQueue });
+	const queueQuery = useQuery(reviewQueueQueryOptions());
 	const items = queueQuery.data?.items ?? [];
 	const [fixtureId, setFixtureId] = useState<number | null>(initialFixtureId);
 	const [blindQuery, setBlindQuery] = useState("");
@@ -226,11 +225,7 @@ function BlindReviewPanel({ initialFixtureId }: { initialFixtureId: number | nul
 	}, [initialFixtureId, items]);
 
 	const activeId = fixtureId ?? items[0]?.fixture_id ?? null;
-	const evidenceQuery = useQuery({
-		queryKey: fixtureEvidenceKey(activeId),
-		queryFn: () => fetchFixtureEvidence(activeId as number),
-		enabled: activeId !== null,
-	});
+	const evidenceQuery = useQuery(fixtureEvidenceQueryOptions({ fixtureId: activeId, enabled: activeId !== null }));
 	const queryClient = useQueryClient();
 	const [sessionSalt] = useState(() => Math.floor(Math.random() * 1_000_003));
 	const order = useMemo<["ml", "llm"] | ["llm", "ml"]>(() => {
@@ -459,7 +454,7 @@ export function ReviewPage({ embedded = false }: { embedded?: boolean } = {}) {
 		select: (state) => (state.location.search ?? {}) as Record<string, unknown>,
 	});
 	const targetFixtureId = parseFixtureIdSearch(rawSearch);
-	const queueQuery = useQuery({ queryKey: reviewQueueKey, queryFn: fetchReviewQueue });
+	const queueQuery = useQuery(reviewQueueQueryOptions());
 	const items = queueQuery.data?.items ?? [];
 	const [queueSearch, setQueueSearch] = useState("");
 	const [queuePage, setQueuePage] = useState(0);

@@ -1,14 +1,9 @@
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
-import {
-	buildTargetPlan,
-	type ColdVariants,
-	generateColdVariants,
-	optimizePoolWheel,
-	type PoolOptimizeWheelResult,
-} from "../../api/goalx";
+import type { ColdVariants, PoolOptimizeWheelResult } from "../../api/types";
 import { POOL_LABELS, type PoolGame, type PoolPickEntry, type PoolSelectionCode } from "../../components/pool-slots";
 import { errorText, TABULAR_NUMS } from "../../lib/ui";
+import { buildTargetPlan, generateColdVariants, optimizePoolWheel } from "./queries";
 
 const RISK_LABELS: Record<string, string> = { steady: "稳", balanced: "中", bold: "搏" };
 

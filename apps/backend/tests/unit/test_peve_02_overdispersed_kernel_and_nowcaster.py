@@ -170,8 +170,8 @@ def test_four_param_overdispersed_fit_and_single_canonical_matrix() -> None:
     assert fixed_zero is not None
     # Verify single canonical 10x10 matrix invariants (ADR-0006)
     grid = res.matrix.grid
-    assert len(grid) == 10
-    assert all(len(row) == 10 for row in grid)
+    assert len(grid) == 13
+    assert all(len(row) == 13 for row in grid)
     assert all(cell >= 0.0 for row in grid for cell in row)
     assert sum(sum(row) for row in grid) == pytest.approx(1.0, abs=1e-12)
     assert sum(res.matrix.had().values()) == pytest.approx(1.0, abs=1e-12)

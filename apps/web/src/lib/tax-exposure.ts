@@ -281,7 +281,7 @@ export function formatTicketCommand(params: {
 	const floorLabel = legs.length >= 2 ? "最低可买联合赔率红线" : "最低可买赔率红线";
 	const floorPart =
 		walkAwayFloor !== null && walkAwayFloor !== undefined && Number.isFinite(walkAwayFloor)
-			? `${floorLabel} ≥${walkAwayFloor.toFixed(2)}`
+			? `${floorLabel} ≥${walkAwayFloor.toFixed(2)}（低于 @${walkAwayFloor.toFixed(2)} 停打）`
 			: `${floorLabel} 待核算`;
 	return `[竞彩建议 #${betId}] ${legPart} | ${ticketType} | ${multiple}倍 合计¥${Math.round(stake)} | ${floorPart}`;
 }

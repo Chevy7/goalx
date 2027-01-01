@@ -1,4 +1,4 @@
-import type { PolymarketMarkoutLab } from "../../api/goalx";
+import type { PolymarketMarkoutLab } from "../../api/types";
 import { TABULAR_NUMS } from "../../lib/ui";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../ui/table";
 

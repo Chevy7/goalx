@@ -1,6 +1,5 @@
 @import "tailwindcss";
 @import "tw-animate-css";
-@import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
 @import "./design-tokens/tokens-base.css";
 @import "./design-tokens/tokens-semantic.css";
@@ -8,6 +7,8 @@
 @import "./design-tokens/tokens-data-viz.css";
 
 @custom-variant dark (&:is(.dark *));
+@custom-variant data-open (&:where([data-state="open"], [data-open]:not([data-open="false"])));
+@custom-variant data-closed (&:where([data-state="closed"], [data-closed]:not([data-closed="false"])));
 
 @theme inline {
 	--font-heading: var(--font-sans);

@@ -9,7 +9,6 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { fetchFixtureResearch, fetchFixtureVenueRouting } from "../../api/goalx";
 import { ThreeVenueRoutingCard } from "../../components/data/three-venue-routing-card";
 import {
 	DiagnosticBadge,
@@ -20,7 +19,6 @@ import {
 	SELECTIONS,
 } from "../../components/had-quote-ui";
 import { useHadBasket } from "../../features/betting";
-import { fixtureResearchKey, fixtureVenueRoutingKey } from "../../lib/query-keys";
 import {
 	type DiagnosticMarketReference,
 	formatDiagnosticDelta,
@@ -30,6 +28,7 @@ import {
 import { pct, SELECTION_LABELS, TABULAR_NUMS } from "../../lib/ui";
 import { useNow } from "../../lib/use-now";
 import { useWorkstation } from "../../lib/workstation-store";
+import { fixtureResearchQueryOptions, fixtureVenueRoutingQueryOptions } from "./queries";
 
 function clockAgeLabel(seconds: number | null | undefined): string {
 	if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return "—";
@@ -43,18 +42,22 @@ export function FixtureInspectorDock() {
 	const activeAsOf = workstation.activeAsOf;
 	const now = useNow();
 
-	const researchQuery = useQuery({
-		queryKey: fixtureResearchKey(focused?.fixture_id ?? 0, activeAsOf ?? undefined),
-		queryFn: () => fetchFixtureResearch(focused?.fixture_id ?? 0, activeAsOf ?? undefined),
-		enabled: focused !== null,
-		staleTime: 15_000,
-	});
-	const venueRoutingQuery = useQuery({
-		queryKey: fixtureVenueRoutingKey(focused?.fixture_id ?? 0, activeAsOf ?? undefined),
-		queryFn: () => fetchFixtureVenueRouting(focused?.fixture_id ?? 0, activeAsOf ?? undefined),
-		enabled: focused !== null,
-		staleTime: 15_000,
-	});
+	const researchQuery = useQuery(
+		fixtureResearchQueryOptions({
+			fixtureId: focused?.fixture_id ?? 0,
+			asOf: activeAsOf ?? undefined,
+			enabled: focused !== null,
+			staleTime: 15_000,
+		}),
+	);
+	const venueRoutingQuery = useQuery(
+		fixtureVenueRoutingQueryOptions({
+			fixtureId: focused?.fixture_id ?? 0,
+			asOf: activeAsOf ?? undefined,
+			enabled: focused !== null,
+			staleTime: 15_000,
+		}),
+	);
 
 	const data = researchQuery.data;
 	const basket = useHadBasket(now, []);

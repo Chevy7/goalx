@@ -1,5 +1,5 @@
 import { Clock, ShieldCheck, Shuffle } from "lucide-react";
-import type { CrossPoolDominance, MatchedParlay } from "../../api/goalx";
+import type { CrossPoolDominance, MatchedParlay } from "../../api/types";
 import { TABULAR_NUMS } from "../../lib/ui";
 
 export function formatSignalTtl(seconds: number): string {

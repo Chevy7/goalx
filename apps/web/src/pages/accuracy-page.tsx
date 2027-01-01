@@ -1,13 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { type AccuracyReport, fetchAccuracyReport } from "../api/goalx";
+import type { AccuracyReport } from "../api/types";
 import { PageFrame } from "../components/app-shell";
 import { LabCalibrationCharts } from "../components/charts/lab-calibration-charts";
 import type { CalibrationBinInput, ForestSliceInput } from "../components/charts/lab-charts-option";
 import { EmptyState } from "../components/empty-state";
 import { StatusToast } from "../components/status-toast";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
-import { accuracyKey } from "../lib/query-keys";
+import { accuracyReportQueryOptions } from "../features/lab";
 import { TABULAR_NUMS } from "../lib/ui";
 
 /**
@@ -48,7 +48,7 @@ function DiffDirectionCell({ diff, se }: { diff: number | null; se: number | nul
 }
 
 export function AccuracyPage({ embedded = false }: { embedded?: boolean } = {}) {
-	const reportQuery = useQuery({ queryKey: accuracyKey, queryFn: fetchAccuracyReport });
+	const reportQuery = useQuery(accuracyReportQueryOptions());
 
 	return (
 		<PageFrame title="准确率" embedded={embedded}>

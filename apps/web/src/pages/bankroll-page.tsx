@@ -1,18 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import {
-	type BankrollEvent,
-	type CostEntry,
-	type CostEntryCreateInput,
-	createCostEntry,
-	createDeposit,
-	createWithdrawal,
-	type DepositCreated,
-	type DepositInput,
-	fetchBankroll,
-	fetchCostSummary,
-	type WithdrawalInput,
-} from "../api/goalx";
+import type {
+	BankrollEvent,
+	CostEntry,
+	CostEntryCreateInput,
+	DepositCreated,
+	DepositInput,
+	WithdrawalInput,
+} from "../api/types";
 import { PageFrame } from "../components/app-shell";
 import { ChartErrorBoundary } from "../components/charts/chart-error-boundary";
 import type { EChartsOption } from "../components/charts/echarts";
@@ -22,6 +17,13 @@ import { useECharts, useThemeSnapshot } from "../components/charts/use-echarts";
 import { EmptyState } from "../components/empty-state";
 import { Button } from "../components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
+import {
+	bankrollQueryOptions,
+	costSummaryQueryOptions,
+	createCostEntry,
+	createDeposit,
+	createWithdrawal,
+} from "../features/betting";
 import { resolveChartPalette } from "../lib/oklch";
 import { bankrollKey, costsKey } from "../lib/query-keys";
 import {
@@ -492,8 +494,8 @@ function CostEntryForm({ onSuccess, onCancel }: { onSuccess: (entry: CostEntry) 
 // ---- 页面 ----
 
 export function BankrollPage({ embedded = false }: { embedded?: boolean } = {}) {
-	const bankroll = useQuery({ queryKey: bankrollKey, queryFn: () => fetchBankroll() });
-	const costs = useQuery({ queryKey: costsKey, queryFn: () => fetchCostSummary() });
+	const bankroll = useQuery(bankrollQueryOptions());
+	const costs = useQuery(costSummaryQueryOptions());
 	const [depositOpen, setDepositOpen] = useState(false);
 	const [withdrawOpen, setWithdrawOpen] = useState(false);
 	const [costOpen, setCostOpen] = useState(false);

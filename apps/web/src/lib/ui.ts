@@ -4,7 +4,7 @@
  * 数字场景工具类（票 12，票 02 裁决）：等宽数字。盈亏/赔率列的颜色只是辅助，
  * 等宽数字 + 正负号才是可读性主承载（红绿色弱可读）。
  */
-import type { Bet } from "../api/goalx";
+import type { Bet } from "../api/types";
 
 export const TABULAR_NUMS = "tabular-nums";
 
@@ -210,7 +210,7 @@ export function currentQuotes(error: unknown): CurrentQuote[] | null {
 	return wellFormed ? (quotes as CurrentQuote[]) : null;
 }
 
-import type { CurrentQuote } from "../api/goalx";
+import type { CurrentQuote } from "../api/types";
 
 /** 建注 409 的原注摘要（票 09 意图冲突载荷）；非该形态返回 null。 */
 export type ExistingBetSummary = { id: number; mode: "paper" | "live"; stake: number };

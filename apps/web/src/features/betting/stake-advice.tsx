@@ -1,9 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
-import { fetchStakeAdvice, type StakeAdviceInput } from "../../api/goalx";
+import type { StakeAdviceInput } from "../../api/types";
 import { GlossaryTerm } from "../../components/glossary-term";
 import { jointParlayUncertainty } from "../../lib/parlay-uncertainty";
-import { stakeAdviceKey } from "../../lib/query-keys";
 import { TABULAR_NUMS } from "../../lib/ui";
+import { stakeAdviceQueryOptions } from "./queries";
 
 /**
  * 建议仓位展示（票 wb-06，只读不改单）：选注篮与组合头部共用一块。
@@ -91,12 +91,23 @@ export type StakeAdviceNoteProps = {
 export function StakeAdviceNote({ mode, bankroll, ev, odds, capFraction, label, note, testid }: StakeAdviceNoteProps) {
 	const enabled = bankroll !== undefined && bankroll !== null && ev !== null && odds !== null;
 	const cap = capFraction ?? 0.05;
-	const body: StakeAdviceInput | null = enabled ? { mode, bankroll, ev, odds, cap_fraction: cap } : null;
-	const adviceQuery = useQuery({
-		queryKey: stakeAdviceKey({ mode, bankroll, ev, odds, cap }),
-		queryFn: () => fetchStakeAdvice(body as StakeAdviceInput),
-		enabled,
-	});
+	const body: StakeAdviceInput | null = enabled
+		? { mode, bankroll, ev, odds, cap_fraction: cap, same_group_existing_prize: 0, shrinkage_factor: 1 }
+		: null;
+	const adviceQuery = useQuery(
+		stakeAdviceQueryOptions({
+			payload: body ?? {
+				mode,
+				bankroll: 0,
+				ev: 0,
+				odds: 1,
+				cap_fraction: cap,
+				same_group_existing_prize: 0,
+				shrinkage_factor: 1,
+			},
+			enabled,
+		}),
+	);
 
 	let detail: string | undefined;
 	if (bankroll === undefined) {

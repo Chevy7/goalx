@@ -1,4 +1,4 @@
-import type { LegRef, PricedSelection, SelectionValuation } from "../api/goalx";
+import type { LegRef, PricedSelection, SelectionValuation } from "../api/types";
 import type { UnifiedLeg } from "./basket-types";
 
 export type SelectionBook = {
@@ -47,11 +47,13 @@ export function eligible(v: SelectionValuation, now: number): v is PricedSelecti
 }
 
 export function selectionSnapshot(
-	book: SelectionBook,
-	market: UnifiedLeg["market"],
-	selection: string,
-	odds: number,
-	goal_line: number | null = null,
+	...[book, market, selection, odds, goal_line = null]: [
+		book: SelectionBook,
+		market: UnifiedLeg["market"],
+		selection: string,
+		odds: number,
+		goal_line?: number | null,
+	]
 ): PricedSelection | null {
 	const key = { fixture_id: book.fixture_id, market, selection, odds, goal_line };
 	const hits = book.valuations?.filter((v): v is PricedSelection => matches(v, key));

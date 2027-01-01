@@ -4,7 +4,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { beforeEach, expect, test, vi } from "vitest";
-import type { BankrollEvent, DepositInput } from "../api/goalx";
+import type { BankrollEvent, DepositInput } from "../api/types";
 import { server } from "../mocks/server";
 import { router } from "../router";
 import { amountTone, balanceCurveOption, balancePoints } from "./bankroll-page";

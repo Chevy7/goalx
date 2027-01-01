@@ -1,8 +1,8 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { importPoolState } from "../../api/goalx";
 import { invalidatePoolViews, slipsKey } from "../../lib/query-keys";
 import { errorText, TABULAR_NUMS } from "../../lib/ui";
+import { importPoolState } from "./queries";
 
 const GAME_LABELS: Record<"ttt14" | "pick9" | "goals4", string> = {
 	ttt14: "14场胜负彩",

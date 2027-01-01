@@ -406,6 +406,14 @@ def _close_records(conn: sqlite3.Connection) -> dict[tuple[int, int], sqlite3.Ro
     return {(int(r["bet_id"]), int(r["fixture_id"])): r for r in rows}
 
 
+def all_clv_values(conn: sqlite3.Connection) -> list[float]:
+    """Return all recorded non-null ``clv_prob`` deltas vs closing anchor."""
+    rows = conn.execute(
+        "SELECT clv_prob FROM clv_records WHERE clv_prob IS NOT NULL"
+    ).fetchall()
+    return [float(r[0]) for r in rows]
+
+
 def closing_leg_counts(conn: sqlite3.Connection) -> dict[int, int]:
     """
     每注已有的 closing 记录腿数（复盘页缺 closing 标记，票 36）。

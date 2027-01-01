@@ -1220,6 +1220,15 @@ class NoCandidateAttribution(BaseModel):
     # freshness_shadow_date=快照归属业务日（读数可归期）
     freshness_shadow: dict[str, int] | None = None
     freshness_shadow_date: str | None = None
+    # v4 Ex-C11: /desk 双态空仓归因（工程阻断黄/红 vs 精算有效空仓绿）
+    empty_state_kind: Literal[
+        "has_candidates", "engineering_blocked", "valid_no_edge"
+    ] = "valid_no_edge"
+    blocking_reasons: list[str] = Field(default_factory=list)
+    priced_fixture_count: int = 0
+    admitted_candidate_count: int = 0
+    best_ev_lower: float | None = None
+    closest_threshold_gap: float | None = None
     caliber: str
 
 
@@ -1271,7 +1280,72 @@ def _bucket_key_for(row: TodayFixtureView) -> str:
     return "no_edge"
 
 
-def no_candidate_attribution(
+def _row_empty_state_signal(
+    row: TodayFixtureView, ev_threshold: float
+) -> tuple[bool, bool, float | None]:
+    ev_iv = row.ev_interval
+    if ev_iv is not None:
+        return True, ev_iv.eligible and ev_iv.ev_lower > ev_threshold, ev_iv.ev_lower
+    if _bucket_key_for(row) == "positive_candidates":
+        vals = (
+            [v for v in (row.ev.h, row.ev.d, row.ev.a) if v is not None]
+            if row.ev
+            else []
+        )
+        return True, True, (max(vals) if vals else None)
+    return False, False, None
+
+
+def _summarize_empty_state(
+    deduped: dict[int, TodayFixtureView],
+    *,
+    corpus_reader: str,
+    blocking_reasons: list[str] | None,
+    ev_threshold: float,
+) -> tuple[
+    Literal["has_candidates", "engineering_blocked", "valid_no_edge"],
+    list[str],
+    int,
+    int,
+    float | None,
+    float | None,
+]:
+    priced_count = 0
+    admitted_count = 0
+    best_ev_lower: float | None = None
+    for row in deduped.values():
+        is_priced, is_admitted, score = _row_empty_state_signal(row, ev_threshold)
+        if not is_priced:
+            continue
+        priced_count += 1
+        if is_admitted:
+            admitted_count += 1
+        if score is not None and (best_ev_lower is None or score > best_ev_lower):
+            best_ev_lower = score
+    active_blocks = list(blocking_reasons or [])
+    if corpus_reader != "ok" and "corpus_reader_degraded" not in active_blocks:
+        active_blocks.append("corpus_reader_degraded")
+    kind: Literal["has_candidates", "engineering_blocked", "valid_no_edge"] = (
+        "has_candidates"
+        if admitted_count > 0
+        else ("engineering_blocked" if active_blocks else "valid_no_edge")
+    )
+    closest_gap = (
+        round(max(0.0, ev_threshold - best_ev_lower), 6)
+        if best_ev_lower is not None
+        else None
+    )
+    return (
+        kind,
+        active_blocks,
+        priced_count,
+        admitted_count,
+        round(best_ev_lower, 6) if best_ev_lower is not None else None,
+        closest_gap,
+    )
+
+
+def no_candidate_attribution(  # noqa: PLR0913 - attribution options stay explicit
     conn: sqlite3.Connection,
     rows: list[TodayFixtureView],
     business_date: str,
@@ -1280,6 +1354,8 @@ def no_candidate_attribution(
     market_code: str = "had",
     days: int = 1,
     corpus_reader: str = "ok",
+    blocking_reasons: list[str] | None = None,
+    ev_threshold: float = 0.0,
 ) -> NoCandidateAttribution:
     """
     六桶归因聚合：``build_today_view`` 行 → 桶计数与样本（纯派生只读）。
@@ -1345,6 +1421,19 @@ def no_candidate_attribution(
     # 影子读数取请求起始日的快照（correctness F4：恒取最新日会把历史
     # 查询日与另一日读数并列无标注）；该日未拍=None 诚实缺席不冒充最新
     shadow = quote_evidence.freshness_shadow_summary(conn, business_date)
+    (
+        empty_state_kind,
+        active_blocks,
+        priced_count,
+        admitted_count,
+        best_ev_lower,
+        closest_gap,
+    ) = _summarize_empty_state(
+        deduped,
+        corpus_reader=corpus_reader,
+        blocking_reasons=blocking_reasons,
+        ev_threshold=ev_threshold,
+    )
     return NoCandidateAttribution(
         business_date=business_date,
         market_code=market_code,
@@ -1357,5 +1446,11 @@ def no_candidate_attribution(
         corpus_reader=corpus_reader,
         freshness_shadow=shadow,
         freshness_shadow_date=business_date if shadow is not None else None,
+        empty_state_kind=empty_state_kind,
+        blocking_reasons=active_blocks,
+        priced_fixture_count=priced_count,
+        admitted_candidate_count=admitted_count,
+        best_ev_lower=best_ev_lower,
+        closest_threshold_gap=closest_gap,
         caliber=ATTRIBUTION_CALIBER,
     )

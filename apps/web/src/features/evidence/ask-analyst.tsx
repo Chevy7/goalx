@@ -1,6 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import type { IntelItem } from "../../api/goalx";
 import { streamAskAnalyst } from "../../api/sse";
+import type { IntelItem } from "../../api/types";
 import { shortTime, TABULAR_NUMS } from "../../lib/ui";
 
 /**

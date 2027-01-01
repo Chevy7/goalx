@@ -39,10 +39,10 @@ def test_ttg_consistent_with_matrix() -> None:
     ttg = goals_probabilities(MATRIX, "ttg")
     for total in range(7):
         expected = sum(
-            MATRIX.cell(h, a) for h in range(10) for a in range(10) if h + a == total
+            MATRIX.cell(h, a) for h in range(13) for a in range(13) if h + a == total
         )
         assert ttg[str(total)] == pytest.approx(expected)
-    tail = sum(MATRIX.cell(h, a) for h in range(10) for a in range(10) if h + a >= 7)
+    tail = sum(MATRIX.cell(h, a) for h in range(13) for a in range(13) if h + a >= 7)
     assert ttg["7"] == pytest.approx(tail)
 
 
@@ -55,8 +55,8 @@ def test_crs_consistent_with_matrix() -> None:
     for sign, code in (("h", "h_other"), ("d", "d_other"), ("a", "a_other")):
         tail = sum(
             MATRIX.cell(h, a)
-            for h in range(10)
-            for a in range(10)
+            for h in range(13)
+            for a in range(13)
             if (h > a, h == a, h < a) == (sign == "h", sign == "d", sign == "a")
             and (h, a) not in exact
         )

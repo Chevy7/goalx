@@ -3,7 +3,7 @@ import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } fr
 import { render, screen } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
-import type { Bet } from "../../api/goalx";
+import type { Bet } from "../../api/types";
 import { basketActions } from "../../lib/basket-store";
 import { server } from "../../mocks/server";
 import { mockSelection } from "../../mocks/valuations";

@@ -6,12 +6,13 @@ import { UnifiedSlipDock } from "../features/betting";
 import { FixtureInspectorDock } from "../features/desk";
 import { selectUnifiedLegs, useBasket } from "../lib/basket-store";
 import { type DeskPoolGame, type DeskSearch, type DeskView, sanitizeDeskSearchForView } from "../lib/route-search";
-import { workstationActions } from "../lib/workstation-store";
+import { getTapeNavigator, workstationActions } from "../lib/workstation-store";
 import { FixturesPage } from "./fixtures-page";
 
 const OverviewPage = lazy(() => import("./overview-page").then((m) => ({ default: m.OverviewPage })));
 const MarketPoolPage = lazy(() => import("./market-pool-page").then((m) => ({ default: m.MarketPoolPage })));
 const MarketPool4Page = lazy(() => import("./market-pool4-page").then((m) => ({ default: m.MarketPool4Page })));
+const MarketPool6Page = lazy(() => import("./market-pool6-page").then((m) => ({ default: m.MarketPool6Page })));
 
 const DESK_TABS: readonly { view: DeskView; label: string }[] = [
 	{ view: "tape", label: "盘面扫描" },
@@ -89,6 +90,19 @@ export function DeskPage() {
 			const key = event.key.toLowerCase();
 			if (key !== "j" && key !== "k" && key !== "enter") return;
 			if (key === "enter" && isInteractiveTarget(event.target)) return;
+			const nav = getTapeNavigator();
+			if (nav) {
+				if (key === "enter") {
+					if (nav.openFocused()) {
+						event.preventDefault();
+					}
+					return;
+				}
+				if (nav.move(key === "j" ? 1 : -1)) {
+					event.preventDefault();
+				}
+				return;
+			}
 			const rows = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="fixtures-row"]'));
 			if (rows.length === 0) return;
 			if (key === "enter") {
@@ -175,12 +189,12 @@ export function DeskPage() {
 					<Link
 						to="/desk"
 						search={sanitizeDeskSearchForView(
-							{ ...search, poolGame: poolGame === "goals4" ? "ttt14_pick9" : poolGame },
+							{ ...search, poolGame: poolGame === "goals4" || poolGame === "htft6" ? "ttt14_pick9" : poolGame },
 							"pool",
 						)}
-						aria-current={poolGame !== "goals4" ? "page" : undefined}
+						aria-current={poolGame !== "goals4" && poolGame !== "htft6" ? "page" : undefined}
 						className={
-							poolGame !== "goals4"
+							poolGame !== "goals4" && poolGame !== "htft6"
 								? "rounded border border-primary bg-primary px-2.5 py-1 font-medium text-primary-foreground"
 								: "rounded border border-border bg-card px-2.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
 						}
@@ -199,6 +213,18 @@ export function DeskPage() {
 					>
 						四场进球
 					</Link>
+					<Link
+						to="/desk"
+						search={sanitizeDeskSearchForView({ ...search, poolGame: "htft6" }, "pool")}
+						aria-current={poolGame === "htft6" ? "page" : undefined}
+						className={
+							poolGame === "htft6"
+								? "rounded border border-primary bg-primary px-2.5 py-1 font-medium text-primary-foreground"
+								: "rounded border border-border bg-card px-2.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+						}
+					>
+						六场半全场 (98)
+					</Link>
 				</div>
 			) : null}
 
@@ -208,6 +234,8 @@ export function DeskPage() {
 				) : view === "pool" ? (
 					poolGame === "goals4" ? (
 						<MarketPool4Page embedded />
+					) : poolGame === "htft6" ? (
+						<MarketPool6Page embedded />
 					) : (
 						<MarketPoolPage embedded />
 					)

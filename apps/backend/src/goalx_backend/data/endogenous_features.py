@@ -882,6 +882,13 @@ def _lookup_materialized_endogenous_row(
     )
 
 
+def lookup_materialized_endogenous_row(
+    duck_con: duckdb.DuckDBPyConnection, sid: str
+) -> EndogenousMatchFeatures | None:
+    """Read a materialized ``endogenous_match_features`` row by Source T ``sid``."""
+    return _lookup_materialized_endogenous_row(duck_con, sid)
+
+
 def query_endogenous_match_features(  # noqa: PLR0913 - keyword-only public query API
     duck_con: duckdb.DuckDBPyConnection,
     *,

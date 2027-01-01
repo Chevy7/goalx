@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import type { GoalsFixture, GoalsSelection, TodayFixture } from "../api/goalx";
+import type { GoalsFixture, GoalsSelection, TodayFixture } from "../api/types";
 import {
 	buildGoalsCombo,
 	buildHadCombo,

@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { createBet, type TodayFixture } from "../../api/goalx";
+import type { TodayFixture } from "../../api/types";
 import {
 	isPickable,
 	type Leg,
@@ -17,6 +17,7 @@ import { type SlipForm, type SlipFormPlan, slipFormSummary } from "../../lib/com
 import { invalidateLegQuoteQueries } from "../../lib/query-keys";
 import { eligible, selectionSnapshot } from "../../lib/selection-valuation";
 import { errorText, TABULAR_NUMS } from "../../lib/ui";
+import { createBet } from "./queries";
 
 const SLIP_FORM_STORAGE_KEY = "goalx:slip-form";
 

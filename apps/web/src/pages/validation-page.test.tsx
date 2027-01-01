@@ -4,7 +4,7 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { beforeEach, expect, test, vi } from "vitest";
-import type { ClvReport, ForwardSkillReport } from "../api/goalx";
+import type { ClvReport, ForwardSkillReport } from "../api/types";
 import { backtestRunsFixture, validationProgressFixture } from "../mocks/handlers";
 import { server } from "../mocks/server";
 import { router } from "../router";

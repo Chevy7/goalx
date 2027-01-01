@@ -62,6 +62,13 @@ web
 - **Polymarket 严格只读**：零密钥、零钱包、零签名、零写请求，不混入国彩 `Bet` / `Bankroll` / `计税组`；提供 `90m_3way` 三向合成 Overround、`Yes/No` 等价省点、尖锐领先滞后 `lag_seconds`、多市场 `--venue-pm` 时序叠加与需显式汇率的只读跨场域对冲/锁利试算器。
 - **异方差 `σ_p` 与防假阳性防火墙**：定价核不确定度按赛事流动性层级（`Tier 1 ×1.00 / Corpus 15 ×1.25 / 非核心 ×1.50`）缩放；非核心无尖锐锚强制 `non_core_missing_sharp_anchor`（`仅观察` 中性色防火墙）。
 
+## Four Trading Discipline Loops (v4)
+
+- **作战台 `/desk` 空仓双态与高滚存战役横幅**：区分「工程阻断零单（琥珀提示 + 一键跳 `/ops`）」与「精算有效空仓（绿色显示已定价场数、最高 `EV_lower` 与距出手门槛最近差值）」；当 14 场在售期次 `rollover_in ≥ ¥1,500 万`（或派奖期）时展示高亮横幅一键切入彩池优化器；临 `SaleStop` 快车道新刷出 `admitted=True` 候选时发送冷却去重的 macOS 原生桌面通知。
+- **百场虚拟滚动与 `6` 场半全场 (`98`)**：`/desk` 盘面与 `/portfolio` 历史/注单长列表启用 `@tanstack/react-virtual` 虚拟滚动（保持 `j / k / Enter` 键盘流且配票时不抢夺选注坞页签）；彩池构票新增 `六场半全场 (98)` 入口。
+- **打票红线口令与滑点损耗卡**：`UnifiedSlipDock` 线下打票口令与照单卡默认携带精确拒打红线（`低于 @X.XX 停打`）；`/portfolio` 基于 `bet_execution_receipts` 展示实打笔数、平均赔率/EV 滑点与跌破红线纪律弃单次数。
+- **量化实验室 `/lab` 四维体检面**：默认主视图切换至现役 `PricingKernel (canonical)` 四维体检面（五玩法折外可靠性校准与 ECE、`EV_lower` 保守区间覆盖率、相对尖锐收盘 CLV 分布、校准工件版本与到期倒计时）。
+
 ## Evidence on Hand
 
 - 已落盘权威契约与源码构件：[`src/config/route-manifest.json`](src/config/route-manifest.json)、[`../../contracts/openapi/v1.json`](../../contracts/openapi/v1.json)、[`src/styles/design-tokens/tokens-base.css`](src/styles/design-tokens/tokens-base.css)。

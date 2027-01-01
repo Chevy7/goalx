@@ -1,17 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import {
-	type AdjudicationCreateInput,
-	type AdjudicationQueueItem,
-	createOpsAdjudication,
-	fetchOpsAdjudications,
-} from "../../api/goalx";
+import type { AdjudicationCreateInput, AdjudicationQueueItem } from "../../api/types";
 import { EmptyState } from "../../components/empty-state";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui/table";
 import { opsAdjudicationsKey, opsSentinelKey } from "../../lib/query-keys";
 import { formatBeijingTimestamp, TABULAR_NUMS } from "../../lib/ui";
+import { createOpsAdjudication, opsAdjudicationsQueryOptions } from "./queries";
 
 const KIND_OPTIONS: readonly { value: AdjudicationCreateInput["kind"]; label: string }[] = [
 	{ value: "catalog_orientation", label: "主客方向裁决 (catalog_orientation)" },
@@ -56,7 +52,7 @@ const ADJUDICATION_PAGE_SIZE = 20;
 
 export function AdjudicationPanel() {
 	const queryClient = useQueryClient();
-	const query = useQuery({ queryKey: opsAdjudicationsKey, queryFn: () => fetchOpsAdjudications(100) });
+	const query = useQuery(opsAdjudicationsQueryOptions(100));
 
 	const [queueQuery, setQueueQuery] = useState("");
 	const [queuePage, setQueuePage] = useState(0);

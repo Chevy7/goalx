@@ -1,28 +1,26 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearch } from "@tanstack/react-router";
 import { useState } from "react";
-import {
-	type AnchorBookColumn,
-	fetchOpsAnchors,
-	fetchOpsIdentityLedger,
-	fetchOpsSentinel,
-	type OpsRecoveryAction,
-	triggerOpsRecovery,
-	triggerOpsTestAlert,
-} from "../api/goalx";
+import type { AnchorBookColumn, OpsRecoveryAction } from "../api/types";
 import { AppShell } from "../components/app-shell";
 import { EmptyState } from "../components/empty-state";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
 import { UnifiedSlipDock } from "../features/betting";
-import { AdjudicationPanel } from "../features/ops";
+import {
+	AdjudicationPanel,
+	opsAnchorsQueryOptions,
+	opsIdentityLedgerQueryOptions,
+	opsSentinelQueryOptions,
+	triggerOpsRecovery,
+	triggerOpsTestAlert,
+} from "../features/ops";
 import {
 	bankrollKey,
 	betsKey,
 	betsSummaryKey,
 	opsAnchorsKey,
-	opsIdentityLedgerKey,
 	opsSentinelKey,
 	paperAccountKey,
 } from "../lib/query-keys";
@@ -62,7 +60,7 @@ const FALLBACK_ANCHOR_COLUMNS: readonly AnchorBookColumn[] = [
 
 function SentinelPanel() {
 	const queryClient = useQueryClient();
-	const query = useQuery({ queryKey: opsSentinelKey, queryFn: fetchOpsSentinel });
+	const query = useQuery(opsSentinelQueryOptions());
 	const [dryRun, setDryRun] = useState(true);
 	const [recoveryNote, setRecoveryNote] = useState<{
 		kind: "executed" | "coalesced" | "error";
@@ -388,7 +386,7 @@ function SentinelPanel() {
 }
 
 function AnchorsPanel() {
-	const query = useQuery({ queryKey: opsAnchorsKey, queryFn: () => fetchOpsAnchors(3) });
+	const query = useQuery(opsAnchorsQueryOptions(3));
 	if (query.isPending) {
 		return <p className="text-sm text-muted-foreground">尖锐锚覆盖矩阵加载中…</p>;
 	}
@@ -482,7 +480,7 @@ function AnchorsPanel() {
 }
 
 function IdentityLedgerCard() {
-	const query = useQuery({ queryKey: opsIdentityLedgerKey, queryFn: () => fetchOpsIdentityLedger(14) });
+	const query = useQuery(opsIdentityLedgerQueryOptions(14));
 	if (query.isPending) {
 		return <p className="text-sm text-muted-foreground">身份日账窗口加载中…</p>;
 	}

@@ -1,5 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
-import type { Bet, CurrentQuote } from "../api/goalx";
+import type { Bet, CurrentQuote } from "../api/types";
 import { withFreshRequestIds } from "./basket-store";
 import { invalidateBets } from "./query-keys";
 import { betTermsLabel, conflictRestoreMessage, currentQuotes, type ExistingBetSummary, intentConflict } from "./ui";

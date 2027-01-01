@@ -1,4 +1,4 @@
-import type { IntelItem } from "../api/goalx";
+import type { IntelItem } from "../api/types";
 import { shortTime } from "../lib/ui";
 
 /**

@@ -1,4 +1,4 @@
-import type { BetsDayBucket, BetsModeSummary, BetsSummary, BetsSummaryFilters } from "../api/goalx";
+import type { BetsDayBucket, BetsModeSummary, BetsSummary, BetsSummaryFilters } from "../api/types";
 import { beijingBusinessDate } from "../lib/ui";
 
 type SummaryLegSource = {

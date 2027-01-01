@@ -235,7 +235,7 @@ export type DeskTierFilter = "all" | "tier1" | "corpus15";
 export type DeskMarketGroup = "had_hhad" | "goals";
 export type DeskWindowMode = "6h" | "24h" | "72h" | "day";
 export type DeskSortKey = "ev_lower" | "kickoff" | "drift" | "liquidity";
-export type DeskPoolGame = "ttt14_pick9" | "ttt14" | "pick9" | "goals4";
+export type DeskPoolGame = "ttt14_pick9" | "ttt14" | "pick9" | "goals4" | "htft6";
 
 export interface DeskSearch {
 	view?: DeskView;
@@ -334,7 +334,7 @@ export function validateDeskSearch(search: RawSearch): DeskSearch {
 	const q = optionalString(search["q"]);
 	if (q !== undefined) out.q = q;
 
-	const poolGame = optionalEnum(search["poolGame"], ["ttt14_pick9", "ttt14", "pick9", "goals4"] as const);
+	const poolGame = optionalEnum(search["poolGame"], ["ttt14_pick9", "ttt14", "pick9", "goals4", "htft6"] as const);
 	if (poolGame !== undefined) out.poolGame = poolGame;
 
 	const market = optionalEnum(search["market"], ["ttg", "crs", "ttt14", "pick9"] as const);

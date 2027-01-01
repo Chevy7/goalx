@@ -1,32 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
-import {
-	type AttributionBucket,
-	fetchBankroll,
-	fetchBets,
-	fetchBetsSummary,
-	fetchDrawResults,
-	fetchNoCandidateAttribution,
-	fetchTodayFixtures,
-	fetchValidationProgress,
-	type TodayFixture,
-} from "../api/goalx";
+import type { AttributionBucket, TodayFixture } from "../api/types";
 import { PageFrame } from "../components/app-shell";
 import { EmptyState } from "../components/empty-state";
 import { GlossaryTerm } from "../components/glossary-term";
 import { EligibilityBadge, isPickable, isTradableCrossLine, kickoffInfo, localTime } from "../components/had-quote-ui";
 import { Badge } from "../components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../components/ui/table";
-import {
-	attributionKey,
-	bankrollKey,
-	betsSummaryKey,
-	drawResultsKey,
-	openBetsKey,
-	todayFixturesKey,
-	validationProgressKey,
-} from "../lib/query-keys";
+import { bankrollQueryOptions, betsQueryOptions, betsSummaryQueryOptions } from "../features/betting";
+import { noCandidateAttributionQueryOptions, todayFixturesQueryOptions } from "../features/desk";
+import { validationProgressQueryOptions } from "../features/lab";
+import { drawResultsQueryOptions } from "../features/ops";
 import {
 	addDays,
 	beijingBusinessDate,
@@ -196,28 +181,16 @@ export function OverviewPage({ embedded = false }: { embedded?: boolean } = {}) 
 	const tomorrow = addDays(today, 1);
 
 	// 与盘面 Scanning 视图对齐默认 24h 窗口查询键：切换 /desk?view=triage <-> tape 零重拉共享缓存
-	const boardQuery = useQuery({
-		queryKey: todayFixturesKey(3, undefined, undefined, { windowMode: "24h" }),
-		queryFn: () => fetchTodayFixtures(undefined, 3, { window: "24h" }),
-		staleTime: 20_000,
-	});
+	const boardQuery = useQuery(todayFixturesQueryOptions({ days: 3, options: { window: "24h" }, staleTime: 20_000 }));
 	// 票 10：待办规则走 only_open 面（待办/结算判定集合，服务端不有界）；
 	// 经济面（真金 ROI/未结数、今日纸面盈亏）走 /bets/summary 全量聚合
-	const betsQuery = useQuery({ queryKey: openBetsKey, queryFn: () => fetchBets({ only_open: true }) });
-	const summaryQuery = useQuery({ queryKey: betsSummaryKey, queryFn: () => fetchBetsSummary() });
-	const bankrollQuery = useQuery({ queryKey: bankrollKey, queryFn: () => fetchBankroll() });
-	const drawQuery = useQuery({ queryKey: drawResultsKey, queryFn: () => fetchDrawResults() });
-	const progressQuery = useQuery({
-		queryKey: validationProgressKey,
-		queryFn: () => fetchValidationProgress(),
-		staleTime: 20_000,
-	});
+	const betsQuery = useQuery(betsQueryOptions({ onlyOpen: true }));
+	const summaryQuery = useQuery(betsSummaryQueryOptions());
+	const bankrollQuery = useQuery(bankrollQueryOptions());
+	const drawQuery = useQuery(drawResultsQueryOptions());
+	const progressQuery = useQuery(validationProgressQueryOptions({ staleTime: 20_000 }));
 	// 票 07：无候选六桶归因（独立查询——缺席不拖垮核心三路，失败诚实降级）
-	const attributionQuery = useQuery({
-		queryKey: attributionKey(1),
-		queryFn: () => fetchNoCandidateAttribution(undefined, 1),
-		staleTime: 20_000,
-	});
+	const attributionQuery = useQuery(noCandidateAttributionQueryOptions({ days: 1, staleTime: 20_000 }));
 	const [openBucket, setOpenBucket] = useState<string | null>(null);
 	const [selectedRadarDay, setSelectedRadarDay] = useState<string | null>(null);
 

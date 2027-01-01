@@ -529,7 +529,7 @@ def srct_pre_salestop_fastlane(
     store = CorpusStore(resolved.corpus_root)
     try:
         with pkg_attr("task_conn", task_conn)(resolved) as conn:
-            return srct_shift.run_pre_salestop_fastlane(
+            result = srct_shift.run_pre_salestop_fastlane(
                 store,
                 resolved,
                 client,
@@ -544,8 +544,108 @@ def srct_pre_salestop_fastlane(
                     else lambda: httpx.Client(verify=browser_ssl_context())
                 ),
             )
+            raw_new_val = result.get("raw_new")
+            if isinstance(raw_new_val, int) and raw_new_val > 0:
+                _notify_fastlane_admitted_safe(
+                    conn,
+                    resolved,
+                    now=(now_fn() if now_fn is not None else datetime.now(UTC)),
+                )
+            return result
     finally:
         store.close()
+
+
+def _notify_fastlane_admitted_safe(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    now: datetime,
+) -> None:
+    """Fault-isolated hook sending cooldown-deduped alerts for admitted +EV picks."""
+    try:
+        from goalx_backend.data import ops_alerts  # noqa: PLC0415
+
+        admitted = _collect_fastlane_admitted_candidates(conn, settings, now=now)
+        if admitted:
+            ops_alerts.notify_fastlane_admitted_candidates(
+                conn, settings, admitted, now=now
+            )
+    except Exception as exc:
+        logger.warning("fastlane admitted notification degraded: {}", exc)
+
+
+def _collect_fastlane_admitted_candidates(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    *,
+    now: datetime,
+) -> list[Any]:
+    """Read-only scan of upcoming on-sale fixtures for newly admitted +EV picks."""
+    from goalx_backend.data import ops_alerts, today  # noqa: PLC0415
+    from goalx_backend.data.selection import (  # noqa: PLC0415
+        CanonicalSelectionValuation,
+    )
+    from goalx_backend.modelling import calibrated  # noqa: PLC0415
+
+    if not settings.alert_macos_enabled:
+        return []
+    cal = calibrated.inspect_calibration_artifact(
+        settings.calibration_artifact_path, now=now
+    )
+    if cal.diagnostic_only:
+        return []
+    bdate = fx_store.beijing_business_date(now)
+    with corpus_duckdb.reader(settings) as duck_con:
+        if duck_con is None:
+            return []
+        rows = today.build_today_view(
+            conn,
+            bdate,
+            days=1,
+            as_of=now.isoformat(timespec="seconds"),
+            duck_con=duck_con,
+            sporttery_only=True,
+        )
+        from goalx_backend.betting import live_pricing  # noqa: PLC0415
+
+        loaded_cal = calibrated.load_calibration_artifact(
+            settings.calibration_artifact_path, expected_model=calibrated.MODEL
+        )
+        live_pricing.enrich_today_fixtures_with_kernel(
+            conn,
+            duck_con,
+            rows,
+            as_of=now,
+            loaded_calibration=loaded_cal,
+            raw_root=settings.observations_dir,
+            record_outage_alerts=False,
+        )
+    out: list[ops_alerts.FastlaneAdmittedCandidate] = []
+    for row in rows:
+        for val in row.valuations or ():
+            if (
+                isinstance(val, CanonicalSelectionValuation)
+                and (val.single_eligible or val.parlay_eligible)
+                and val.ev_lower > 0.0
+                and val.p_lower > 0.0
+            ):
+                floor = round(1.0 / val.p_lower, 2)
+                ttl_s = max(0, int((val.effective_salestop_utc - now).total_seconds()))
+                out.append(
+                    ops_alerts.FastlaneAdmittedCandidate(
+                        fixture_id=row.fixture_id,
+                        match_label=f"{row.home_team} vs {row.away_team}",
+                        market=val.market_code,
+                        selection=val.selection_code,
+                        odds=val.quoted_odds,
+                        walk_away_floor=floor,
+                        ev_lower=val.ev_lower,
+                        ttl_seconds=ttl_s,
+                        goal_line=val.goal_line,
+                    )
+                )
+    return out
 
 
 def _run_srct_shift_post_beat(resolved: Settings, payload: dict[str, object]) -> None:

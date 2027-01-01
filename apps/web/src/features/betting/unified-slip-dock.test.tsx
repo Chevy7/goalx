@@ -3,7 +3,7 @@ import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } fr
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
-import type { LegRef } from "../../api/goalx";
+import type { LegRef } from "../../api/types";
 import { basketActions, removeUnifiedLeg } from "../../lib/basket-store";
 import { mockEvaluateTaxCliff } from "../../mocks/handlers";
 import { server } from "../../mocks/server";

@@ -2,7 +2,7 @@
 // 白屏（GlossaryTerm 缺词条 throw），单测钉住两映射与词典/标签集一致。
 import { render, screen } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
-import type { TodayFixture } from "../api/goalx";
+import type { TodayFixture } from "../api/types";
 import { GLOSSARY } from "../lib/glossary";
 import { selectionSnapshot, unpricedDiagnosticReference } from "../lib/selection-valuation";
 import { EligibleCard, FLAG_GLOSSARY, FLAG_LABELS, OddsButton } from "./had-quote-ui";

@@ -18,10 +18,15 @@ from goalx_backend.config import get_settings
 from goalx_backend.data import corpus_duckdb, ops_sentinel
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import srct_asof
-from goalx_backend.evaluation import anchor_sentinel, baseline
+from goalx_backend.evaluation import (
+    anchor_sentinel,
+    baseline,
+    kernel_health,
+)
 from goalx_backend.evaluation import forward_validation as fwd
 from goalx_backend.evaluation.baseline import BaselineQualityReport
 from goalx_backend.evaluation.forward_validation import ForwardSkillReport
+from goalx_backend.evaluation.kernel_health import PricingKernelHealthView
 from goalx_backend.evaluation.validation import (
     CLV_MIN_BETS,
     CORE_PROMOTION_KEYS,
@@ -352,6 +357,20 @@ def get_m3_protocol(db: DbDep) -> M3ProtocolReport:
             duck_con=duck_con,
             asof_batch=asof_batch if duck_con is not None else None,
         )
+
+
+@router.get(
+    "/api/v1/validation/kernel-health",
+    summary="现役 PricingKernel (canonical) 四维体检面",
+    response_model=PricingKernelHealthView,
+)
+def get_pricing_kernel_health(db: DbDep) -> PricingKernelHealthView:
+    """五玩法校准曲线/ECE、EV_lower 覆盖、CLV 分布与校准工件到期倒计时。"""
+    settings = get_settings()
+    return kernel_health.build_pricing_kernel_health(
+        db,
+        calibration_artifact_path=settings.calibration_artifact_path,
+    )
 
 
 @router.get(

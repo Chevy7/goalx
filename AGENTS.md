@@ -12,9 +12,10 @@ domain packages under `apps/backend/src/goalx_backend/` (see ADR-0008).
 
 - `apps/backend/` — Python package `goalx_backend` (root `pyproject.toml`,
   `hatchling` src layout) with domain packages `data/` (`data/ingest/`),
-  `modelling/`, `evaluation/`, `betting/`, plus `api/`, `cli.py`, `main.py`,
-  `schedules.py`, `storage_*.py`. Each domain package owns its tables' SQL — no
-  raw SQL outside the owning package (ADR-0008), enforced by `tach check`.
+  `modelling/`, `evaluation/`, `betting/`, `cli/` (13-module flat subpackage),
+  plus `api/`, `main.py`, `schedules.py`, `storage_*.py`. Each domain package
+  owns its tables' SQL — no raw SQL outside the owning package (ADR-0008),
+  enforced by `tach check`.
 - `apps/web/` — `@goalx/web` React 19 app (Node 24 + pnpm 10 workspace member,
   `onlyBuiltDependencies: []`, strict FSD via `dependency-cruiser`).
 - `contracts/openapi/v1.json` — reviewed OpenAPI contract, single source of truth.
@@ -72,10 +73,12 @@ All development goes through go-task (`brew install go-task`):
   (`@typescript/typescript6@6.0.2`) while the repo type-checks with `typescript@7.0.2` (`tsgo`).
 - Scheduler is embedded single-process `APScheduler 3.11` inside `Granian --workers 1`
   (`D-5`); Prefect has been fully removed.
-- Storage uses the five-domain layout (`D-6`): `workstation.sqlite` (RPO=0),
-  `reference.sqlite` (RPO=0), `catalog.sqlite` (rebuildable), `lake/` (immutable
-  Bronze/Parquet/raw), `runtime/` (transient locks). Never touch live `~/goalx-data`
-  or `data/goalx.db` in dev/tests.
+- Storage uses the five-domain Schema `v2` layout (`D-6`, `PRAGMA user_version = 2`):
+  `workstation.sqlite` (RPO=0, integer-cent `*_cents` ledger), `reference.sqlite`
+  (RPO=0, includes `venues`), `catalog.sqlite` (rebuildable), `lake/` (immutable
+  Bronze/Parquet/raw with monthly `srct`/`jc` shards and `Polars` historical Silver
+  compaction), `runtime/` (transient locks & `serve.lock`). Never touch live
+  `~/goalx-data` or `data/goalx.db` in dev/tests.
 - Branching: **PR always targets `base=main`** (`pr-base-guard` enforces this).
   Ruleset `goalx-main` requires both `CI gate` and `Deep CI gate` plus `base-must-be-main`.
 - Python's `sqlite3` default opens a write transaction at the first DML statement
@@ -83,6 +86,16 @@ All development goes through go-task (`brew install go-task`):
   inside an open write transaction.
 - `.gitignore` covers Python/Node/coverage artifacts and `.scratch/` (working memory only).
   Never commit `.scratch/`.
+
+## Anti-overengineering red lines (7 rules)
+
+1. Freeze plural active SQLite table names (`fixtures`, `bets`, `bet_legs`, etc.) and existing OpenAPI DTO suffixes — no churn renames.
+2. Keep DuckDB + `Polars` coexistence: use `Polars` for Silver compaction and columnar exports; never rewrite working DuckDB query modules.
+3. Zero external databases, caches, or message brokers (no PostgreSQL, ClickHouse, Redis, Kafka, Celery).
+4. Zero heavy IoC/DI containers (no `dishka` or single-impl `Port` boilerplate); decompose monoliths into flat, cohesive modules.
+5. Keep the fixed `4+1` workstation, ECharts 6, and `useSyncExternalStore`; no Redux, AG-Grid, or free-form docking layout engines.
+6. Stay within `<= $50/mo` data budget and the offline physical sports-lottery shop receipt boundary (no automated real-money wagering).
+7. Never touch sealed holdout `G3` or live `Bankroll` during dev/calibration; keep `tooling/agent_harness` stdlib-only and `<= 5000` LOC.
 
 ## Agent skills
 
