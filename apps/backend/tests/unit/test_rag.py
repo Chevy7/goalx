@@ -122,6 +122,127 @@ def test_guardian_stream_tolerates_bad_lines(tmp_path: Path) -> None:
     store.close()
 
 
+def test_index_pending_skips_delete_on_new_items_and_uses_rowid_on_update(
+    fts_conn: sqlite3.Connection,
+) -> None:
+    sql_log: list[str] = []
+    fts_conn.set_trace_callback(sql_log.append)
+    try:
+        items = [
+            ("G-1", "Arsenal squad news ahead of London derby"),
+            ("G-2", "Liverpool injury update and lineup forecast"),
+            ("G-3", "Chelsea tactical preview for Premier League"),
+        ]
+        first = rag.index_pending(
+            fts_conn, namespace=rag.NAMESPACE_GUARDIAN, items=items
+        )
+        assert first == {"seen": 3, "indexed": 3, "skipped": 0}
+        assert not any("DELETE" in stmt.upper() for stmt in sql_log)
+
+        sql_log.clear()
+        updated = [
+            ("G-1", "Arsenal squad news UPDATED"),
+            items[1],
+            items[2],
+        ]
+        second = rag.index_pending(
+            fts_conn, namespace=rag.NAMESPACE_GUARDIAN, items=updated
+        )
+        assert second == {"seen": 3, "indexed": 1, "skipped": 2}
+        deletes = [
+            stmt
+            for stmt in sql_log
+            if "DELETE FROM RAG_FTS " in stmt.upper()
+            or "DELETE FROM 'MAIN'.'RAG_FTS'" in stmt.upper()
+        ]
+        assert len(deletes) == 1
+        assert "WHERE rowid =" in deletes[0]
+        assert not any(
+            "DELETE" in stmt.upper() and "WHERE NAMESPACE" in stmt.upper()
+            for stmt in sql_log
+        )
+        assert (
+            fts_conn.execute(
+                "SELECT COUNT(*) FROM rag_fts WHERE namespace = ?",
+                (rag.NAMESPACE_GUARDIAN,),
+            ).fetchone()[0]
+            == 3
+        )
+
+        # Duplicate row for same (namespace, item_id) triggers repair via rowid.
+        fts_conn.execute(
+            "INSERT INTO rag_fts (namespace, item_id, content_hash, search_tokens) "
+            "VALUES (?, ?, ?, ?)",
+            (
+                rag.NAMESPACE_GUARDIAN,
+                "G-2",
+                rag.content_hash(items[1][1]),
+                items[1][1],
+            ),
+        )
+        fts_conn.commit()
+        assert (
+            rag.pending_count(fts_conn, namespace=rag.NAMESPACE_GUARDIAN, items=updated)
+            == 1
+        )
+        repaired = rag.index_pending(
+            fts_conn, namespace=rag.NAMESPACE_GUARDIAN, items=updated
+        )
+        assert repaired == {"seen": 3, "indexed": 1, "skipped": 2}
+        assert (
+            fts_conn.execute(
+                "SELECT COUNT(*) FROM rag_fts WHERE namespace = ?",
+                (rag.NAMESPACE_GUARDIAN,),
+            ).fetchone()[0]
+            == 3
+        )
+        assert (
+            rag.pending_count(fts_conn, namespace=rag.NAMESPACE_GUARDIAN, items=updated)
+            == 0
+        )
+    finally:
+        fts_conn.set_trace_callback(None)
+
+
+def test_index_pending_rowid_delete_is_guarded_against_reuse(
+    fts_conn: sqlite3.Connection,
+) -> None:
+    rag.ensure_rag_fts(fts_conn)
+    fts_conn.execute(
+        "INSERT INTO rag_fts (namespace, item_id, content_hash, search_tokens) "
+        "VALUES (?, ?, ?, ?)",
+        (rag.NAMESPACE_GUARDIAN, "G-1", rag.content_hash("old"), "old"),
+    )
+    fts_conn.commit()
+    stale_entries = rag._existing_entries(fts_conn, rag.NAMESPACE_GUARDIAN)
+    max_rowid = stale_entries["G-1"][1][0]
+
+    # Simulate concurrent writer deleting max_rowid and inserting G-999 (reuses rowid).
+    fts_conn.execute("DELETE FROM rag_fts WHERE rowid = ?", (max_rowid,))
+    fts_conn.execute(
+        "INSERT INTO rag_fts (namespace, item_id, content_hash, search_tokens) "
+        "VALUES (?, ?, ?, ?)",
+        (rag.NAMESPACE_GUARDIAN, "G-999", rag.content_hash("keep"), "keep"),
+    )
+    fts_conn.commit()
+
+    stats = {"seen": 1, "indexed": 0, "skipped": 0}
+    rag._flush_batch(
+        fts_conn,
+        rag.NAMESPACE_GUARDIAN,
+        [("G-1", "new text", rag.content_hash("new text"), (max_rowid,))],
+        stats,
+    )
+    ids = sorted(
+        str(r[0])
+        for r in fts_conn.execute(
+            "SELECT item_id FROM rag_fts WHERE namespace = ?",
+            (rag.NAMESPACE_GUARDIAN,),
+        ).fetchall()
+    )
+    assert ids == ["G-1", "G-999"]
+
+
 def test_citation_reasons_rejects_missing_id() -> None:
     assert rag.citation_reasons([{"item_id": "L-01"}]) == []
     assert len(rag.citation_reasons([{"item_id": "  "}])) == 1

@@ -258,6 +258,8 @@ pythonpath = [
 ]
 
 filterwarnings = ["error", "ignore::UserWarning", "ignore::DeprecationWarning"]
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = 1
 
 markers = [
     "unit: Mark test as a unit test",

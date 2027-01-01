@@ -66,7 +66,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         30.0,
         "open",
         "51.55:-0.11",
-        ("arsenal", "阿森纳"),
+        ("arsenal", "阿森纳", "酋长球场"),
     ),
     VenueRecord(
         "anfield",
@@ -76,7 +76,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         45.0,
         "open",
         "53.43:-2.96",
-        ("liverpool", "利物浦"),
+        ("liverpool", "利物浦", "安菲尔德球场"),
     ),
     VenueRecord(
         "etihad",
@@ -86,7 +86,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         55.0,
         "open",
         "53.48:-2.2",
-        ("manchester city", "曼彻斯特城", "曼城"),
+        ("manchester city", "曼彻斯特城", "曼城", "伊蒂哈德球场"),
     ),
     VenueRecord(
         "bernabeu",
@@ -96,7 +96,14 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         667.0,
         "retractable",
         "40.45:-3.69",
-        ("bernabeu", "real madrid", "皇家马德里", "皇马"),
+        (
+            "bernabeu",
+            "real madrid",
+            "皇家马德里",
+            "皇马",
+            "伯纳乌球场",
+            "圣地亚哥·伯纳乌球场",
+        ),
     ),
     VenueRecord(
         "allianz_arena",
@@ -106,7 +113,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         513.0,
         "open",
         "48.22:11.62",
-        ("bayern munich", "拜仁慕尼黑", "拜仁"),
+        ("bayern munich", "拜仁慕尼黑", "拜仁", "安联球场", "慕尼黑安联球场"),
     ),
     VenueRecord(
         "san_siro",
@@ -116,7 +123,16 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         122.0,
         "open",
         "45.48:9.12",
-        ("giuseppe meazza", "ac milan", "inter milan", "AC米兰", "国际米兰"),
+        (
+            "giuseppe meazza",
+            "ac milan",
+            "inter milan",
+            "AC米兰",
+            "国际米兰",
+            "圣西罗球场",
+            "朱塞佩·梅阿查球场",
+            "梅阿查球场",
+        ),
     ),
     VenueRecord(
         "parc_des_princes",
@@ -126,7 +142,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         35.0,
         "open",
         "48.84:2.25",
-        ("psg", "paris saint-germain", "巴黎圣日耳曼"),
+        ("psg", "paris saint-germain", "巴黎圣日耳曼", "王子公园球场", "巴黎圣日尔曼"),
     ),
     VenueRecord(
         "johan_cruijff",
@@ -136,7 +152,14 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         1.0,
         "retractable",
         "52.31:4.94",
-        ("amsterdam arena", "ajax", "阿贾克斯"),
+        (
+            "amsterdam arena",
+            "ajax",
+            "阿贾克斯",
+            "约翰·克鲁伊夫竞技场",
+            "阿姆斯特丹競技場",
+            "阿姆斯特丹竞技场",
+        ),
     ),
     VenueRecord(
         "veltins_arena",
@@ -146,7 +169,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         55.0,
         "retractable",
         "51.55:7.07",
-        ("schalke", "沙尔克04"),
+        ("schalke", "沙尔克04", "费尔廷斯竞技场", "傲赴沙尔克球场"),
     ),
     VenueRecord(
         "azteca",
@@ -156,7 +179,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         2200.0,
         "open",
         "19.3:-99.15",
-        ("estadio azteca",),
+        ("estadio azteca", "阿兹特克体育场", "阿兹台克球场"),
     ),
     VenueRecord(
         "mercedes_benz",
@@ -166,7 +189,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         320.0,
         "retractable",
         "33.76:-84.4",
-        ("atlanta united",),
+        ("atlanta united", "梅赛德斯-奔驰体育场", "亚特兰大联"),
     ),
     VenueRecord(
         "sapporo_dome",
@@ -176,7 +199,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         60.0,
         "closed",
         "43.02:141.41",
-        ("daiwa house premist dome",),
+        ("daiwa house premist dome", "札幌巨蛋", "札幌圆顶球场"),
     ),
     VenueRecord(
         "saitama",
@@ -186,7 +209,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         15.0,
         "open",
         "35.9:139.72",
-        ("urawa reds", "浦和红钻"),
+        ("urawa reds", "浦和红钻", "埼玉2002球场", "埼玉2002体育场"),
     ),
     VenueRecord(
         "maracana",
@@ -196,7 +219,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         10.0,
         "open",
         "-22.91:-43.23",
-        ("maracana", "flamengo", "弗拉门戈"),
+        ("maracana", "flamengo", "弗拉门戈", "马拉卡纳球场", "马拉卡纳体育场"),
     ),
     VenueRecord(
         "villa_park",
@@ -206,7 +229,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         100.0,
         "open",
         "52.51:-1.88",
-        ("aston villa", "阿斯顿维拉"),
+        ("aston villa", "阿斯顿维拉", "维拉公园球场"),
     ),
     VenueRecord(
         "old_trafford",
@@ -216,7 +239,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         30.0,
         "open",
         "53.46:-2.29",
-        ("manchester united", "曼彻斯特联", "曼联"),
+        ("manchester united", "曼彻斯特联", "曼联", "老特拉福德球场"),
     ),
     VenueRecord(
         "st_james_park",
@@ -226,7 +249,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         65.0,
         "open",
         "54.98:-1.62",
-        ("newcastle united", "纽卡斯尔联"),
+        ("newcastle united", "纽卡斯尔联", "圣詹姆斯公园球场"),
     ),
     VenueRecord(
         "tottenham_hotspur_stadium",
@@ -236,7 +259,15 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         20.0,
         "open",
         "51.6:-0.07",
-        ("tottenham", "spurs", "托特纳姆热刺", "热刺"),
+        (
+            "tottenham",
+            "spurs",
+            "托特纳姆热刺",
+            "热刺",
+            "托特纳姆热刺球场",
+            "新白鹿巷球场",
+            "白鹿巷球场",
+        ),
     ),
     VenueRecord(
         "stamford_bridge",
@@ -246,7 +277,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         10.0,
         "open",
         "51.48:-0.19",
-        ("chelsea", "切尔西"),
+        ("chelsea", "切尔西", "斯坦福桥球场"),
     ),
     VenueRecord(
         "goodison_park",
@@ -256,7 +287,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         10.0,
         "open",
         "53.43:-3.0",
-        ("everton", "埃弗顿", "goodison park"),
+        ("everton", "埃弗顿", "goodison park", "古迪逊公园球场", "希尔·迪金森体育场"),
     ),
     VenueRecord(
         "selhurst_park",
@@ -266,7 +297,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         60.0,
         "open",
         "51.4:-0.09",
-        ("crystal palace", "水晶宫"),
+        ("crystal palace", "水晶宫", "谢赫斯特公园球场", "塞尔赫斯特公园球场"),
     ),
     VenueRecord(
         "london_stadium",
@@ -276,7 +307,14 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         10.0,
         "open",
         "51.54:-0.02",
-        ("west ham", "west ham united", "西汉姆联"),
+        (
+            "west ham",
+            "west ham united",
+            "西汉姆联",
+            "伦敦奥林匹克体育场",
+            "伦敦体育场",
+            "伦敦碗",
+        ),
     ),
     VenueRecord(
         "molineux",
@@ -286,7 +324,14 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         140.0,
         "open",
         "52.59:-2.13",
-        ("wolves", "wolverhampton", "伍尔弗汉普顿", "狼队"),
+        (
+            "wolves",
+            "wolverhampton",
+            "伍尔弗汉普顿",
+            "狼队",
+            "莫里纽克斯球场",
+            "莫利纽球场",
+        ),
     ),
     VenueRecord(
         "portman_road",
@@ -296,7 +341,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         10.0,
         "open",
         "52.06:1.14",
-        ("ipswich", "ipswich town", "伊普斯维奇"),
+        ("ipswich", "ipswich town", "伊普斯维奇", "波特曼路球场"),
     ),
     VenueRecord(
         "mk_stadium",
@@ -306,7 +351,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         5.0,
         "open",
         "53.75:-0.37",
-        ("hull city", "赫尔城"),
+        ("hull city", "赫尔城", "金斯顿通信球场", "MKM球场"),
     ),
     VenueRecord(
         "amex",
@@ -316,7 +361,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         50.0,
         "open",
         "50.86:-0.08",
-        ("brighton", "布莱顿"),
+        ("brighton", "布莱顿", "美国运通社区球场", "法尔马球场"),
     ),
     VenueRecord(
         "vitality",
@@ -326,7 +371,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         30.0,
         "open",
         "50.74:-1.84",
-        ("bournemouth", "伯恩茅斯"),
+        ("bournemouth", "伯恩茅斯", "迪恩考特球场", "活力体育场", "活力球场"),
     ),
     VenueRecord(
         "gtech",
@@ -336,7 +381,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         15.0,
         "open",
         "51.49:-0.29",
-        ("brentford", "布伦特福德"),
+        ("brentford", "布伦特福德", "布伦特福德社区球场"),
     ),
     VenueRecord(
         "craven_cottage",
@@ -346,7 +391,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         8.0,
         "open",
         "51.47:-0.22",
-        ("fulham", "富勒姆"),
+        ("fulham", "富勒姆", "克拉文农场球场", "克拉文别墅球场"),
     ),
     VenueRecord(
         "city_ground",
@@ -356,7 +401,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         25.0,
         "open",
         "52.94:-1.13",
-        ("nottingham forest", "诺丁汉森林"),
+        ("nottingham forest", "诺丁汉森林", "诺丁汉城市球场", "城市球场"),
     ),
     VenueRecord(
         "elland_road",
@@ -366,7 +411,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         65.0,
         "open",
         "53.78:-1.57",
-        ("leeds united", "利兹联"),
+        ("leeds united", "利兹联", "埃兰路球场"),
     ),
     VenueRecord(
         "stadium_of_light",
@@ -376,7 +421,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         40.0,
         "open",
         "54.91:-1.39",
-        ("sunderland", "桑德兰"),
+        ("sunderland", "桑德兰", "光明球场"),
     ),
     VenueRecord(
         "turf_moor",
@@ -386,7 +431,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         130.0,
         "open",
         "53.79:-2.23",
-        ("burnley", "伯恩利"),
+        ("burnley", "伯恩利", "图尔夫·摩尔球场", "特夫摩尔球场"),
     ),
     VenueRecord(
         "st_marys",
@@ -396,7 +441,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         5.0,
         "open",
         "50.91:-1.39",
-        ("southampton", "南安普敦"),
+        ("southampton", "南安普敦", "圣玛丽球场", "南安普顿"),
     ),
     VenueRecord(
         "king_power",
@@ -406,7 +451,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         60.0,
         "open",
         "52.62:-1.14",
-        ("leicester city", "莱斯特城"),
+        ("leicester city", "莱斯特城", "皇权球场", "沃尔克球场"),
     ),
     VenueRecord(
         "bramall_lane",
@@ -416,7 +461,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         80.0,
         "open",
         "53.37:-1.47",
-        ("sheffield united", "谢菲尔德联"),
+        ("sheffield united", "谢菲尔德联", "巴拉摩巷球场", "谢菲尔德联队"),
     ),
     VenueRecord(
         "toughsheet",
@@ -426,7 +471,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         125.0,
         "open",
         "53.58:-2.54",
-        ("bolton", "bolton wanderers", "博尔顿"),
+        ("bolton", "bolton wanderers", "博尔顿", "锐步球场", "麦克龙体育场"),
     ),
     VenueRecord(
         "deepdale",
@@ -436,7 +481,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         45.0,
         "open",
         "53.77:-2.69",
-        ("preston", "preston north end", "普雷斯顿"),
+        ("preston", "preston north end", "普雷斯顿", "迪普戴尔球场", "深谷球场"),
     ),
     VenueRecord(
         "bet365_stadium",
@@ -446,7 +491,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         130.0,
         "open",
         "52.99:-2.18",
-        ("stoke city", "斯托克城"),
+        ("stoke city", "斯托克城", "Bet365球场", "不列颠合金球场"),
     ),
     VenueRecord(
         "cardiff_city_stadium",
@@ -456,7 +501,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         15.0,
         "open",
         "51.47:-3.2",
-        ("cardiff city", "加的夫城"),
+        ("cardiff city", "加的夫城", "卡迪夫城球場", "卡迪夫城球场", "卡迪夫城"),
     ),
     VenueRecord(
         "ewood_park",
@@ -466,7 +511,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         105.0,
         "open",
         "53.73:-2.49",
-        ("blackburn", "blackburn rovers", "布莱克本"),
+        ("blackburn", "blackburn rovers", "布莱克本", "埃伍德公园球场"),
     ),
     VenueRecord(
         "sincil_bank",
@@ -476,7 +521,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         15.0,
         "open",
         "53.22:-0.54",
-        ("lincoln city", "林肯城", "sincil bank"),
+        ("lincoln city", "林肯城", "sincil bank", "辛塞尔班克球场"),
     ),
     VenueRecord(
         "the_valley",
@@ -486,7 +531,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         20.0,
         "open",
         "51.49:0.04",
-        ("charlton", "charlton athletic", "查尔顿"),
+        ("charlton", "charlton athletic", "查尔顿", "山谷球场"),
     ),
     VenueRecord(
         "cbs_arena",
@@ -496,7 +541,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         85.0,
         "open",
         "52.45:-1.5",
-        ("coventry", "coventry city", "考文垂"),
+        ("coventry", "coventry city", "考文垂", "考文垂建筑协会竞技场", "理光球场"),
     ),
     VenueRecord(
         "riverside",
@@ -506,7 +551,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         10.0,
         "open",
         "54.58:-1.22",
-        ("middlesbrough", "米德尔斯堡"),
+        ("middlesbrough", "米德尔斯堡", "河畔球场"),
     ),
     VenueRecord(
         "carrow_road",
@@ -516,7 +561,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         10.0,
         "open",
         "52.62:1.31",
-        ("norwich", "norwich city", "诺维奇"),
+        ("norwich", "norwich city", "诺维奇", "卡罗路球场"),
     ),
     VenueRecord(
         "pride_park",
@@ -526,7 +571,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         50.0,
         "open",
         "52.91:-1.45",
-        ("derby county", "德比郡"),
+        ("derby county", "德比郡", "普莱德公园球场"),
     ),
     VenueRecord(
         "hawthorns",
@@ -536,7 +581,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         168.0,
         "open",
         "52.51:-1.96",
-        ("west brom", "west bromwich", "西布罗姆维奇"),
+        ("west brom", "west bromwich", "西布罗姆维奇", "山楂球场"),
     ),
     VenueRecord(
         "swansea_stadium",
@@ -546,7 +591,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         10.0,
         "open",
         "51.64:-3.93",
-        ("swansea", "swansea city", "斯旺西"),
+        ("swansea", "swansea city", "斯旺西", "自由球场"),
     ),
     VenueRecord(
         "the_den",
@@ -556,7 +601,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         10.0,
         "open",
         "51.49:-0.05",
-        ("millwall", "米尔沃尔"),
+        ("millwall", "米尔沃尔", "尼尔球场", "纽登球场"),
     ),
     VenueRecord(
         "st_andrews",
@@ -566,7 +611,13 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         125.0,
         "open",
         "52.48:-1.87",
-        ("birmingham", "birmingham city", "伯明翰"),
+        (
+            "birmingham",
+            "birmingham city",
+            "伯明翰",
+            "圣安德鲁斯公园球场",
+            "圣安德鲁斯球场",
+        ),
     ),
     VenueRecord(
         "stok_c_ras",
@@ -576,7 +627,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         85.0,
         "open",
         "53.05:-3.0",
-        ("wrexham", "雷克斯汉姆"),
+        ("wrexham", "雷克斯汉姆", "雷克瑟姆赛马场", "雷克瑟姆"),
     ),
     VenueRecord(
         "aami_park",
@@ -586,7 +637,14 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         15.0,
         "open",
         "-37.83:144.98",
-        ("melbourne city", "墨尔本城", "melbourne victory", "墨尔本胜利"),
+        (
+            "melbourne city",
+            "墨尔本城",
+            "melbourne victory",
+            "墨尔本胜利",
+            "奥林匹克公园球场",
+            "墨尔本矩形球场",
+        ),
     ),
     VenueRecord(
         "coopers_stadium",
@@ -596,7 +654,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         25.0,
         "open",
         "-34.91:138.57",
-        ("adelaide united", "阿德莱德联"),
+        ("adelaide united", "阿德莱德联", "库珀斯球场"),
     ),
     VenueRecord(
         "allianz_sydney",
@@ -606,7 +664,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         35.0,
         "open",
         "-33.89:151.23",
-        ("sydney fc", "悉尼FC"),
+        ("sydney fc", "悉尼FC", "安联体育场", "悉尼足球场"),
     ),
     VenueRecord(
         "suncorp",
@@ -616,7 +674,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         15.0,
         "open",
         "-27.46:153.01",
-        ("brisbane roar", "布里斯班狮吼"),
+        ("brisbane roar", "布里斯班狮吼", "圣科普球场", "布里斯班体育场"),
     ),
     VenueRecord(
         "commbank",
@@ -626,7 +684,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         20.0,
         "open",
         "-33.81:151.0",
-        ("western sydney", "西悉尼漫步者"),
+        ("western sydney", "西悉尼漫步者", "帕拉玛特球场", "西悉尼流浪者"),
     ),
     VenueRecord(
         "polytec_gosford",
@@ -636,7 +694,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         5.0,
         "open",
         "-33.43:151.34",
-        ("central coast mariners", "中央海岸水手"),
+        ("central coast mariners", "中央海岸水手", "中央海岸球场"),
     ),
     VenueRecord(
         "hbf_park",
@@ -646,7 +704,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         20.0,
         "open",
         "-31.95:115.87",
-        ("perth glory", "珀斯光荣"),
+        ("perth glory", "珀斯光荣", "HBF公园体育场"),
     ),
     VenueRecord(
         "go_media",
@@ -656,7 +714,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         30.0,
         "open",
         "-36.92:174.81",
-        ("auckland fc", "奥克兰FC"),
+        ("auckland fc", "奥克兰FC", "斯马特山体育场"),
     ),
     VenueRecord(
         "sao_miguel",
@@ -666,7 +724,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         30.0,
         "open",
         "37.75:-25.68",
-        ("santa clara", "圣克拉拉"),
+        ("santa clara", "圣克拉拉", "圣约米格尔体育场"),
     ),
     VenueRecord(
         "da_luz",
@@ -676,7 +734,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         90.0,
         "open",
         "38.75:-9.18",
-        ("benfica", "本菲卡"),
+        ("benfica", "本菲卡", "里斯本光明球场"),
     ),
     VenueRecord(
         "alvalade",
@@ -686,7 +744,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         95.0,
         "open",
         "38.76:-9.16",
-        ("sporting cp", "里斯本竞技", "葡萄牙体育"),
+        ("sporting cp", "里斯本竞技", "葡萄牙体育", "阿尔瓦拉德球场", "阿尔瓦拉德球"),
     ),
     VenueRecord(
         "do_dragao",
@@ -696,7 +754,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         105.0,
         "open",
         "41.16:-8.58",
-        ("porto", "fc porto", "波尔图"),
+        ("porto", "fc porto", "波尔图", "巨龙球场"),
     ),
     VenueRecord(
         "braga_municipal",
@@ -706,7 +764,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         180.0,
         "open",
         "41.56:-8.43",
-        ("braga", "布拉加"),
+        ("braga", "布拉加", "布拉加市政球场"),
     ),
     VenueRecord(
         "camp_nou",
@@ -716,7 +774,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         45.0,
         "open",
         "41.38:2.12",
-        ("barcelona", "巴塞罗那"),
+        ("barcelona", "巴塞罗那", "诺坎普球场"),
     ),
     VenueRecord(
         "metropolitano",
@@ -726,7 +784,13 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         665.0,
         "open",
         "40.44:-3.6",
-        ("atletico madrid", "马德里竞技"),
+        (
+            "atletico madrid",
+            "马德里竞技",
+            "万达大都会球场",
+            "西维塔斯大都会球场",
+            "利雅得航空大都会体育场",
+        ),
     ),
     VenueRecord(
         "signal_iduna",
@@ -736,7 +800,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         85.0,
         "open",
         "51.49:7.45",
-        ("borussia dortmund", "多特蒙德"),
+        ("borussia dortmund", "多特蒙德", "伊杜纳信号公园球场", "威斯特法伦球场"),
     ),
     VenueRecord(
         "bayarena",
@@ -746,7 +810,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         45.0,
         "open",
         "51.04:7.0",
-        ("leverkusen", "勒沃库森"),
+        ("leverkusen", "勒沃库森", "拜耳竞技场"),
     ),
     VenueRecord(
         "red_bull_leipzig",
@@ -756,7 +820,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         110.0,
         "open",
         "51.35:12.35",
-        ("rb leipzig", "莱比锡红牛"),
+        ("rb leipzig", "莱比锡红牛", "莱比锡红牛竞技场", "RB莱比锡"),
     ),
     VenueRecord(
         "allianz_turin",
@@ -766,7 +830,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         260.0,
         "open",
         "45.11:7.64",
-        ("juventus", "尤文图斯"),
+        ("juventus", "尤文图斯", "尤文图斯球场", "都灵安联球场"),
     ),
     VenueRecord(
         "olimpico_roma",
@@ -776,7 +840,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         20.0,
         "open",
         "41.93:12.45",
-        ("roma", "lazio", "罗马", "拉齐奥"),
+        ("roma", "lazio", "罗马", "拉齐奥", "罗马奥林匹克球场"),
     ),
     VenueRecord(
         "diego_maradona",
@@ -786,7 +850,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         45.0,
         "open",
         "40.83:14.19",
-        ("napoli", "那不勒斯"),
+        ("napoli", "那不勒斯", "迭戈马拉多纳球场", "圣保罗球场"),
     ),
     VenueRecord(
         "de_kuip",
@@ -796,7 +860,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         1.0,
         "open",
         "51.89:4.52",
-        ("feyenoord", "费耶诺德"),
+        ("feyenoord", "费耶诺德", "费耶诺德球场"),
     ),
     VenueRecord(
         "philips_stadion",
@@ -806,7 +870,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         18.0,
         "open",
         "51.44:5.47",
-        ("psv", "埃因霍温"),
+        ("psv", "埃因霍温", "飞利浦大球场", "飞利浦球场"),
     ),
     VenueRecord(
         "velodrome",
@@ -816,7 +880,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         20.0,
         "open",
         "43.27:5.4",
-        ("marseille", "马赛"),
+        ("marseille", "马赛", "韦洛德罗姆球场", "自行车馆球场"),
     ),
     VenueRecord(
         "groupama",
@@ -826,7 +890,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         195.0,
         "open",
         "45.77:4.98",
-        ("lyon", "里昂"),
+        ("lyon", "里昂", "里昂奥林匹克公园球场", "安盟球场"),
     ),
     VenueRecord(
         "club_kawasaki_frontale",
@@ -836,7 +900,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "35.59:139.65",
-        ("kawasaki frontale", "川崎前锋"),
+        ("kawasaki frontale", "川崎前锋", "等等力陆上竞技场"),
     ),
     VenueRecord(
         "club_yokohama_f._marinos",
@@ -846,7 +910,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "35.51:139.61",
-        ("yokohama f. marinos", "横滨水手"),
+        ("yokohama f. marinos", "横滨水手", "日产体育场", "横滨国际综合竞技场"),
     ),
     VenueRecord(
         "club_fc_tokyo",
@@ -856,7 +920,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "35.66:139.53",
-        ("fc tokyo", "fc东京", "东京fc"),
+        ("fc tokyo", "fc东京", "东京fc", "味之素体育场"),
     ),
     VenueRecord(
         "club_kashima_antlers",
@@ -866,7 +930,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "35.99:140.64",
-        ("kashima antlers", "鹿岛鹿角"),
+        ("kashima antlers", "鹿岛鹿角", "茨城县鹿岛球场", "鹿岛足球场"),
     ),
     VenueRecord(
         "club_kashiwa_reysol",
@@ -876,7 +940,13 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "35.85:139.98",
-        ("kashiwa reysol", "柏太阳神"),
+        (
+            "kashiwa reysol",
+            "柏太阳神",
+            "三協豪施柏体育场",
+            "三协豪施柏体育场",
+            "日立柏足球场",
+        ),
     ),
     VenueRecord(
         "club_gamba_osaka",
@@ -886,7 +956,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "34.8:135.54",
-        ("gamba osaka", "大阪钢巴"),
+        ("gamba osaka", "大阪钢巴", "松下吹田球场", "吹田城市足球场"),
     ),
     VenueRecord(
         "club_cerezo_osaka",
@@ -896,7 +966,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "34.61:135.52",
-        ("cerezo osaka", "大阪樱花"),
+        ("cerezo osaka", "大阪樱花", "洋马长居体育场", "长居陆上竞技场"),
     ),
     VenueRecord(
         "club_vissel_kobe",
@@ -906,7 +976,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "34.66:135.17",
-        ("vissel kobe", "神户胜利船"),
+        ("vissel kobe", "神户胜利船", "御崎公园球技场", "诺埃维尔球场"),
     ),
     VenueRecord(
         "club_sanfrecce_hiroshima",
@@ -916,7 +986,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "34.4:132.45",
-        ("sanfrecce hiroshima", "广岛三箭"),
+        ("sanfrecce hiroshima", "广岛三箭", "广岛和平之翼"),
     ),
     VenueRecord(
         "club_nagoya_grampus",
@@ -926,7 +996,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "35.08:137.17",
-        ("nagoya grampus", "名古屋鲸鱼", "名古屋鲸八"),
+        ("nagoya grampus", "名古屋鲸鱼", "名古屋鲸八", "丰田体育场"),
     ),
     VenueRecord(
         "club_machida_zelvia",
@@ -936,7 +1006,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "35.59:139.44",
-        ("machida zelvia", "町田泽维亚"),
+        ("machida zelvia", "町田泽维亚", "町田陆上竞技场", "町田GION体育场"),
     ),
     VenueRecord(
         "club_tokyo_verdy",
@@ -956,7 +1026,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "33.59:130.46",
-        ("avispa fukuoka", "福冈黄蜂"),
+        ("avispa fukuoka", "福冈黄蜂", "最佳电器球场"),
     ),
     VenueRecord(
         "club_shimizu_s_pulse",
@@ -966,7 +1036,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "34.98:138.48",
-        ("shimizu s-pulse", "清水心跳"),
+        ("shimizu s-pulse", "清水心跳", "IAI日本平球场", "日本平球场"),
     ),
     VenueRecord(
         "club_jubilo_iwata",
@@ -976,7 +1046,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "34.73:137.88",
-        ("jubilo iwata", "磐田喜悦"),
+        ("jubilo iwata", "磐田喜悦", "雅马哈球场"),
     ),
     VenueRecord(
         "club_hokkaido_consadole_sapporo",
@@ -996,7 +1066,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "37.88:139.06",
-        ("albirex niigata", "新泻天鹅"),
+        ("albirex niigata", "新泻天鹅", "东北电力大天鹅球场", "新潟天鹅"),
     ),
     VenueRecord(
         "club_kyoto_sanga",
@@ -1006,7 +1076,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "35.02:135.59",
-        ("kyoto sanga", "京都不死鸟"),
+        ("kyoto sanga", "京都不死鸟", "京瓷球场"),
     ),
     VenueRecord(
         "club_shonan_bellmare",
@@ -1016,7 +1086,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "35.34:139.34",
-        ("shonan bellmare", "湘南海洋"),
+        ("shonan bellmare", "湘南海洋", "柠檬瓦斯体育场平塚", "平塚竞技场"),
     ),
     VenueRecord(
         "club_sagan_tosu",
@@ -1026,7 +1096,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "33.37:130.52",
-        ("sagan tosu", "鸟栖砂岩"),
+        ("sagan tosu", "鸟栖砂岩", "鸟栖球场", "站前不动产体育场", "鸟栖沙岩"),
     ),
     VenueRecord(
         "club_vegalta_sendai",
@@ -1036,7 +1106,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "38.32:140.88",
-        ("vegalta sendai", "仙台七夕"),
+        ("vegalta sendai", "仙台七夕", "Yurtec仙台体育场", "仙台体育场"),
     ),
     VenueRecord(
         "club_fagiano_okayama",
@@ -1046,7 +1116,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "34.68:133.92",
-        ("fagiano okayama", "冈山绿雉"),
+        ("fagiano okayama", "冈山绿雉", "城市之光体育场"),
     ),
     VenueRecord(
         "club_jeonbuk_hyundai",
@@ -1056,7 +1126,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "35.87:127.06",
-        ("jeonbuk hyundai", "jeonbuk", "全北现代"),
+        ("jeonbuk hyundai", "jeonbuk", "全北现代", "全州世界杯球场"),
     ),
     VenueRecord(
         "club_ulsan_hd",
@@ -1066,7 +1136,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "35.54:129.26",
-        ("ulsan hd", "ulsan", "蔚山现代", "蔚山hd"),
+        ("ulsan hd", "ulsan", "蔚山现代", "蔚山hd", "蔚山文殊足球场"),
     ),
     VenueRecord(
         "club_fc_seoul",
@@ -1076,7 +1146,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "37.57:126.9",
-        ("fc seoul", "首尔fc", "fc首尔"),
+        ("fc seoul", "首尔fc", "fc首尔", "首尔世界杯球场"),
     ),
     VenueRecord(
         "club_pohang_steelers",
@@ -1086,7 +1156,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "36.0:129.38",
-        ("pohang steelers", "浦项制铁"),
+        ("pohang steelers", "浦项制铁", "浦项球场", "浦项钢园球场"),
     ),
     VenueRecord(
         "club_incheon_united",
@@ -1096,7 +1166,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "37.47:126.64",
-        ("incheon united", "仁川联"),
+        ("incheon united", "仁川联", "仁川足球专用球场"),
     ),
     VenueRecord(
         "club_daegu_fc",
@@ -1106,7 +1176,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "35.88:128.59",
-        ("daegu fc", "大邱fc"),
+        ("daegu fc", "大邱fc", "DGB大邱银行公园"),
     ),
     VenueRecord(
         "club_gangwon_fc",
@@ -1116,7 +1186,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "37.89:127.69",
-        ("gangwon fc", "江原fc"),
+        ("gangwon fc", "江原fc", "春川松岩体育城"),
     ),
     VenueRecord(
         "club_gwangju_fc",
@@ -1126,7 +1196,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "35.13:126.87",
-        ("gwangju fc", "光州fc"),
+        ("gwangju fc", "光州fc", "光州足球专用球场", "光州世界杯球场"),
     ),
     VenueRecord(
         "club_suwon_fc",
@@ -1136,7 +1206,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "37.3:127.01",
-        ("suwon fc", "水原fc"),
+        ("suwon fc", "水原fc", "水原综合运动场"),
     ),
     VenueRecord(
         "club_jeju_united",
@@ -1146,7 +1216,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "33.25:126.51",
-        ("jeju united", "jeju sk", "济州联", "济州sk"),
+        ("jeju united", "jeju sk", "济州联", "济州sk", "济州世界杯球场"),
     ),
     VenueRecord(
         "club_daejeon_hana_citizen",
@@ -1156,7 +1226,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "36.37:127.32",
-        ("daejeon hana citizen", "大田市民", "大田韩亚市民"),
+        ("daejeon hana citizen", "大田市民", "大田韩亚市民", "大田世界杯球场"),
     ),
     VenueRecord(
         "club_wellington_phoenix",
@@ -1166,7 +1236,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "-41.27:174.79",
-        ("wellington phoenix", "惠灵顿凤凰"),
+        ("wellington phoenix", "惠灵顿凤凰", "天空体育场", "威灵顿区域体育场"),
     ),
     VenueRecord(
         "club_macarthur_fc",
@@ -1176,7 +1246,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "-34.05:150.83",
-        ("macarthur fc", "麦克阿瑟fc"),
+        ("macarthur fc", "麦克阿瑟fc", "坎贝尔敦体育场"),
     ),
     VenueRecord(
         "club_newcastle_jets",
@@ -1186,7 +1256,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "-32.92:151.73",
-        ("newcastle jets", "纽卡斯尔喷气机"),
+        ("newcastle jets", "纽卡斯尔喷气机", "麦克唐纳·琼斯体育场"),
     ),
     VenueRecord(
         "club_shanghai_port",
@@ -1196,7 +1266,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "31.24:121.61",
-        ("shanghai port", "上海海港"),
+        ("shanghai port", "上海海港", "上海浦东足球场"),
     ),
     VenueRecord(
         "club_shanghai_shenhua",
@@ -1206,7 +1276,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "31.18:121.44",
-        ("shanghai shenhua", "上海申花"),
+        ("shanghai shenhua", "上海申花", "上海体育场"),
     ),
     VenueRecord(
         "club_shandong_taishan",
@@ -1216,7 +1286,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "36.65:117.11",
-        ("shandong taishan", "山东泰山"),
+        ("shandong taishan", "山东泰山", "济南奥体中心体育场"),
     ),
     VenueRecord(
         "club_buriram_united",
@@ -1226,7 +1296,7 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "14.97:103.09",
-        ("buriram united", "武里南联"),
+        ("buriram united", "武里南联", "武里南体育场", "象牌竞技场", "布里兰"),
     ),
     VenueRecord(
         "club_johor_darul_tazim",
@@ -1236,7 +1306,740 @@ CANONICAL_VENUES: tuple[VenueRecord, ...] = (
         0.0,
         "open",
         "1.49:103.62",
-        ("johor darul ta'zim", "柔佛新山", "柔佛dt"),
+        ("johor darul ta'zim", "柔佛新山", "柔佛dt", "苏丹依布拉欣体育场", "柔佛"),
+    ),
+    VenueRecord(
+        "wembley",
+        "Wembley Stadium",
+        51.556,
+        -0.2795,
+        45.0,
+        "open",
+        "51.56:-0.28",
+        ("温布利大球场", "温布利球场", "england"),
+    ),
+    VenueRecord(
+        "montjuic",
+        "Estadi Olímpic Lluís Companys",
+        41.3648,
+        2.1556,
+        125.0,
+        "open",
+        "41.36:2.16",
+        ("路易斯·孔帕尼奥林匹亚体育场", "蒙锥克奥林匹克球场"),
+    ),
+    VenueRecord(
+        "sanchez_pizjuan",
+        "Estadio Ramón Sánchez-Pizjuán",
+        37.384,
+        -5.9707,
+        15.0,
+        "open",
+        "37.38:-5.97",
+        ("sevilla", "塞维利亚", "皮斯胡安球场", "拉蒙·桑切斯·皮斯胡安球场"),
+    ),
+    VenueRecord(
+        "anoeta",
+        "Reale Arena",
+        43.3014,
+        -1.9736,
+        15.0,
+        "open",
+        "43.3:-1.97",
+        ("real sociedad", "皇家社会", "阿诺埃塔球场", "雷亚莱竞技场"),
+    ),
+    VenueRecord(
+        "san_mames",
+        "San Mamés",
+        43.2641,
+        -2.9494,
+        30.0,
+        "open",
+        "43.26:-2.95",
+        ("athletic bilbao", "athletic club", "毕尔巴鄂竞技", "圣马梅斯球场"),
+    ),
+    VenueRecord(
+        "mestalla",
+        "Estadio de Mestalla",
+        39.4747,
+        -0.3583,
+        15.0,
+        "open",
+        "39.47:-0.36",
+        ("valencia", "巴伦西亚", "瓦伦西亚", "梅斯塔拉球场"),
+    ),
+    VenueRecord(
+        "la_ceramica",
+        "Estadio de la Cerámica",
+        39.9442,
+        -0.1036,
+        45.0,
+        "open",
+        "39.94:-0.1",
+        ("villarreal", "比利亚雷亚尔", "陶瓷球场", "情歌球场"),
+    ),
+    VenueRecord(
+        "benito_villamarin",
+        "Estadio Benito Villamarín",
+        37.3564,
+        -5.9817,
+        12.0,
+        "open",
+        "37.36:-5.98",
+        ("real betis", "皇家贝蒂斯", "洛佩拉球场", "贝尼托·比利亚马林球场"),
+    ),
+    VenueRecord(
+        "balaidos",
+        "Estadio de Balaídos",
+        42.2118,
+        -8.7397,
+        15.0,
+        "open",
+        "42.21:-8.74",
+        ("celta vigo", "塞尔塔", "巴莱德斯球场", "巴莱多斯球场"),
+    ),
+    VenueRecord(
+        "coliseum_getafe",
+        "Coliseum",
+        40.3256,
+        -3.7149,
+        630.0,
+        "open",
+        "40.33:-3.71",
+        ("getafe", "赫塔菲", "阿方索·佩雷斯球场"),
+    ),
+    VenueRecord(
+        "mendizorrotza",
+        "Estadio de Mendizorroza",
+        42.8371,
+        -2.6881,
+        525.0,
+        "open",
+        "42.84:-2.69",
+        ("alaves", "deportivo alaves", "阿拉维斯", "门迪索罗萨球场"),
+    ),
+    VenueRecord(
+        "el_sadar",
+        "Estadio El Sadar",
+        42.7967,
+        -1.637,
+        445.0,
+        "open",
+        "42.8:-1.64",
+        ("osasuna", "奥萨苏纳", "埃尔·萨达尔球场", "萨达尔球场"),
+    ),
+    VenueRecord(
+        "son_moix",
+        "Estadi Mallorca Son Moix",
+        39.59,
+        2.63,
+        25.0,
+        "open",
+        "39.59:2.63",
+        ("mallorca", "马略卡", "马洛卡", "圣莫伊斯球场"),
+    ),
+    VenueRecord(
+        "montilivi",
+        "Estadi Montilivi",
+        41.9614,
+        2.8286,
+        100.0,
+        "open",
+        "41.96:2.83",
+        ("girona", "赫罗纳", "吉罗纳", "蒙蒂利维球场"),
+    ),
+    VenueRecord(
+        "rcde_stadium",
+        "RCDE Stadium",
+        41.3479,
+        2.0757,
+        15.0,
+        "open",
+        "41.35:2.08",
+        ("espanyol", "西班牙人", "科尔内利亚-埃尔普拉特球场"),
+    ),
+    VenueRecord(
+        "artemio_franchi",
+        "Stadio Artemio Franchi",
+        43.7808,
+        11.2825,
+        55.0,
+        "open",
+        "43.78:11.28",
+        ("fiorentina", "佛罗伦萨", "法兰基球场", "弗兰基球场"),
+    ),
+    VenueRecord(
+        "gewiss_stadium",
+        "Gewiss Stadium",
+        45.7092,
+        9.6808,
+        255.0,
+        "open",
+        "45.71:9.68",
+        ("atalanta", "亚特兰大", "蓝色意大利竞技场", "盖维斯球场"),
+    ),
+    VenueRecord(
+        "renato_dallara",
+        "Stadio Renato Dall'Ara",
+        44.4923,
+        11.3098,
+        60.0,
+        "open",
+        "44.49:11.31",
+        ("bologna", "博洛尼亚", "雷纳托·达拉亚球场", "达拉拉球场"),
+    ),
+    VenueRecord(
+        "olimpico_torino",
+        "Stadio Olimpico Grande Torino",
+        45.0417,
+        7.65,
+        240.0,
+        "open",
+        "45.04:7.65",
+        ("torino", "都灵", "都灵奥林匹克球场"),
+    ),
+    VenueRecord(
+        "luigi_ferraris",
+        "Stadio Luigi Ferraris",
+        44.4165,
+        8.9525,
+        25.0,
+        "open",
+        "44.42:8.95",
+        ("genoa", "热那亚", "sampdoria", "桑普多利亚", "路易吉·费拉里斯球场"),
+    ),
+    VenueRecord(
+        "bentegodi",
+        "Stadio Marcantonio Bentegodi",
+        45.4353,
+        10.9686,
+        65.0,
+        "open",
+        "45.44:10.97",
+        (
+            "hellas verona",
+            "verona",
+            "维罗纳",
+            "马克·安东尼奥·本特戈蒂球场",
+            "本特戈蒂球场",
+        ),
+    ),
+    VenueRecord(
+        "mapei_stadium",
+        "Mapei Stadium – Città del Tricolore",
+        44.7147,
+        10.6497,
+        50.0,
+        "open",
+        "44.71:10.65",
+        ("sassuolo", "萨索洛", "森索罗", "马佩体育场"),
+    ),
+    VenueRecord(
+        "friuli",
+        "Bluenergy Stadium",
+        46.0815,
+        13.2001,
+        115.0,
+        "open",
+        "46.08:13.2",
+        ("udinese", "乌迪内斯", "弗留利球场", "达西亚竞技场"),
+    ),
+    VenueRecord(
+        "via_del_mare",
+        "Stadio Via del Mare",
+        40.3653,
+        18.2092,
+        40.0,
+        "open",
+        "40.37:18.21",
+        ("lecce", "莱切", "维亚德尔马雷球场"),
+    ),
+    VenueRecord(
+        "deutsche_bank_park",
+        "Deutsche Bank Park",
+        50.0686,
+        8.6455,
+        110.0,
+        "retractable",
+        "50.07:8.65",
+        (
+            "eintracht frankfurt",
+            "frankfurt",
+            "法兰克福",
+            "德意志银行公园球场",
+            "商业银行竞技场",
+        ),
+    ),
+    VenueRecord(
+        "mhp_arena",
+        "MHPArena",
+        48.7923,
+        9.2321,
+        225.0,
+        "open",
+        "48.79:9.23",
+        ("vfb stuttgart", "stuttgart", "斯图加特", "梅赛德斯-奔驰竞技场"),
+    ),
+    VenueRecord(
+        "borussia_park",
+        "Borussia-Park",
+        51.1746,
+        6.3855,
+        70.0,
+        "open",
+        "51.17:6.39",
+        (
+            "monchengladbach",
+            "borussia monchengladbach",
+            "门兴格拉德巴赫",
+            "门兴",
+            "普鲁士公园球场",
+        ),
+    ),
+    VenueRecord(
+        "volkswagen_arena",
+        "Volkswagen Arena",
+        52.4328,
+        10.8039,
+        60.0,
+        "open",
+        "52.43:10.8",
+        ("wolfsburg", "沃尔夫斯堡", "大众汽车竞技场"),
+    ),
+    VenueRecord(
+        "prezero_arena",
+        "PreZero Arena",
+        49.2381,
+        8.8878,
+        175.0,
+        "open",
+        "49.24:8.89",
+        ("hoffenheim", "霍芬海姆", "莱茵内卡竞技场"),
+    ),
+    VenueRecord(
+        "weserstadion",
+        "Weserstadion",
+        53.0664,
+        8.8376,
+        5.0,
+        "open",
+        "53.07:8.84",
+        ("werder bremen", "bremen", "云达不莱梅", "不莱梅", "威悉球场"),
+    ),
+    VenueRecord(
+        "europa_park_stadion",
+        "Europa-Park Stadion",
+        48.0211,
+        7.8297,
+        235.0,
+        "open",
+        "48.02:7.83",
+        ("sc freiburg", "freiburg", "弗赖堡", "欧洲公园球场"),
+    ),
+    VenueRecord(
+        "mewa_arena",
+        "MEWA Arena",
+        49.9842,
+        8.2242,
+        130.0,
+        "open",
+        "49.98:8.22",
+        ("mainz", "mainz 05", "美因茨", "美瓦竞技场"),
+    ),
+    VenueRecord(
+        "wwk_arena",
+        "WWK Arena",
+        48.3231,
+        10.8858,
+        495.0,
+        "open",
+        "48.32:10.89",
+        ("augsburg", "奥格斯堡", "WWK竞技场"),
+    ),
+    VenueRecord(
+        "alte_forsterei",
+        "Stadion An der Alten Försterei",
+        52.4572,
+        13.5681,
+        35.0,
+        "open",
+        "52.46:13.57",
+        ("union berlin", "柏林联合", "老林务所畔体育场"),
+    ),
+    VenueRecord(
+        "rheinenergie",
+        "RheinEnergieStadion",
+        50.9335,
+        6.875,
+        50.0,
+        "open",
+        "50.93:6.88",
+        ("koln", "fc koln", "科隆", "莱茵能源球场"),
+    ),
+    VenueRecord(
+        "pierre_mauroy",
+        "Stade Pierre-Mauroy",
+        50.6119,
+        3.1306,
+        30.0,
+        "retractable",
+        "50.61:3.13",
+        ("lille", "里尔", "皮埃尔·莫鲁瓦球场"),
+    ),
+    VenueRecord(
+        "louis_ii",
+        "Stade Louis II",
+        43.7276,
+        7.4156,
+        15.0,
+        "open",
+        "43.73:7.42",
+        ("monaco", "摩纳哥", "路易斯二世球场", "路易二世球场"),
+    ),
+    VenueRecord(
+        "allianz_riviera",
+        "Allianz Riviera",
+        43.7051,
+        7.1926,
+        40.0,
+        "open",
+        "43.71:7.19",
+        ("nice", "尼斯", "安联里维拉球场"),
+    ),
+    VenueRecord(
+        "roazhon_park",
+        "Roazhon Park",
+        48.1075,
+        -1.7128,
+        30.0,
+        "open",
+        "48.11:-1.71",
+        ("rennes", "雷恩", "洛里昂公路球场", "罗阿宗公园球场"),
+    ),
+    VenueRecord(
+        "bollaert_delelis",
+        "Stade Bollaert-Delelis",
+        50.4329,
+        2.815,
+        45.0,
+        "open",
+        "50.43:2.81",
+        ("lens", "朗斯", "博拉尔特-德勒利球场"),
+    ),
+    VenueRecord(
+        "la_meinau",
+        "Stade de la Meinau",
+        48.56,
+        7.755,
+        140.0,
+        "open",
+        "48.56:7.75",
+        ("strasbourg", "斯特拉斯堡", "德拉梅纳乌球场", "梅瑙球场"),
+    ),
+    VenueRecord(
+        "la_beaujoire",
+        "Stade de la Beaujoire",
+        47.2556,
+        -1.525,
+        20.0,
+        "open",
+        "47.26:-1.52",
+        ("nantes", "南特", "比约雷球场", "博茹瓦尔球场"),
+    ),
+    VenueRecord(
+        "auguste_delaune",
+        "Stade Auguste-Delaune",
+        49.2467,
+        4.025,
+        85.0,
+        "open",
+        "49.25:4.03",
+        ("reims", "兰斯", "德罗纳球场", "奥古斯特·德劳内球场"),
+    ),
+    VenueRecord(
+        "francis_le_ble",
+        "Stade Francis-Le Blé",
+        48.4029,
+        -4.4617,
+        40.0,
+        "open",
+        "48.4:-4.46",
+        ("brest", "布雷斯特", "弗朗西斯勒布雷球场"),
+    ),
+    VenueRecord(
+        "stadium_toulouse",
+        "Stadium de Toulouse",
+        43.5831,
+        1.4342,
+        145.0,
+        "open",
+        "43.58:1.43",
+        ("toulouse", "图卢兹", "图卢兹市政体育场"),
+    ),
+    VenueRecord(
+        "stade_de_la_mosson",
+        "Stade de la Mosson",
+        43.6222,
+        3.8122,
+        40.0,
+        "open",
+        "43.62:3.81",
+        ("montpellier", "蒙彼利埃", "莫松球场"),
+    ),
+    VenueRecord(
+        "raymond_kopa",
+        "Stade Raymond Kopa",
+        47.4605,
+        -0.5308,
+        45.0,
+        "open",
+        "47.46:-0.53",
+        ("angers", "昂热", "安格斯", "吉恩博因球场", "雷蒙·科帕球场"),
+    ),
+    VenueRecord(
+        "galgenwaard",
+        "Stadion Galgenwaard",
+        52.0783,
+        5.1458,
+        5.0,
+        "open",
+        "52.08:5.15",
+        ("utrecht", "乌德勒支", "加尔根沃德球场"),
+    ),
+    VenueRecord(
+        "afas_stadion",
+        "AFAS Stadion",
+        52.6125,
+        4.7422,
+        1.0,
+        "open",
+        "52.61:4.74",
+        ("az alkmaar", "阿尔克马尔", "AFAS球场"),
+    ),
+    VenueRecord(
+        "grolsch_veste",
+        "De Grolsch Veste",
+        52.2367,
+        6.8375,
+        40.0,
+        "open",
+        "52.24:6.84",
+        ("twente", "特温特", "赫罗尔斯城堡球场"),
+    ),
+    VenueRecord(
+        "gelredome",
+        "GelreDome",
+        51.9631,
+        5.8931,
+        15.0,
+        "retractable",
+        "51.96:5.89",
+        ("vitesse", "维迪斯", "格尔雷多梅球场"),
+    ),
+    VenueRecord(
+        "afonso_henriques",
+        "Estádio D. Afonso Henriques",
+        41.4458,
+        -8.3011,
+        185.0,
+        "open",
+        "41.45:-8.3",
+        ("vitoria guimaraes", "吉马良斯", "吉马雷斯", "阿方索·亨里克斯球场"),
+    ),
+    VenueRecord(
+        "celtic_park",
+        "Celtic Park",
+        55.8497,
+        -4.2055,
+        25.0,
+        "open",
+        "55.85:-4.21",
+        ("celtic", "凯尔特人", "凯尔特人公园球场"),
+    ),
+    VenueRecord(
+        "ibrox",
+        "Ibrox Stadium",
+        55.8532,
+        -4.3093,
+        15.0,
+        "open",
+        "55.85:-4.31",
+        ("rangers", "格拉斯哥流浪者", "流浪者", "埃布罗克斯球场"),
+    ),
+    VenueRecord(
+        "tynecastle",
+        "Tynecastle Park",
+        55.939,
+        -3.2323,
+        55.0,
+        "open",
+        "55.94:-3.23",
+        ("hearts", "哈茨", "泰因河城堡球场"),
+    ),
+    VenueRecord(
+        "easter_road",
+        "Easter Road",
+        55.9617,
+        -3.1656,
+        20.0,
+        "open",
+        "55.96:-3.17",
+        ("hibernian", "希伯尼安", "复活节路球场"),
+    ),
+    VenueRecord(
+        "pittodrie",
+        "Pittodrie Stadium",
+        57.1592,
+        -2.0889,
+        10.0,
+        "open",
+        "57.16:-2.09",
+        ("aberdeen", "阿伯丁", "比托德雷球场"),
+    ),
+    VenueRecord(
+        "jan_breydel",
+        "Jan Breydel Stadium",
+        51.1933,
+        3.1806,
+        10.0,
+        "open",
+        "51.19:3.18",
+        ("club brugge", "布鲁日", "色格拉布鲁日", "扬·布雷德尔球场"),
+    ),
+    VenueRecord(
+        "lotto_park",
+        "Lotto Park",
+        50.8342,
+        4.2983,
+        25.0,
+        "open",
+        "50.83:4.3",
+        ("anderlecht", "安德莱赫特", "乐透公园球场"),
+    ),
+    VenueRecord(
+        "cegeka_arena",
+        "Cegeka Arena",
+        51.005,
+        5.5333,
+        75.0,
+        "open",
+        "51.01:5.53",
+        ("genk", "亨克", "菲尼克斯球场", "塞格卡竞技场"),
+    ),
+    VenueRecord(
+        "sclessin",
+        "Stade Maurice Dufrasne",
+        50.61,
+        5.5433,
+        70.0,
+        "open",
+        "50.61:5.54",
+        ("standard liege", "标准列日", "莫里斯·达夫拉森球场"),
+    ),
+    VenueRecord(
+        "bosuilstadion",
+        "Bosuilstadion",
+        51.2324,
+        4.4719,
+        10.0,
+        "open",
+        "51.23:4.47",
+        ("antwerp", "安特卫普", "博苏尔球场"),
+    ),
+    VenueRecord(
+        "sukru_saracoglu",
+        "Şükrü Saracoğlu Stadium",
+        40.9875,
+        29.0369,
+        10.0,
+        "open",
+        "40.99:29.04",
+        ("fenerbahce", "费内巴切", "苏克鲁萨拉科格鲁球场"),
+    ),
+    VenueRecord(
+        "rams_park",
+        "RAMS Park",
+        41.1033,
+        28.9911,
+        105.0,
+        "open",
+        "41.1:28.99",
+        ("galatasaray", "加拉塔萨雷", "土耳其电信球场"),
+    ),
+    VenueRecord(
+        "tupras_stadium",
+        "Tüpraş Stadyumu",
+        41.0394,
+        28.9942,
+        20.0,
+        "open",
+        "41.04:28.99",
+        ("besiktas", "贝西克塔斯", "沃达丰球场"),
+    ),
+    VenueRecord(
+        "fatih_terim",
+        "Başakşehir Fatih Terim Stadium",
+        41.1228,
+        28.8086,
+        120.0,
+        "open",
+        "41.12:28.81",
+        (
+            "basaksehir",
+            "伊斯坦布尔巴萨克塞尔",
+            "伊斯坦堡普野社希尔",
+            "贝萨克萨尔·特里姆球场",
+        ),
+    ),
+    VenueRecord(
+        "vicarage_road",
+        "Vicarage Road",
+        51.6498,
+        -0.4015,
+        70.0,
+        "open",
+        "51.65:-0.4",
+        ("watford", "沃特福德", "域卡维治路球场"),
+    ),
+    VenueRecord(
+        "loftus_road",
+        "Loftus Road",
+        51.5092,
+        -0.2322,
+        10.0,
+        "open",
+        "51.51:-0.23",
+        ("qpr", "queens park rangers", "女王公园巡游者", "洛夫图斯球场"),
+    ),
+    VenueRecord(
+        "ashton_gate",
+        "Ashton Gate Stadium",
+        51.44,
+        -2.6203,
+        15.0,
+        "open",
+        "51.44:-2.62",
+        ("bristol city", "布里斯托城", "阿斯顿·盖特球场"),
+    ),
+    VenueRecord(
+        "hillsborough",
+        "Hillsborough Stadium",
+        53.4114,
+        -1.5006,
+        65.0,
+        "open",
+        "53.41:-1.5",
+        ("sheffield wednesday", "谢周三", "希尔斯堡球场"),
+    ),
+    VenueRecord(
+        "kenilworth_road",
+        "Kenilworth Road",
+        51.8842,
+        -0.4317,
+        115.0,
+        "open",
+        "51.88:-0.43",
+        ("luton town", "luton", "卢顿", "坎尼尔沃斯路球场"),
     ),
 )
 
@@ -1288,15 +2091,83 @@ def seed_canonical_venues(conn: sqlite3.Connection) -> int:
     ]
     conn.executemany(
         """
-        INSERT OR IGNORE INTO venues (
+        INSERT INTO venues (
             venue_id, canonical_name, home_team_canonical, competition, city,
             latitude, longitude, altitude_m, timezone, roof_type, surface,
             stadium_cluster, aliases_json, source, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(venue_id) DO UPDATE SET
+            canonical_name = excluded.canonical_name,
+            home_team_canonical = excluded.home_team_canonical,
+            competition = excluded.competition,
+            latitude = excluded.latitude,
+            longitude = excluded.longitude,
+            altitude_m = excluded.altitude_m,
+            timezone = excluded.timezone,
+            roof_type = excluded.roof_type,
+            surface = excluded.surface,
+            stadium_cluster = excluded.stadium_cluster,
+            aliases_json = excluded.aliases_json,
+            updated_at = excluded.updated_at
+        WHERE venues.source = 'registry'
+          AND (
+              venues.aliases_json != excluded.aliases_json
+              OR venues.canonical_name != excluded.canonical_name
+              OR venues.latitude != excluded.latitude
+              OR venues.longitude != excluded.longitude
+              OR venues.altitude_m != excluded.altitude_m
+              OR venues.roof_type != excluded.roof_type
+              OR venues.stadium_cluster != excluded.stadium_cluster
+              OR venues.surface != excluded.surface
+              OR venues.timezone != excluded.timezone
+              OR venues.competition IS NOT excluded.competition
+              OR venues.home_team_canonical IS NOT excluded.home_team_canonical
+          )
         """,
         rows,
     )
     return len(rows)
+
+
+def load_venue_index(
+    conn: sqlite3.Connection | None = None,
+    *,
+    overrides: Mapping[str, VenueRecord] | None = None,
+) -> dict[str, VenueRecord]:
+    """Build case-insensitive lookup index combining registry, DB, and overrides."""
+    index = dict(DEFAULT_VENUE_INDEX)
+    if conn is not None and _table_exists(conn, "venues"):
+        for row in conn.execute(
+            "SELECT venue_id, canonical_name, latitude, longitude, altitude_m, "
+            "roof_type, stadium_cluster, aliases_json, competition, timezone, "
+            "surface, home_team_canonical FROM venues ORDER BY venue_id"
+        ).fetchall():
+            aliases_raw = json.loads(row[7] or "[]")
+            aliases = tuple(str(a) for a in aliases_raw)
+            rec = VenueRecord(
+                venue_id=str(row[0]),
+                name=str(row[1]),
+                lat=float(row[2]),
+                lon=float(row[3]),
+                elevation_m=float(row[4]),
+                roof_type=str(row[5]),
+                stadium_cluster=str(row[6]),
+                aliases=aliases,
+                competition=str(row[8]) if row[8] is not None else None,
+                timezone=str(row[9]),
+                surface=str(row[10]),
+                home_team_canonical=str(row[11]) if row[11] is not None else None,
+            )
+            keys = [rec.venue_id, rec.name, *rec.aliases]
+            if rec.home_team_canonical:
+                keys.append(rec.home_team_canonical)
+            for key in keys:
+                norm = key.strip().lower()
+                if norm:
+                    index[norm] = rec
+    if overrides:
+        index.update(build_venue_index(tuple(overrides.values())))
+    return index
 
 
 def resolve_venue(
@@ -1314,32 +2185,7 @@ def resolve_venue(
         if hit is not None:
             return hit
     if conn is not None and _table_exists(conn, "venues"):
-        for row in conn.execute(
-            "SELECT venue_id, canonical_name, latitude, longitude, altitude_m, "
-            "roof_type, stadium_cluster, aliases_json, competition, timezone, "
-            "surface, home_team_canonical FROM venues"
-        ).fetchall():
-            aliases_raw = json.loads(row[7] or "[]")
-            aliases = tuple(str(a) for a in aliases_raw)
-            keys = {str(row[0]).lower(), str(row[1]).lower()}
-            keys.update(a.strip().lower() for a in aliases)
-            if row[11]:
-                keys.add(str(row[11]).strip().lower())
-            if norm in keys:
-                return VenueRecord(
-                    venue_id=str(row[0]),
-                    name=str(row[1]),
-                    lat=float(row[2]),
-                    lon=float(row[3]),
-                    elevation_m=float(row[4]),
-                    roof_type=str(row[5]),
-                    stadium_cluster=str(row[6]),
-                    aliases=aliases,
-                    competition=str(row[8]) if row[8] is not None else None,
-                    timezone=str(row[9]),
-                    surface=str(row[10]),
-                    home_team_canonical=str(row[11]) if row[11] is not None else None,
-                )
+        return load_venue_index(conn).get(norm)
     return DEFAULT_VENUE_INDEX.get(norm)
 
 
@@ -1363,32 +2209,34 @@ def resolve_fixture_stadium_cluster(
 def extract_venues_from_srct_archive(
     store: _BronzeReader, conn: sqlite3.Connection
 ) -> dict[str, int]:
-    """Zero-network scan of archived Source T detail bronze venue labels."""
+    """Zero-network O(1)-lookup scan of archived Source T bronze venue labels."""
+    index = load_venue_index(conn)
     seen_names: set[str] = set()
     matched = 0
-    for line in store.iter_bronze_lines("srct", "match_detail"):
-        try:
-            env = json.loads(line)
-        except ValueError:
-            continue
-        payload = env.get("payload")
-        if not isinstance(payload, dict):
-            continue
-        meta = payload.get("meta")
-        meta_venue = meta.get("venue") if isinstance(meta, dict) else None
-        raw_venue = (
-            meta_venue
-            if isinstance(meta_venue, str) and meta_venue.strip()
-            else payload.get("venue")
-        )
-        if not isinstance(raw_venue, str) or not raw_venue.strip():
-            continue
-        label = raw_venue.strip()
-        if label in seen_names:
-            continue
-        seen_names.add(label)
-        if resolve_venue(label, conn=conn) is not None:
-            matched += 1
+    for dataset in ("match_detail", "match_detail_prematch"):
+        for line in store.iter_bronze_lines("srct", dataset):
+            try:
+                env = json.loads(line)
+            except ValueError:
+                continue
+            payload = env.get("payload")
+            if not isinstance(payload, dict):
+                continue
+            meta = payload.get("meta")
+            meta_venue = meta.get("venue") if isinstance(meta, dict) else None
+            raw_venue = (
+                meta_venue
+                if isinstance(meta_venue, str) and meta_venue.strip()
+                else payload.get("venue")
+            )
+            if not isinstance(raw_venue, str) or not raw_venue.strip():
+                continue
+            label = raw_venue.strip()
+            if label in seen_names:
+                continue
+            seen_names.add(label)
+            if label.lower() in index:
+                matched += 1
     return {
         "unique_labels": len(seen_names),
         "matched": matched,
