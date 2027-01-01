@@ -248,18 +248,19 @@ def check_watchdog(
     except watchdog.ProbeError as exc:
         return CheckItem("watchdog", DEGRADED, f"进程探测不可用：{exc}")
     pullups = watchdog.count_recent_pullups(log_path, now=now)
+    hangs = watchdog.count_recent_unresponsive_hangs(log_path, now=now)
     marker = hold_path if hold_path is not None else watchdog.hold_marker_path()
     held = marker.exists()
     if health.status == watchdog.DEAD:
         status = FAIL
-    elif held or health.status == watchdog.PARTIAL or pullups > 0:
+    elif held or health.status == watchdog.PARTIAL or pullups > 0 or hangs > 0:
         status = DEGRADED
     else:
         status = OK
     return CheckItem(
         "watchdog",
         status,
-        f"24h 拉起 {pullups} 次 · 栈 {health.status}"
+        f"24h 拉起 {pullups} 次 · 假死 {hangs} 次 · 栈 {health.status}"
         + f"（在役 {list(health.alive)} 缺席 {list(health.missing)}）"
         + (" · 维护标记在场（看门狗不拉起；维护结束删除）" if held else ""),
     )

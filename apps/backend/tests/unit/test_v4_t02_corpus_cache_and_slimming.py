@@ -440,7 +440,7 @@ def test_today_api_cache_parity_invalidation_pit_bypass_and_slimming(  # noqa: P
     conn.close()
 
     # Stub 54 selections from decision.read_book via enrich_today_fixtures_with_kernel
-    def _fake_enrich(_db, _duck, rows, *, as_of):
+    def _fake_enrich(_db, _duck, rows, *, as_of, **_kwargs):
         for r in rows:
             r.valuations = _seed_54_selections(r.fixture_id, price_one_ttg=True)
 

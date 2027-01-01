@@ -20,11 +20,15 @@ from goalx_backend import odds_math as om
 from goalx_backend.betting import decision, saleable
 from goalx_backend.betting.decision import build_market_bundle
 from goalx_backend.data import (
+    decision_supply as supply,
+)
+from goalx_backend.data import (
     fixtures as fx_store,
 )
 from goalx_backend.data import (
     kernel_reads,
     mapping,
+    ops_alerts,
     quote_evidence,
     sale_clock,
     today,
@@ -305,6 +309,7 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
     as_of: datetime | str,
     include_unknown: bool = False,
     loaded_calibration: calibrated.LoadedCalibration | None = None,
+    raw_root: Path | None = None,
 ) -> None:
     """Enrich ``TodayFixtureView`` rows with PricingKernel and 24h trajectory."""
     if not rows:
@@ -346,6 +351,7 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
                 row,
                 as_of_utc=as_of_utc,
                 salestop_utc=_salestop_from_kickoff(row.kickoff_utc),
+                raw_root=raw_root,
             )
         return
 
@@ -399,6 +405,7 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
                 row,
                 as_of_utc=as_of_utc,
                 salestop_utc=_salestop_from_kickoff(row.kickoff_utc),
+                raw_root=raw_root,
             )
             continue
         if sid in confirmed_sids:
@@ -424,6 +431,7 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
                     row,
                     as_of_utc=as_of_utc,
                     salestop_utc=_salestop_from_kickoff(row.kickoff_utc),
+                    raw_root=raw_root,
                 )
                 continue
             salestop_utc = _salestop_from_kickoff(row.kickoff_utc)
@@ -447,6 +455,7 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
                     row,
                     as_of_utc=as_of_utc,
                     salestop_utc=salestop_utc,
+                    raw_root=raw_root,
                 )
                 continue
         comp_tier = classify_competition_liquidity_tier(row.competition, row.tier)
@@ -473,6 +482,21 @@ def enrich_today_fixtures_with_kernel(  # noqa: C901, PLR0912, PLR0915
             as_of_utc=as_of_utc,
             salestop_utc=_salestop_from_kickoff(row.kickoff_utc),
         )
+        # Intraday stale outage failover (G1-A): if Source T has only stale/non-sharp
+        # quotes (<24h early quote solved a stale kernel) and zero Priced selections,
+        # override stale Source T HAD diagnostic with fresh raw-verified PropLine ref.
+        if not any(isinstance(v, Priced) for v in row.valuations) and (
+            kernel.anchor_tier in ("none", "soft_only")
+            or kernel.max_quote_age_minutes * 60.0
+            > supply.MAX_QUOTE_AGE.total_seconds()
+        ):
+            attach_propline_outage_diagnostic(
+                conn,
+                row,
+                as_of_utc=as_of_utc,
+                salestop_utc=_salestop_from_kickoff(row.kickoff_utc),
+                raw_root=raw_root,
+            )
         if goal_line is not None and hhad_odds:
             row.hhad_cross_line = _best_hhad_cross_line(
                 kernel,
@@ -744,7 +768,7 @@ def attach_propline_outage_diagnostic(
     }
     row.ev = None
     row.ev_interval = None
-    if row.valuations:
+    if any(isinstance(v, Unpriced) and v.market_code == "had" for v in row.valuations):
         row.valuations = [
             val.model_copy(
                 update={
@@ -757,6 +781,13 @@ def attach_propline_outage_diagnostic(
             else val
             for val in row.valuations
         ]
+        ops_alerts.record_srct_outage_propline_alert(
+            conn,
+            fixture_id=row.fixture_id,
+            business_date=row.business_date,
+            match_code=row.match_code,
+            recorded_at=as_of_utc.isoformat(timespec="seconds"),
+        )
         return True
     effective_stop = salestop_utc if salestop_utc is not None else as_of_utc
     fallback_rows = _outage_fallback_valuations(
@@ -768,7 +799,14 @@ def attach_propline_outage_diagnostic(
     )
     if not fallback_rows:
         return False
-    row.valuations = fallback_rows
+    row.valuations = [*row.valuations, *fallback_rows]
+    ops_alerts.record_srct_outage_propline_alert(
+        conn,
+        fixture_id=row.fixture_id,
+        business_date=row.business_date,
+        match_code=row.match_code,
+        recorded_at=as_of_utc.isoformat(timespec="seconds"),
+    )
     return True
 
 

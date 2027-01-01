@@ -243,6 +243,148 @@ def test_watchdog_all_four_verdicts(tmp_path: Path) -> None:
     assert out_foreign["action"] == "hold"
 
 
+def _write_fresh_scheduler_heartbeat(corpus_root: Path, hb_path: Path) -> None:
+    store = CorpusStore(corpus_root)
+    try:
+
+        async def _start_and_stop() -> None:
+            sched = schedules.EmbeddedScheduler(
+                [], store, auto_catchup=False, now_fn=lambda: NOW
+            )
+            sched.start()
+            await sched.stop()
+
+        asyncio.run(_start_and_stop())
+        hb_path.write_text(
+            json.dumps(
+                {
+                    "running": True,
+                    "heartbeat_at": (NOW - timedelta(minutes=1)).isoformat(),
+                }
+            ),
+            encoding="utf-8",
+        )
+    finally:
+        store.close()
+
+
+def _run_ext_cycle(
+    client: TestClient,
+    hb_path: Path,
+    log_path: Path,
+    lock_path: Path,
+    hold_path: Path,
+    alerts: list[tuple[str, str]],
+) -> dict[str, object]:
+    return wd.run_watchdog_cycle(
+        probe=lambda: _health([GOALX_API_CMD]),
+        readyz_probe=lambda: (200, client.get("/readyz").json()),
+        heartbeat_probe=lambda: wd.default_heartbeat_file_probe(hb_path),
+        spawn=_boom_spawn,
+        alert_fn=lambda t, b: alerts.append((t, b)),
+        log_path=log_path,
+        lock_path=lock_path,
+        external=True,
+        hold_path=hold_path,
+        now=NOW,
+    )
+
+
+def test_external_watchdog_dual_heartbeat_file_and_morning_check(
+    tmp_path: Path,
+) -> None:
+    from goalx_backend import morning_check as mc
+
+    db_path = tmp_path / "goalx.db"
+    conn = connect(db_path)
+    migrate(conn)
+    conn.close()
+    corpus_root = tmp_path / "corpus"
+    settings = Settings(
+        _env_file=None,
+        db_path=db_path,
+        research_db_path=tmp_path / "research.db",
+        corpus_root=corpus_root,
+        enable_embedded_scheduler=False,
+    )
+    log_path = tmp_path / "watchdog.log"
+    lock_path = tmp_path / "watchdog.lock"
+    hold_path = tmp_path / "watchdog.hold"
+    hb_path = wd.scheduler_heartbeat_path(corpus_root)
+    alerts: list[tuple[str, str]] = []
+
+    app = create_app(settings)
+    with TestClient(app) as client:
+        # Case 1: /readyz 200 {"status": "ready"} without heartbeat_at -> hang!
+        out_missing_http = _run_ext_cycle(
+            client, hb_path, log_path, lock_path, hold_path, alerts
+        )
+        assert out_missing_http["verdict"] == "unresponsive_hang"
+        assert out_missing_http["action"] == "alert_only"
+        assert out_missing_http["reason"] == "heartbeat_missing"
+
+        # Case 2: active HTTP scheduler snapshot, but on-disk file missing -> hang!
+        class _StubScheduler:
+            def snapshot(self) -> dict[str, object]:
+                return {
+                    "running": True,
+                    "heartbeat_at": (NOW - timedelta(minutes=1)).isoformat(),
+                }
+
+        app.state.scheduler = _StubScheduler()
+        out_missing_file = _run_ext_cycle(
+            client, hb_path, log_path, lock_path, hold_path, alerts
+        )
+        assert out_missing_file["verdict"] == "unresponsive_hang"
+        assert out_missing_file["reason"] == "heartbeat_missing"
+
+        # Case 3: on-disk file reports running=False -> hang!
+        hb_path.parent.mkdir(parents=True, exist_ok=True)
+        hb_path.write_text(
+            json.dumps({"running": False, "heartbeat_at": NOW.isoformat()}),
+            encoding="utf-8",
+        )
+        out_stopped_file = _run_ext_cycle(
+            client, hb_path, log_path, lock_path, hold_path, alerts
+        )
+        assert out_stopped_file["verdict"] == "unresponsive_hang"
+        assert out_stopped_file["reason"] == "scheduler_not_running"
+
+        # Case 4: on-disk file stale by 15m (> 600s) -> hang!
+        hb_path.write_text(
+            json.dumps(
+                {
+                    "running": True,
+                    "heartbeat_at": (NOW - timedelta(minutes=15)).isoformat(),
+                }
+            ),
+            encoding="utf-8",
+        )
+        out_stale_file = _run_ext_cycle(
+            client, hb_path, log_path, lock_path, hold_path, alerts
+        )
+        assert out_stale_file["verdict"] == "unresponsive_hang"
+        assert str(out_stale_file["reason"]).startswith("heartbeat_stale:")
+        assert len(alerts) == 4
+
+        # Case 5: real EmbeddedScheduler writes fresh heartbeat file -> healthy!
+        _write_fresh_scheduler_heartbeat(corpus_root, hb_path)
+        out_ok = _run_ext_cycle(client, hb_path, log_path, lock_path, hold_path, alerts)
+        assert out_ok["verdict"] == "healthy"
+        assert out_ok["action"] == "noop"
+        assert len(alerts) == 4
+
+    # Morning check detects the 4 recent unresponsive-hang events in watchdog.log.
+    mc_item = mc.check_watchdog(
+        log_path,
+        now=NOW,
+        probe=lambda: _health([GOALX_API_CMD]),
+        hold_path=hold_path,
+    )
+    assert mc_item.status == mc.DEGRADED
+    assert "假死 4 次" in mc_item.detail
+
+
 # --- Slice 2: CalibrationArtifact expiry sentinel & morning check ---
 
 

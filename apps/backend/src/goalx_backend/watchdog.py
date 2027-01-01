@@ -435,6 +435,55 @@ def count_recent_pullups(path: Path, *, now: datetime, hours: float = 24.0) -> i
     return count
 
 
+def count_recent_unresponsive_hangs(
+    path: Path, *, now: datetime, hours: float = 24.0
+) -> int:
+    """Count ``event=unresponsive-hang`` ledger entries within the past ``hours``."""
+    if not path.is_file():
+        return 0
+    aware_now = now.replace(tzinfo=UTC) if now.tzinfo is None else now.astimezone(UTC)
+    cutoff = aware_now - timedelta(hours=hours)
+    count = 0
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        stamp, _, rest = line.partition(" ")
+        if not rest.startswith("event=unresponsive-hang "):
+            continue
+        try:
+            parsed = datetime.fromisoformat(stamp)
+        except ValueError:
+            continue
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        if parsed.astimezone(UTC) >= cutoff:
+            count += 1
+    return count
+
+
+def scheduler_heartbeat_path(corpus_root: Path | None = None) -> Path:
+    """Canonical on-disk heartbeat file written by ``EmbeddedScheduler``."""
+    root = corpus_root if corpus_root is not None else get_settings().corpus_root
+    return root / "runtime" / "scheduler_heartbeat.json"
+
+
+_HEARTBEAT_STOPPED_SENTINEL = "__scheduler_not_running__"
+
+
+def default_heartbeat_file_probe(
+    heartbeat_path: Path | None = None,
+) -> str | None:
+    """Read ``<corpus_root>/runtime/scheduler_heartbeat.json`` heartbeat timestamp."""
+    path = heartbeat_path if heartbeat_path is not None else scheduler_heartbeat_path()
+    if not path.is_file():
+        return None
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("scheduler_heartbeat.json must be a JSON object")
+    if raw.get("running") is not True:
+        return _HEARTBEAT_STOPPED_SENTINEL
+    hb = raw.get("heartbeat_at")
+    return hb if isinstance(hb, str) and hb.strip() else None
+
+
 def default_readyz_probe(
     url: str = DEFAULT_READYZ_URL,
     *,
@@ -474,28 +523,16 @@ def _parse_iso_utc(raw: object) -> datetime | None:
     )
 
 
-def _check_heartbeat_freshness(
-    body: dict[str, object],
+def _validate_heartbeat_value(
+    hb_raw: object,
     *,
-    heartbeat_probe: Callable[[], datetime | str | None] | None,
     now: datetime,
     max_heartbeat_staleness_seconds: float,
 ) -> str | None:
-    if heartbeat_probe is not None:
-        try:
-            hb_raw: object = heartbeat_probe()
-        except Exception as exc:
-            return f"heartbeat_probe_error:{type(exc).__name__}"
-        if hb_raw is None:
-            return "heartbeat_missing"
-    else:
-        hb_raw = body.get("heartbeat_at")
-        if hb_raw is None:
-            return (
-                "heartbeat_missing"
-                if body.get("scheduler_running") in (True, "true")
-                else None
-            )
+    if hb_raw is None:
+        return "heartbeat_missing"
+    if hb_raw == _HEARTBEAT_STOPPED_SENTINEL:
+        return "scheduler_not_running"
     hb_dt = _parse_iso_utc(hb_raw)
     if hb_dt is None:
         return "heartbeat_invalid"
@@ -506,12 +543,87 @@ def _check_heartbeat_freshness(
     return None
 
 
+def _check_external_heartbeat_freshness(
+    body: dict[str, object],
+    *,
+    heartbeat_probe: Callable[[], datetime | str | None] | None,
+    now: datetime,
+    max_heartbeat_staleness_seconds: float,
+) -> str | None:
+    running = body.get("scheduler_running")
+    if running not in (True, "true"):
+        return (
+            "heartbeat_missing"
+            if "heartbeat_at" not in body and "scheduler_running" not in body
+            else "scheduler_not_running"
+        )
+    http_err = _validate_heartbeat_value(
+        body.get("heartbeat_at"),
+        now=now,
+        max_heartbeat_staleness_seconds=max_heartbeat_staleness_seconds,
+    )
+    if http_err is not None:
+        return http_err
+    probe_fn = (
+        heartbeat_probe if heartbeat_probe is not None else default_heartbeat_file_probe
+    )
+    try:
+        file_hb: object = probe_fn()
+    except Exception as exc:
+        return f"heartbeat_probe_error:{type(exc).__name__}"
+    return _validate_heartbeat_value(
+        file_hb,
+        now=now,
+        max_heartbeat_staleness_seconds=max_heartbeat_staleness_seconds,
+    )
+
+
+def _check_heartbeat_freshness(
+    body: dict[str, object],
+    *,
+    heartbeat_probe: Callable[[], datetime | str | None] | None,
+    now: datetime,
+    max_heartbeat_staleness_seconds: float,
+    external: bool = False,
+) -> str | None:
+    if external:
+        return _check_external_heartbeat_freshness(
+            body,
+            heartbeat_probe=heartbeat_probe,
+            now=now,
+            max_heartbeat_staleness_seconds=max_heartbeat_staleness_seconds,
+        )
+    if heartbeat_probe is not None:
+        try:
+            hb_raw: object = heartbeat_probe()
+        except Exception as exc:
+            return f"heartbeat_probe_error:{type(exc).__name__}"
+        return _validate_heartbeat_value(
+            hb_raw,
+            now=now,
+            max_heartbeat_staleness_seconds=max_heartbeat_staleness_seconds,
+        )
+    hb_raw = body.get("heartbeat_at")
+    if hb_raw is None:
+        return (
+            "heartbeat_missing"
+            if body.get("scheduler_running") in (True, "true")
+            else None
+        )
+    return _validate_heartbeat_value(
+        hb_raw,
+        now=now,
+        max_heartbeat_staleness_seconds=max_heartbeat_staleness_seconds,
+    )
+
+
 def _evaluate_liveness_triad(
     *,
     readyz_probe: Callable[[], tuple[int, dict[str, object]]],
     heartbeat_probe: Callable[[], datetime | str | None] | None,
     now: datetime,
     max_heartbeat_staleness_seconds: float,
+    external: bool = False,
 ) -> str | None:
     """Return hang reason string when ``/readyz`` or heartbeat fails; else None."""
     try:
@@ -525,6 +637,7 @@ def _evaluate_liveness_triad(
         heartbeat_probe=heartbeat_probe,
         now=now,
         max_heartbeat_staleness_seconds=max_heartbeat_staleness_seconds,
+        external=external,
     )
 
 
@@ -547,7 +660,7 @@ def _emit_hang_alert_safely(
         logger.error("watchdog alert dispatch failed: {}", exc)
 
 
-def _handle_healthy_triad(
+def _handle_healthy_triad(  # noqa: PLR0913
     health: StackHealth,
     *,
     readyz_probe: Callable[[], tuple[int, dict[str, object]]] | None,
@@ -556,6 +669,7 @@ def _handle_healthy_triad(
     max_heartbeat_staleness_seconds: float,
     log_path: Path,
     now: datetime,
+    external: bool = False,
 ) -> dict[str, object]:
     probe_http = readyz_probe if readyz_probe is not None else default_readyz_probe
     hang_reason = _evaluate_liveness_triad(
@@ -563,6 +677,7 @@ def _handle_healthy_triad(
         heartbeat_probe=heartbeat_probe,
         now=now,
         max_heartbeat_staleness_seconds=max_heartbeat_staleness_seconds,
+        external=external,
     )
     if hang_reason is not None:
         logger.error(
@@ -673,6 +788,7 @@ def run_watchdog_cycle(  # noqa: PLR0913 - explicit testable probes
             max_heartbeat_staleness_seconds=max_heartbeat_staleness_seconds,
             log_path=resolved_log,
             now=resolved_now,
+            external=external,
         )
     lock = lock_path if lock_path is not None else pullup_lock_path()
     schedules_only = health.missing == (SCHEDULES,)

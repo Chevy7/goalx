@@ -585,7 +585,9 @@ def test_g1_option_a_outage_stays_unpriced_with_grayscale_propline_reference(
         jc_odds=SelectionTriple(h=1.75, d=3.80, a=4.50),
     )
     # Source T completely absent (duck_con=None) while verified PropLine is fresh.
-    live_pricing.enrich_today_fixtures_with_kernel(db, None, [row], as_of=as_of)
+    live_pricing.enrich_today_fixtures_with_kernel(
+        db, None, [row], as_of=as_of, raw_root=tmp_path
+    )
 
     assert row.ev is None
     assert row.ev_interval is None
@@ -639,3 +641,360 @@ def test_g1_option_a_outage_stays_unpriced_with_grayscale_propline_reference(
         is False
     )
     assert not row_u.valuations
+
+
+def _seed_srct_oce_duckdb(
+    duck_path: Path,
+    *,
+    sid: str,
+    quote_at: datetime,
+) -> Any:
+    import duckdb
+
+    dcon = duckdb.connect(str(duck_path))
+    dcon.execute(
+        """
+        CREATE TABLE odds_change_event (
+            sid VARCHAR, bookmaker_id VARCHAR, market VARCHAR,
+            published_at TIMESTAMPTZ, observed_at TIMESTAMPTZ,
+            kickoff TIMESTAMPTZ, source_order INT,
+            odds_home DOUBLE, odds_draw DOUBLE, odds_away DOUBLE,
+            line DOUBLE, home_water DOUBLE, away_water DOUBLE, status VARCHAR,
+            first_materialized_at TIMESTAMPTZ GENERATED ALWAYS AS (observed_at),
+            published_read_at TIMESTAMPTZ GENERATED ALWAYS AS (observed_at),
+            identity_confirmed_at TIMESTAMPTZ GENERATED ALWAYS AS (observed_at)
+        );
+        CREATE TABLE market_quote (
+            sid VARCHAR, market VARCHAR, cid VARCHAR, bookmaker_id VARCHAR,
+            observed_at TIMESTAMPTZ, open_at TIMESTAMPTZ, latest_phase VARCHAR,
+            open_line DOUBLE, open_home_water DOUBLE, open_away_water DOUBLE,
+            latest_line DOUBLE, latest_home_water DOUBLE, latest_away_water DOUBLE,
+            close_line DOUBLE, close_home_water DOUBLE, close_away_water DOUBLE,
+            published_read_at TIMESTAMPTZ GENERATED ALWAYS AS (observed_at),
+            identity_confirmed_at TIMESTAMPTZ GENERATED ALWAYS AS (observed_at)
+        );
+        """
+    )
+    dcon.execute(
+        """
+        INSERT INTO odds_change_event VALUES
+        (?, 'srct:1x2:177', '1x2', ?, ?, NULL, 1,
+         1.80, 3.60, 4.40, NULL, NULL, NULL, '即'),
+        (?, 'srct:1x2:545', '1x2', ?, ?, NULL, 1,
+         1.82, 3.55, 4.35, NULL, NULL, NULL, '即')
+        """,
+        [sid, quote_at, quote_at, sid, quote_at, quote_at],
+    )
+    return dcon
+
+
+def _publish_srct_1x2_receipt(
+    conn: sqlite3.Connection,
+    *,
+    fid: int,
+    sid: str,
+    home_team: str,
+    away_team: str,
+    confirmed_at: datetime,
+    kickoff: datetime,
+    salestop: datetime,
+    received_at: datetime,
+) -> None:
+    from goalx_backend.data import decision_supply as supply
+
+    target = supply.Target(
+        fid=fid,
+        sid=sid,
+        confirmed_at=confirmed_at,
+        kickoff=kickoff,
+        cutoff=salestop,
+        teams=(home_team, away_team, "英超"),
+    )
+    page = supply.Page(
+        target=target,
+        market="1x2",
+        requested=received_at - timedelta(seconds=1),
+        received=received_at,
+        published=received_at,
+        digest="a" * 64,
+        ref=f"srct/odds_1x2d/{sid}@decision.js",
+        prices=(
+            supply.Price(
+                bookmaker="srct:1x2:177",
+                values=(1.80, 3.60, 4.40),
+                moved=received_at - timedelta(minutes=1),
+            ),
+            supply.Price(
+                bookmaker="srct:1x2:545",
+                values=(1.82, 3.55, 4.35),
+                moved=received_at - timedelta(minutes=1),
+            ),
+        ),
+    )
+    assert supply.publish(conn, page, lambda: received_at) is True
+
+
+def _seed_ex_r4_board(
+    conn: sqlite3.Connection,
+    obs_dir: Path,
+    *,
+    kickoff: datetime,
+    salestop: datetime,
+    confirmed_at: datetime,
+    early_srct_at: datetime,
+    propline_obs_at: datetime,
+) -> tuple[int, int, dict[str, Any]]:
+    from goalx_backend.data import mapping
+    from goalx_backend.models import SaleStatusInput
+
+    ev = _sample_ah_ou_event(
+        event_id="700901",
+        commence_time=kickoff.isoformat(),
+        last_update=(propline_obs_at - timedelta(minutes=2)).isoformat(),
+    )
+    fid, oid = _seed_verified_epl_fixture(
+        conn, obs_dir, event=ev, observed_at=propline_obs_at.isoformat(), verify=True
+    )
+    propline.store_events(
+        conn,
+        propline.parse_events(
+            "soccer_epl",
+            [ev],
+            observed_at=propline_obs_at.isoformat(),
+            observation_id=oid,
+        ),
+        raw_root=obs_dir,
+    )
+    fx_store.append_sale_status(
+        conn,
+        SaleStatusInput(
+            fixture_id=fid,
+            market_code=None,
+            sale_state="on_sale",
+            observed_at=propline_obs_at.isoformat(),
+        ),
+    )
+    ko_bj_naive = kickoff.astimezone(fx_store.CST).replace(tzinfo=None).isoformat()
+    mapping.link_fixture_sid(
+        conn,
+        fid,
+        "880901",
+        method="primary_key",
+        meta={
+            mapping.CONFIRMED_FACTS: [
+                ev["home_team"],
+                ev["away_team"],
+                ko_bj_naive,
+                ev["home_team"],
+                ev["away_team"],
+                "英超",
+                "英超",
+            ]
+        },
+        now=confirmed_at.isoformat(),
+    )
+    for sel, odd in (("h", 1.75), ("d", 3.80), ("a", 4.50)):
+        conn.execute(
+            """
+            INSERT INTO odds_snapshots (
+                fixture_id, market_code, selection_code, source, odds,
+                captured_at, observed_at, created_at, meta
+            ) VALUES (?, 'had', ?, 'sporttery', ?, ?, ?, ?, ?)
+            """,
+            (
+                fid,
+                sel,
+                odd,
+                propline_obs_at.isoformat(),
+                propline_obs_at.isoformat(),
+                propline_obs_at.isoformat(),
+                json.dumps({"single": 1, "sale_state": "on_sale"}),
+            ),
+        )
+    conn.commit()
+    _publish_srct_1x2_receipt(
+        conn,
+        fid=fid,
+        sid="880901",
+        home_team=ev["home_team"],
+        away_team=ev["away_team"],
+        confirmed_at=confirmed_at,
+        kickoff=kickoff,
+        salestop=salestop,
+        received_at=early_srct_at,
+    )
+    return fid, oid, ev
+
+
+def _make_ex_r4_row(
+    fid: int, ev: dict[str, Any], kickoff: datetime, as_of: datetime
+) -> Any:
+    from goalx_backend.data.today import (
+        HadQuoteStatus,
+        SelectionTriple,
+        TodayFixtureView,
+    )
+
+    return TodayFixtureView(
+        fixture_id=fid,
+        match_code=f"周日{fid:03d}",
+        business_date="2026-11-08",
+        competition="英超",
+        tier="tier1",
+        home_team=ev["home_team"],
+        away_team=ev["away_team"],
+        kickoff_utc=kickoff.isoformat(),
+        is_single=True,
+        joined=True,
+        had_quote=HadQuoteStatus(
+            as_of=as_of.isoformat(), status="on_sale", sale_state="on_sale"
+        ),
+        jc_odds=SelectionTriple(h=1.75, d=3.80, a=4.50),
+    )
+
+
+def _assert_http_today_outage_reference(
+    tmp_path: Path, db_path: Path, obs_dir: Path, fid: int, as_of: datetime
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from goalx_backend.main import create_app
+
+    settings = Settings(
+        _env_file=None,
+        db_path=db_path,
+        research_db_path=tmp_path / "res.db",
+        corpus_root=tmp_path / "corpus",
+        observations_dir=obs_dir,
+        enable_embedded_scheduler=False,
+    )
+    with TestClient(create_app(settings)) as client:
+        resp = client.get(
+            "/api/v1/fixtures/today",
+            params={"date": "2026-11-08", "as_of": as_of.isoformat()},
+        )
+        assert resp.status_code == 200
+        fx_json = next(item for item in resp.json() if item["fixture_id"] == fid)
+        had_h_json = next(
+            v
+            for v in fx_json["valuations"]
+            if v["market_code"] == "had" and v["selection_code"] == "h"
+        )
+        assert had_h_json["status"] == "unpriced"
+        assert (
+            had_h_json["diagnostic_reference"]["reference_source"]
+            == "propline:pinnacle"
+        )
+        assert had_h_json["diagnostic_reference"]["outage_alert"] is True
+
+
+def _assert_had_outage_diag(row: Any, *, expected_propline: bool) -> None:
+    from goalx_backend.data.selection import CanonicalSelectionValuation, Unpriced
+
+    assert row.ev is None
+    assert row.ev_interval is None
+    assert all(isinstance(v, Unpriced) for v in row.valuations)
+    assert not any(isinstance(v, CanonicalSelectionValuation) for v in row.valuations)
+    had_h = next(
+        v for v in row.valuations if v.market_code == "had" and v.selection_code == "h"
+    )
+    assert isinstance(had_h, Unpriced)
+    assert had_h.diagnostic_reference is not None
+    if expected_propline:
+        assert had_h.diagnostic_reference.reference_source == "propline:pinnacle"
+        assert had_h.diagnostic_reference.outage_alert is True
+        assert (
+            had_h.diagnostic_reference.blocking_reason_code
+            == "srct_outage_propline_reference"
+        )
+    else:
+        assert had_h.diagnostic_reference.reference_source != "propline:pinnacle"
+        assert had_h.diagnostic_reference.outage_alert is False
+
+
+def test_ex_r4_intraday_stale_srct_failover_raw_verify_and_fresh_invariant(
+    tmp_path: Path,
+) -> None:
+    import gzip
+
+    from goalx_backend.db import connect, migrate
+    from goalx_backend.evaluation import live_pricing
+
+    db_path = tmp_path / "ex_r4.db"
+    obs_dir = tmp_path / "observations"
+    obs_dir.mkdir()
+    conn = connect(db_path)
+    migrate(conn)
+
+    kickoff = datetime(2026, 11, 8, 19, 0, tzinfo=UTC)
+    salestop = datetime(2026, 11, 8, 14, 0, tzinfo=UTC)
+    confirmed_at = datetime(2026, 11, 8, 5, 0, tzinfo=UTC)
+    early_srct_at = datetime(2026, 11, 8, 7, 0, tzinfo=UTC)
+    propline_obs_at = datetime(2026, 11, 8, 13, 10, tzinfo=UTC)
+    as_of = datetime(2026, 11, 8, 13, 15, tzinfo=UTC)
+
+    fid, oid, ev = _seed_ex_r4_board(
+        conn,
+        obs_dir,
+        kickoff=kickoff,
+        salestop=salestop,
+        confirmed_at=confirmed_at,
+        early_srct_at=early_srct_at,
+        propline_obs_at=propline_obs_at,
+    )
+    dcon = _seed_srct_oce_duckdb(
+        tmp_path / "ex_r4.duckdb", sid="880901", quote_at=early_srct_at
+    )
+    try:
+        row = _make_ex_r4_row(fid, ev, kickoff, as_of)
+        live_pricing.enrich_today_fixtures_with_kernel(
+            conn, dcon, [row], as_of=as_of, raw_root=obs_dir
+        )
+        _assert_had_outage_diag(row, expected_propline=True)
+
+        _assert_http_today_outage_reference(tmp_path, db_path, obs_dir, fid, as_of)
+        alert_cnt = conn.execute(
+            "SELECT COUNT(*) FROM ops_alert_events WHERE fingerprint = ?",
+            (f"srct_outage_propline:2026-11-08:{fid}",),
+        ).fetchone()[0]
+        assert alert_cnt == 1
+
+        # Adjacent boundary: tamper archived .json.gz file on disk -> rejected!
+        raw_rel = str(
+            conn.execute(
+                "SELECT raw_ref FROM quote_observations WHERE id = ?", (oid,)
+            ).fetchone()[0]
+        )
+        raw_file = obs_dir / raw_rel
+        original_bytes = raw_file.read_bytes()
+        tampered_event = deepcopy(ev)
+        tampered_event["bookmakers"][0]["markets"][0]["outcomes"][0]["price"] = -150
+        raw_file.write_bytes(gzip.compress(json.dumps([tampered_event]).encode()))
+
+        row_tampered = _make_ex_r4_row(fid, ev, kickoff, as_of)
+        live_pricing.enrich_today_fixtures_with_kernel(
+            conn, dcon, [row_tampered], as_of=as_of, raw_root=obs_dir
+        )
+        _assert_had_outage_diag(row_tampered, expected_propline=False)
+
+        # Invariant: fresh Source T sharp quote -> PropLine MUST NOT override!
+        raw_file.write_bytes(original_bytes)
+        _publish_srct_1x2_receipt(
+            conn,
+            fid=fid,
+            sid="880901",
+            home_team=ev["home_team"],
+            away_team=ev["away_team"],
+            confirmed_at=confirmed_at,
+            kickoff=kickoff,
+            salestop=salestop,
+            received_at=as_of - timedelta(minutes=3),
+        )
+        row_fresh = _make_ex_r4_row(fid, ev, kickoff, as_of)
+        live_pricing.enrich_today_fixtures_with_kernel(
+            conn, dcon, [row_fresh], as_of=as_of, raw_root=obs_dir
+        )
+        _assert_had_outage_diag(row_fresh, expected_propline=False)
+    finally:
+        dcon.close()
+        conn.close()

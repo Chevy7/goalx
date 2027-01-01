@@ -344,11 +344,20 @@ def _build_today_pre_venue(  # noqa: PLR0913 - 共享实时盘面构建函数
                 settings.calibration_artifact_path, expected_model=calibrated.MODEL
             )
             live_pricing.enrich_today_fixtures_with_kernel(
-                db, duck_con, rows, as_of=moment, loaded_calibration=loaded_cal
+                db,
+                duck_con,
+                rows,
+                as_of=moment,
+                loaded_calibration=loaded_cal,
+                raw_root=settings.observations_dir,
             )
         else:
             live_pricing.enrich_today_fixtures_with_kernel(
-                db, duck_con, rows, as_of=moment
+                db,
+                duck_con,
+                rows,
+                as_of=moment,
+                raw_root=settings.observations_dir,
             )
         _attach_venue_listings(db, duck_con, rows, moment_iso=moment_iso)
         today.slim_today_valuations(rows, include_all_markets=include_all_markets)
