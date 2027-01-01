@@ -30,7 +30,7 @@ NAMESPACE_GUARDIAN = "guardian_article"
 #: 命名空间②：教训条目（item_id=L-NN）
 NAMESPACE_LESSON = "lesson"
 #: FTS5 索引批大小（逐批落库，中途崩溃已落批不回退）
-INDEX_BATCH = 64
+INDEX_BATCH = 512
 #: 教训 FTS5 词元重合近邻阈值（归一化命中分 ∈ [0, 1]）
 LESSON_SIMILAR_THRESHOLD = 0.55
 
@@ -54,7 +54,7 @@ def current_model_id() -> str:
 
 def normalize_fts_text(text: str) -> str:
     """Space CJK characters while keeping hyphenated ASCII tokens intact."""
-    spaced = _CJK_RE.sub(r" \1 ", text)
+    spaced = text if text.isascii() else _CJK_RE.sub(r" \1 ", text)
     return _WS_RE.sub(" ", spaced).strip()
 
 
@@ -116,37 +116,60 @@ def content_hash(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _existing_hashes(conn: sqlite3.Connection, namespace: str) -> dict[str, str]:
+def _existing_entries(
+    conn: sqlite3.Connection, namespace: str
+) -> dict[str, tuple[str, list[int]]]:
+    """Return ``item_id -> (content_hash, [rowid, ...])`` for ``namespace``."""
     try:
         rows = conn.execute(
-            "SELECT item_id, content_hash FROM rag_fts WHERE namespace = ?",
+            "SELECT rowid, item_id, content_hash FROM rag_fts WHERE namespace = ?",
             (namespace,),
         ).fetchall()
     except sqlite3.OperationalError as exc:
         if "no such table" in str(exc).lower():
             return {}
         raise
-    return {str(row[0]): str(row[1]) for row in rows}
+    entries: dict[str, tuple[str, list[int]]] = {}
+    for row in rows:
+        item_id = str(row[1])
+        prev = entries.get(item_id)
+        if prev is not None:
+            prev[1].append(int(row[0]))
+        else:
+            entries[item_id] = (str(row[2]), [int(row[0])])
+    return entries
+
+
+def _is_entry_current(prev: tuple[str, list[int]] | None, digest: str) -> bool:
+    return prev is not None and len(prev[1]) == 1 and prev[0] == digest
 
 
 def _flush_batch(
     conn: sqlite3.Connection,
     namespace: str,
-    batch: list[tuple[str, str, str]],
+    batch: list[tuple[str, str, str, tuple[int, ...]]],
     stats: dict[str, int],
 ) -> None:
+    delete_params = [
+        (rid, namespace, item_id) for item_id, _, _, rids in batch for rid in rids
+    ]
+    insert_params = [
+        (namespace, item_id, digest, normalize_fts_text(text))
+        for item_id, text, digest, _ in batch
+    ]
     with atomic(conn):
-        for item_id, text, digest in batch:
-            conn.execute(
-                "DELETE FROM rag_fts WHERE namespace = ? AND item_id = ?",
-                (namespace, item_id),
+        if delete_params:
+            conn.executemany(
+                "DELETE FROM rag_fts WHERE rowid = ? AND namespace = ? AND item_id = ?",
+                delete_params,
             )
-            conn.execute(
+        if insert_params:
+            conn.executemany(
                 """
                 INSERT INTO rag_fts (namespace, item_id, content_hash, search_tokens)
                 VALUES (?, ?, ?, ?)
                 """,
-                (namespace, item_id, digest, normalize_fts_text(text)),
+                insert_params,
             )
     stats["indexed"] += len(batch)
     batch.clear()
@@ -163,13 +186,15 @@ def index_pending(
     """
     Incremental idempotent FTS5 indexing; skips rows with unchanged ``content_hash``.
 
+    Deletes changed/duplicate entries by FTS5 ``rowid`` primary key rather than
+    unindexed ``(namespace, item_id)`` scans so cold rebuilds stay O(N).
     Returns ``{"seen": ..., "indexed": ..., "skipped": ...}``.
     """
     ensure_rag_fts(conn)
     stats = {"seen": 0, "indexed": 0, "skipped": 0}
-    known = _existing_hashes(conn, namespace)
+    known = _existing_entries(conn, namespace)
     seen_ids: set[str] = set()
-    batch: list[tuple[str, str, str]] = []
+    batch: list[tuple[str, str, str, tuple[int, ...]]] = []
 
     def flush() -> None:
         if batch:
@@ -182,13 +207,15 @@ def index_pending(
         seen_ids.add(item_id)
         stats["seen"] += 1
         digest = content_hash(text)
-        if known.get(item_id) == digest:
+        prev = known.get(item_id)
+        if _is_entry_current(prev, digest):
             stats["skipped"] += 1
             continue
         if max_new is not None and new_count >= max_new:
             flush()
             break
-        batch.append((item_id, text, digest))
+        old_rowids = tuple(prev[1]) if prev is not None else ()
+        batch.append((item_id, text, digest, old_rowids))
         new_count += 1
         if len(batch) >= batch_size:
             flush()
@@ -416,10 +443,18 @@ def pending_count(
     items: Iterable[tuple[str, str]],
     model_id: str | None = None,
 ) -> int:
-    """Count source items absent from ``rag_fts`` or with a changed content hash."""
+    """Count source items absent, duplicated, or with a changed content hash."""
     del model_id
-    known = _existing_hashes(conn, namespace)
-    return sum(1 for item_id, text in items if known.get(item_id) != content_hash(text))
+    known = _existing_entries(conn, namespace)
+    seen_ids: set[str] = set()
+    lag = 0
+    for item_id, text in items:
+        if item_id in seen_ids:
+            continue
+        seen_ids.add(item_id)
+        if not _is_entry_current(known.get(item_id), content_hash(text)):
+            lag += 1
+    return lag
 
 
 # ---- 引用纪律：检索产出必带引用 id ----

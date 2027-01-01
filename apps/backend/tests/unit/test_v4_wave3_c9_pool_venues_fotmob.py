@@ -283,6 +283,63 @@ def test_reference_venues_unified_registry_and_archive_extract(
     )
     rep = venues.extract_venues_from_srct_archive(store, conn)
     assert rep == {"unique_labels": 2, "matched": 1, "unmatched": 1}
+
+    # Pre-match bronze dataset is also scanned via O(1) index lookup.
+    store.append_bronze(
+        "srct",
+        "match_detail_prematch",
+        [
+            {
+                "provider": "srct",
+                "dataset": "match_detail_prematch",
+                "sid": "3",
+                "fetched_at": "2027-01-01T00:00:00+00:00",
+                "parser_version": "v1",
+                "raw_sha": "c" * 64,
+                "payload": {"meta": {"venue": "皮斯胡安球场"}},
+            }
+        ],
+    )
+    rep_both = venues.extract_venues_from_srct_archive(store, conn)
+    assert rep_both == {"unique_labels": 3, "matched": 2, "unmatched": 1}
+
+    # Chinese stadium aliases resolve cleanly with zero normalized key collisions.
+    seen_keys: dict[str, str] = {}
+    for item in venues.CANONICAL_VENUES:
+        for key in (item.venue_id, item.name, *item.aliases):
+            norm = key.strip().lower()
+            assert norm not in seen_keys or seen_keys[norm] == item.venue_id, (
+                f"alias collision on {norm!r}: {seen_keys[norm]} vs {item.venue_id}"
+            )
+            seen_keys[norm] = item.venue_id
+
+    for label, expected_id in (
+        ("酋长球场", "emirates"),
+        ("朱塞佩·梅阿查球场", "san_siro"),
+        ("阿姆斯特丹競技場", "johan_cruijff"),
+        ("法兰基球场", "artemio_franchi"),
+        ("皮斯胡安球场", "sanchez_pizjuan"),
+    ):
+        hit = venues.resolve_venue(label, conn=conn)
+        assert hit is not None
+        assert hit.venue_id == expected_id
+
+    # seed_canonical_venues updates stale registry rows but preserves manual rows.
+    conn.execute("UPDATE venues SET aliases_json = '[]' WHERE venue_id = 'emirates'")
+    conn.execute(
+        "UPDATE venues SET source = 'manual', aliases_json = '[\"custom-keep\"]' "
+        "WHERE venue_id = 'anfield'"
+    )
+    venues.seed_canonical_venues(conn)
+    emirates_aliases = conn.execute(
+        "SELECT aliases_json FROM venues WHERE venue_id = 'emirates'"
+    ).fetchone()[0]
+    anfield_aliases = conn.execute(
+        "SELECT aliases_json FROM venues WHERE venue_id = 'anfield'"
+    ).fetchone()[0]
+    assert "酋长球场" in emirates_aliases
+    assert anfield_aliases == '["custom-keep"]'
+
     store.close()
     conn.close()
 
