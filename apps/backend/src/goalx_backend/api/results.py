@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from goalx_backend import tasks
-from goalx_backend.api.deps import ReadOnlyDbDep, get_db
+from goalx_backend.api.deps import ReadOnlyDbDep, WritablePeersDbDep, get_db
 from goalx_backend.betting import account as account_mod
 from goalx_backend.betting import store as bt_store
 from goalx_backend.betting.settle import preview_draw_result_change, run_settlement
@@ -327,7 +327,9 @@ def _run_view(row: sqlite3.Row) -> DrawSyncRunView:
         404: {"description": "比赛不存在"},
     },
 )
-def create_draw_results(payload: DrawResultImport, db: DbDep) -> ImportResultView:
+def create_draw_results(
+    payload: DrawResultImport, db: WritablePeersDbDep
+) -> ImportResultView:
     """批量导入开奖结果; 更正需原因, 保留历史并原子重算与冲正。"""
     for item in payload.results:
         if fx_store.get_fixture(db, item.fixture_id) is None:

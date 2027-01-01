@@ -111,7 +111,7 @@ def test_reopen_gate_detects_live_bankroll_breach(tmp_path: Path) -> None:
 def test_reopen_gate_supply_counts_policy_difference(tmp_path: Path) -> None:
     layout, settings = _seed_v2_settings(tmp_path)
     base_cut = datetime(2026, 12, 29, 10, 0, tzinfo=UTC)
-    conn = db.connect(layout.workstation_db_path)
+    conn = db.connect(layout.workstation_db_path, writable_peers=True)
     try:
         conn.execute(
             "INSERT INTO competitions (id, name, tier, created_at) "

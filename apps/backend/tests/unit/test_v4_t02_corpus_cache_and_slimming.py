@@ -440,7 +440,7 @@ def test_today_api_cache_parity_invalidation_pit_bypass_and_slimming(  # noqa: P
     conn.close()
 
     # Stub 54 selections from decision.read_book via enrich_today_fixtures_with_kernel
-    def _fake_enrich(_db, _duck, rows, *, as_of):
+    def _fake_enrich(_db, _duck, rows, *, as_of, **_kwargs):
         for r in rows:
             r.valuations = _seed_54_selections(r.fixture_id, price_one_ttg=True)
 
@@ -945,7 +945,7 @@ def test_pool_listings_two_step_lookup_and_source_match_id_index(
     # 2) v2 storage_schemas path + multi-period ordering/dedup/Aoke exclusion
     layout = StorageLayout(state_root=tmp_path / "v2")
     storage_schemas.init_storage_v2(layout)
-    v2_conn = db_mod.connect(layout.workstation_db_path)
+    v2_conn = db_mod.connect(layout.workstation_db_path, writable_peers=True)
     try:
         assert any(
             "idx_pool_matches_source_match_id" in ddl
@@ -966,21 +966,16 @@ def test_pool_listings_two_step_lookup_and_source_match_id_index(
             (fid,),
         )
         # Newer period + older period + Aoke collision (non-null euro_odds_h)
-        v2_conn.execute(
-            "INSERT INTO pool_periods (market_code, period_no) "
-            "VALUES ('ttt14', '26199')"
+        p_old, p_new, p_aoke = (
+            int(
+                v2_conn.execute(
+                    "INSERT INTO pool_periods (market_code, period_no) "
+                    "VALUES ('ttt14', ?) RETURNING id",
+                    (period_no,),
+                ).fetchone()[0]
+            )
+            for period_no in ("26199", "26200", "26201")
         )
-        p_old = int(v2_conn.execute("SELECT last_insert_rowid()").fetchone()[0])
-        v2_conn.execute(
-            "INSERT INTO pool_periods (market_code, period_no) "
-            "VALUES ('ttt14', '26200')"
-        )
-        p_new = int(v2_conn.execute("SELECT last_insert_rowid()").fetchone()[0])
-        v2_conn.execute(
-            "INSERT INTO pool_periods (market_code, period_no) "
-            "VALUES ('ttt14', '26201')"
-        )
-        p_aoke = int(v2_conn.execute("SELECT last_insert_rowid()").fetchone()[0])
         v2_conn.execute(
             "INSERT INTO pool_matches (pool_period_id, match_seq, source_match_id, "
             "kickoff_utc, home_team, away_team) VALUES "
@@ -995,8 +990,13 @@ def test_pool_listings_two_step_lookup_and_source_match_id_index(
             (p_aoke,),
         )
         v2_conn.commit()
-        listings = pool_store.pool_listings_for_fixtures(v2_conn, [fid, 999999])
-        assert listings == {
+    finally:
+        v2_conn.close()
+
+    # Exercise default RO-peer connection for pool listings lookup & query plan.
+    ro_peer_conn = db_mod.connect(layout.workstation_db_path)
+    try:
+        assert pool_store.pool_listings_for_fixtures(ro_peer_conn, [fid, 999999]) == {
             fid: [
                 {"game": "ttt14", "period": "26200", "slot_no": 2},
                 {"game": "ttt14", "period": "26199", "slot_no": 5},
@@ -1004,7 +1004,7 @@ def test_pool_listings_two_step_lookup_and_source_match_id_index(
         }
         plan_v2 = " ".join(
             str(tuple(r))
-            for r in v2_conn.execute(
+            for r in ro_peer_conn.execute(
                 "EXPLAIN QUERY PLAN "
                 "SELECT pm.source_match_id, pp.market_code, pp.period_no, pm.match_seq "
                 "FROM pool_matches pm "
@@ -1016,7 +1016,7 @@ def test_pool_listings_two_step_lookup_and_source_match_id_index(
         )
         assert "idx_pool_matches_source_match_id" in plan_v2
     finally:
-        v2_conn.close()
+        ro_peer_conn.close()
 
 
 def test_sporttery_snapshot_watermark_uses_pk_tail_and_updates(tmp_path: Path) -> None:

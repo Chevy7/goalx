@@ -17,7 +17,7 @@ from httpx import HTTPError
 from pydantic import BaseModel, Field
 
 from goalx_backend import tasks
-from goalx_backend.api.deps import ReadOnlyDbDep, get_db
+from goalx_backend.api.deps import ReadOnlyDbDep, WritablePeersDbDep, get_db
 from goalx_backend.betting import settle as settle_mod
 from goalx_backend.betting.pool_strategy import (
     COLD_CALIBER_TEXT,
@@ -877,7 +877,7 @@ def _merge_structured_prize_tiers(
     },
 )
 def import_pool_state(
-    payload: PoolStateImportPayload, db: DbDep
+    payload: PoolStateImportPayload, db: WritablePeersDbDep
 ) -> PoolStateImportView:
     """
     彩池资金状态与官方奖级派彩录入入口（票 43 + WC-10 派彩闭环）。

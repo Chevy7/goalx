@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import datetime
 from typing import Any, cast
 from zoneinfo import ZoneInfo
@@ -222,20 +223,39 @@ def gold_rows_for_sids(duck_con: duckdb.DuckDBPyConnection, sids: set[str]) -> i
     return cast("int", row[0]) if row is not None else 0
 
 
-def standings_sids(duck_con: duckdb.DuckDBPyConnection) -> set[str]:
-    """运行面 prematch_standings 里有行的 sid（goalx.* 经 READ_ONLY ATTACH，只读）。"""
+def standings_sids(
+    con: duckdb.DuckDBPyConnection | sqlite3.Connection,
+) -> set[str]:
+    """运行面 prematch_standings 里有行的 sid（支持标准库 sqlite3 或 DuckDB 读口）。"""
+    if isinstance(con, sqlite3.Connection):
+        return {
+            str(row[0])
+            for row in con.execute("SELECT DISTINCT sid FROM prematch_standings")
+        }
     return {
         str(sid)
         for (sid,) in _rows(
-            duck_con, "SELECT DISTINCT sid FROM goalx_catalog.prematch_standings"
+            con, "SELECT DISTINCT sid FROM goalx_catalog.prematch_standings"
         )
     }
 
 
-def standings_state(duck_con: duckdb.DuckDBPyConnection) -> dict[str, Any] | None:
+def standings_state(
+    con: duckdb.DuckDBPyConnection | sqlite3.Connection,
+) -> dict[str, Any] | None:
     """运行面记下的最近一次积分榜派生现态（face_derive_state.stats；从未派生=None）。"""
+    if isinstance(con, sqlite3.Connection):
+        row = con.execute(
+            "SELECT stats FROM face_derive_state WHERE face = 'prematch_standings'"
+        ).fetchone()
+        if row is None or row[0] is None:
+            return None
+        loaded_sq: object = json.loads(str(row[0]))
+        return (
+            cast("dict[str, Any]", loaded_sq) if isinstance(loaded_sq, dict) else None
+        )
     rows = _rows(
-        duck_con,
+        con,
         "SELECT stats FROM goalx_catalog.face_derive_state "
         "WHERE face = 'prematch_standings'",
     )

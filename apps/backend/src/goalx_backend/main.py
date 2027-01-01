@@ -30,7 +30,10 @@ from goalx_backend.api import validation as validation_api
 from goalx_backend.config import Environment, Settings, get_settings
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.db import connect as db_connect
-from goalx_backend.db import verify_storage_ready
+from goalx_backend.db import (
+    ensure_v2_workstation_additive_schema,
+    verify_storage_ready,
+)
 from goalx_backend.run_fingerprint import process_face
 from goalx_backend.schedules import (
     EmbeddedScheduler,
@@ -246,6 +249,7 @@ async def _run_lifespan(app: FastAPI, resolved: Settings) -> AsyncGenerator[None
                     "stop existing scheduler before starting single-process server"
                 )
             lock_acquired = True
+            ensure_v2_workstation_additive_schema(resolved.db_path)
             store = CorpusStore(resolved.corpus_root)
             selected = select_jobs(resolved.scheduler_only)
             scheduler = EmbeddedScheduler(selected, store)
@@ -266,6 +270,23 @@ async def _run_lifespan(app: FastAPI, resolved: Settings) -> AsyncGenerator[None
             release_serve_lock()
         app.state.scheduler = None
         logger.info("{} stopping", resolved.app_name)
+
+
+def _readyz_payload(app: FastAPI, version: int) -> dict[str, str]:
+    payload: dict[str, str] = {
+        "status": "ready",
+        "schema_version": str(version),
+    }
+    scheduler = getattr(app.state, "scheduler", None)
+    snap_fn = getattr(scheduler, "snapshot", None) if scheduler is not None else None
+    if callable(snap_fn):
+        snap = snap_fn()
+        if isinstance(snap, dict):
+            heartbeat_at = snap.get("heartbeat_at")
+            if isinstance(heartbeat_at, str) and heartbeat_at:
+                payload["heartbeat_at"] = heartbeat_at
+            payload["scheduler_running"] = "true" if snap.get("running") else "false"
+    return payload
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -377,7 +398,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=503, detail=f"业务库不可读: {exc}") from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
-        return {"status": "ready", "schema_version": str(version)}
+        return _readyz_payload(app, version)
 
     @app.get(
         "/api/v1/status",

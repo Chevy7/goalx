@@ -13,7 +13,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
 
-from goalx_backend.betting.pricing_gate import joint_parlay_uncertainty
+from goalx_backend.betting.pricing_gate import (
+    ParlayLegCorrelationMeta,
+    joint_parlay_uncertainty,
+    resolve_common_mode_rho_stress,
+)
 from goalx_backend.betting.tax_cliff import TaxZone, evaluate_tax_cliff
 from goalx_backend.markets import BASE_TICKET_YUAN
 from goalx_backend.modelling.pricing_kernel import DEFAULT_K_CONSERVATIVE, AnchorTier
@@ -84,6 +88,7 @@ class ParlayLegNode:
     parlay_eligible: bool = True
     adverse_selection_trap: bool = False
     anchor_tier: AnchorTier = "pinnacle"
+    correlation_meta: ParlayLegCorrelationMeta | None = None
 
 
 @dataclass(frozen=True)
@@ -355,10 +360,15 @@ def _evaluate_pair_edge(
     early, late = (u, v) if (ko_u, u.leg_ref) <= (ko_v, v.leg_ref) else (v, u)
     ko_early, ko_late = (ko_u, ko_v) if early is u else (ko_v, ko_u)
 
+    eff_rho_stress = resolve_common_mode_rho_stress(
+        early.correlation_meta,
+        late.correlation_meta,
+        explicit_rho_stress=rho_stress,
+    )
     est = joint_parlay_uncertainty(
         [early.p_hat, late.p_hat],
         [early.sigma_p, late.sigma_p],
-        rho_stress=rho_stress,
+        rho_stress=eff_rho_stress,
         k=k,
     )
     if est.p_joint_lower <= 0.0:

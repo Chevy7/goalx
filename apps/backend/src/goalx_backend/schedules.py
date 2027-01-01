@@ -15,6 +15,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import fcntl
+import heapq
+import json
 import os
 import signal
 import sqlite3
@@ -43,6 +45,7 @@ from goalx_backend.flows import (
     daily_capture_flow,
     daily_wrap_flow,
     draw_results_sync_flow,
+    morning_materialize_flow,
     stack_watchdog_flow,
     weekly_refresh_flow,
 )
@@ -56,8 +59,20 @@ DEFAULT_MISFIRE_GRACE_SECONDS = 300
 
 
 def build_jobs() -> dict[str, ScheduledJob]:
-    """Assemble all 38 scheduled jobs (10 composed + 28 dataset registry)."""
+    """Assemble all 48 scheduled jobs (13 composed + 35 dataset registry)."""
     jobs: dict[str, ScheduledJob] = {
+        "morning-materialize": ScheduledJob(
+            key="morning-materialize",
+            name="protocol-v1",
+            job_name="morning-materialize",
+            cron="5 8 * * *",
+            timezone="Asia/Shanghai",
+            func=morning_materialize_flow,
+            entrypoint="goalx_backend.flows:morning_materialize_flow",
+            heavy=True,
+            catchup=True,
+            catchup_after=("draw-results-sweep",),
+        ),
         "daily-capture": ScheduledJob(
             key="daily-capture",
             name="protocol-v1",
@@ -72,6 +87,16 @@ def build_jobs() -> dict[str, ScheduledJob]:
             name="protocol-v1-window",
             job_name="daily-capture",
             cron="30 12,16 * * *",
+            timezone="Asia/Shanghai",
+            func=daily_capture_flow,
+            entrypoint="goalx_backend.flows:daily_capture_flow",
+            catchup=False,
+        ),
+        "daily-capture-window-evening": ScheduledJob(
+            key="daily-capture-window-evening",
+            name="protocol-v1-window-evening",
+            job_name="daily-capture",
+            cron="0 21 * * *",
             timezone="Asia/Shanghai",
             func=daily_capture_flow,
             entrypoint="goalx_backend.flows:daily_capture_flow",
@@ -122,7 +147,17 @@ def build_jobs() -> dict[str, ScheduledJob]:
             key="baseline-freeze",
             name="protocol-v1",
             job_name="baseline-freeze",
-            cron="33 12,16,21 * * *",
+            cron="33 12,16 * * *",
+            timezone="Asia/Shanghai",
+            func=baseline_freeze_flow,
+            entrypoint="goalx_backend.flows:baseline_freeze_flow",
+            catchup=False,
+        ),
+        "baseline-freeze-evening": ScheduledJob(
+            key="baseline-freeze-evening",
+            name="protocol-v1-evening",
+            job_name="baseline-freeze",
+            cron="3 21 * * *",
             timezone="Asia/Shanghai",
             func=baseline_freeze_flow,
             entrypoint="goalx_backend.flows:baseline_freeze_flow",
@@ -195,6 +230,64 @@ def _last_expected_fire(
     return last_fire
 
 
+def _build_catchup_graph(
+    indexed: Sequence[ScheduledJob],
+) -> tuple[dict[str, int], dict[str, int], dict[str, list[str]]]:
+    """Validate keys/self-loops and build Kahn in-degree + adjacency tables."""
+    pos_by_key: dict[str, int] = {}
+    for idx, job in enumerate(indexed):
+        if job.key in pos_by_key:
+            msg = f"duplicate job key in catchup topological sort: {job.key}"
+            raise ValueError(msg)
+        pos_by_key[job.key] = idx
+
+    in_degree: dict[str, int] = {job.key: 0 for job in indexed}
+    dependents: dict[str, list[str]] = {job.key: [] for job in indexed}
+    for job in indexed:
+        seen_deps: set[str] = set()
+        for dep in job.catchup_after:
+            if dep == job.key:
+                msg = f"catchup self-loop detected on job: {job.key}"
+                raise ValueError(msg)
+            if dep in seen_deps or dep not in pos_by_key:
+                continue
+            seen_deps.add(dep)
+            dependents[dep].append(job.key)
+            in_degree[job.key] += 1
+    return pos_by_key, in_degree, dependents
+
+
+def topological_sort_catchup_jobs(jobs: Sequence[ScheduledJob]) -> list[ScheduledJob]:
+    """
+    Deterministic Kahn topological sort over ``ScheduledJob.catchup_after``.
+
+    - Dependencies not present in ``jobs`` are ignored cleanly.
+    - Ties at the same topological depth preserve original declaration order.
+    - Self-loops and cycles raise ``ValueError``.
+    """
+    indexed: list[ScheduledJob] = list(jobs)
+    pos_by_key, in_degree, dependents = _build_catchup_graph(indexed)
+    ready: list[tuple[int, str]] = [
+        (pos_by_key[key], key) for key, deg in in_degree.items() if deg == 0
+    ]
+    heapq.heapify(ready)
+
+    ordered: list[ScheduledJob] = []
+    while ready:
+        idx, key = heapq.heappop(ready)
+        ordered.append(indexed[idx])
+        for child in dependents[key]:
+            in_degree[child] -= 1
+            if in_degree[child] == 0:
+                heapq.heappush(ready, (pos_by_key[child], child))
+
+    if len(ordered) != len(indexed):
+        cyclic = sorted(key for key, deg in in_degree.items() if deg > 0)
+        msg = f"catchup dependency cycle detected among jobs: {cyclic}"
+        raise ValueError(msg)
+    return ordered
+
+
 def detect_missed_jobs(
     now: datetime,
     jobs: Sequence[ScheduledJob],
@@ -219,7 +312,7 @@ def detect_missed_jobs(
         last_ok = _parse_iso_utc(wm.get("last_succeeded_at")) if wm else None
         if last_ok is None or last_ok < last_expected.astimezone(UTC):
             missed.append(job)
-    return missed
+    return topological_sort_catchup_jobs(missed)
 
 
 class EmbeddedScheduler:
@@ -399,11 +492,36 @@ class EmbeddedScheduler:
             self._last_catchup_jobs = tuple(ran)
             return ran
 
+    def _persist_heartbeat(self) -> None:
+        """Atomically persist scheduler heartbeat under ``<store.root>/runtime/``."""
+        root = getattr(self._store, "root", None)
+        if not isinstance(root, Path):
+            return
+        target = root / "runtime" / "scheduler_heartbeat.json"
+        payload = {
+            "heartbeat_at": self._heartbeat_at,
+            "started_at": self._started_at,
+            "running": self._running,
+            "active_jobs": sorted(self._active_jobs),
+            "pid": os.getpid(),
+        }
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_suffix(".json.tmp")
+            tmp.write_text(
+                json.dumps(payload, ensure_ascii=False, sort_keys=True),
+                encoding="utf-8",
+            )
+            tmp.replace(target)
+        except OSError as exc:
+            logger.warning("scheduler heartbeat write failed: {}", exc)
+
     async def check_wakeup(self) -> float:
         """Heartbeat tick that detects forward macOS sleep-wakeup clock jumps."""
         now = self._now_fn()
         mono = self._monotonic_fn()
         self._heartbeat_at = now.isoformat()
+        self._persist_heartbeat()
         jump = 0.0
         if self._last_wall is not None and self._last_mono is not None:
             wall_delta = (now - self._last_wall).total_seconds()
@@ -470,6 +588,7 @@ class EmbeddedScheduler:
                 self._close_store()
         self._scheduler.start()
         self._running = True
+        self._persist_heartbeat()
         if self._auto_catchup:
             loop = asyncio.get_running_loop()
             self._catchup_task = loop.create_task(self.run_catchup())
@@ -665,17 +784,24 @@ def main(only: str | None = None) -> None:
 
 
 RESUME_DEPLOYMENTS = (
+    "morning-materialize",
     "daily-capture",
     "daily-capture-window",
+    "daily-capture-window-evening",
     "draw-results-sync",
     "draw-results-sweep",
     "weekly-refresh",
     "daily-wrap",
     "baseline-freeze",
-    "stack-watchdog",
+    "baseline-freeze-evening",
     *datasets.resume_names(),
 )
-DEAD_DEPLOYMENTS = ("auto-paper-day", "auto-paper-evening", *datasets.dead_names())
+DEAD_DEPLOYMENTS = (
+    "auto-paper-day",
+    "auto-paper-evening",
+    "stack-watchdog",
+    *datasets.dead_names(),
+)
 RESUME_JOBS = RESUME_DEPLOYMENTS
 DEAD_JOBS = DEAD_DEPLOYMENTS
 

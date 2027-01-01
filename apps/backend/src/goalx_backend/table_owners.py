@@ -86,6 +86,8 @@ OWNERS: dict[str, set[str]] = {
         "srct_deep_backfill_days",
         # 票 55/56 切片 14/15：corpus.duckdb 银层四视图（data 包建视图并查询）
         "fixture_universe",
+        # Ticket 06: APAC 独立完场深度视图（不混入欧洲 15 赛分母）
+        "apac_fixture_universe",
         # quant-data-repair 票 04：源T 盘口与分析页银层视图（已持有项盘点只读）
         "market_quote",
         "match_analysis",
@@ -102,6 +104,8 @@ OWNERS: dict[str, set[str]] = {
         "match_detail",
         # 票 78：自算 Elo 逐场赛前值（ingest/elo_silver.py 物化）
         "elo_self",
+        # 票 05：独立内生主裁判与客旅休整特征视图（data/endogenous_features.py 物化）
+        "endogenous_match_features",
         # Wave A: 源T 深度 8 表 / FotMob / Open-Meteo / Polymarket 只读影子视图
         "srct_half_stats",
         "srct_match_events",

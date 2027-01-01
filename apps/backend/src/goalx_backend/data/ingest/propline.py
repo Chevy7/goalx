@@ -53,7 +53,7 @@ from goalx_backend.models import (
 )
 
 PARSE_VERSION = proof.VERSION
-ALLOWED_MARKETS = ("h2h",)
+ALLOWED_MARKETS = ("h2h", "spreads", "totals")
 COST_CATEGORY = "propline_request"
 JOIN_WINDOW_MINUTES = 20
 american_to_decimal = proof.american_to_decimal
@@ -566,6 +566,143 @@ def _publish(
                         stats.snapshots += 1
 
 
+def _replay_lines(
+    obs: sqlite3.Row,
+    page: list[dict[str, object]],
+    approved: dict[str, Any],
+) -> tuple[dict[str, dict[proof.LineMarket, proof.LineQuote]], str] | None:
+    item = proof.unique(page, approved["scope"], approved["event_id"])
+    if item is None or proof.signature(item) != approved["event"]:
+        return None
+    sport = approved["scope"]["sport_key"]
+    if obs["endpoint"] != f"/sports/{sport}/odds":
+        return None
+    seen = proof.stamp(obs["observed_at"])
+    moved = proof.stamp(item.get("last_update"))
+    commence = proof.stamp(item.get("commence_time"))
+    kickoff = fx_store.kickoff_to_utc(approved["scope"]["kickoff_utc"])
+    if (
+        seen is None
+        or moved is None
+        or commence is None
+        or kickoff is None
+        or moved > seen
+        or seen >= min(kickoff, commence)
+    ):
+        return None
+    quotes = proof.line_quotes(item)
+    if not quotes:
+        return None
+    return quotes, moved.isoformat()
+
+
+def _publish_lines(
+    conn: sqlite3.Connection,
+    obs: sqlite3.Row,
+    accepted: list[
+        tuple[dict[str, Any], dict[str, dict[proof.LineMarket, proof.LineQuote]], str]
+    ],
+    stats: OddsIngestStats,
+    *,
+    purpose: SnapshotPurpose,
+    meta: dict[str, str] | None,
+) -> None:
+    with atomic(conn):
+        names = proof.independent_names(conn)
+        blocked = ix_store.excluded_fixture_sources(conn)
+        current = conn.execute(
+            "SELECT * FROM quote_observations WHERE id=? AND source='propline'",
+            (obs["id"],),
+        ).fetchone()
+        if current is None or any(current[k] != obs[k] for k in tuple(obs.keys())):
+            return
+        captured_iso = (
+            datetime.fromisoformat(obs["observed_at"])
+            .astimezone(UTC)
+            .isoformat(timespec="microseconds")
+        )
+        for signed, books, source_updated_at in accepted:
+            fid = signed["fixture_id"]
+            row = proof.fixture(conn, fid)
+            if row is None or proof.approval(conn, row, names) != signed:
+                continue
+            for book, markets in books.items():
+                source = f"propline:{book}"
+                if (fid, source) in blocked:
+                    continue
+                for market, quote in markets.items():
+                    evidence = proof.line_receipt(
+                        signed, obs["raw_sha256"], obs["observed_at"], book, quote
+                    )
+                    sels = (
+                        (("h", quote.side_a_odds), ("a", quote.side_b_odds))
+                        if market == "ah"
+                        else (("over", quote.side_a_odds), ("under", quote.side_b_odds))
+                    )
+                    for sel, odds in sels:
+                        sid = fx_store.insert_odds_snapshot(
+                            conn,
+                            SnapshotInput(
+                                fixture_id=fid,
+                                market_code=market,
+                                selection_code=sel,
+                                source=source,
+                                odds=odds,
+                                captured_at=captured_iso,
+                                observed_at=obs["observed_at"],
+                                source_updated_at=source_updated_at,
+                                observation_id=obs["id"],
+                                purpose=purpose,
+                                meta={**(meta or {}), **evidence},
+                            ),
+                        )
+                        if sid is None:
+                            stats.duplicate_snapshots += 1
+                        else:
+                            stats.snapshots += 1
+
+
+def _collect_accepted_for_obs(
+    conn: sqlite3.Connection,
+    oid: int,
+    obs: sqlite3.Row,
+    page: list[dict[str, object]],
+    events: list[ParsedEvent],
+    names: dict[int, set[str]],
+) -> tuple[
+    list[tuple[dict[str, Any], ParsedEvent]],
+    list[
+        tuple[dict[str, Any], dict[str, dict[proof.LineMarket, proof.LineQuote]], str]
+    ],
+]:
+    accepted: list[tuple[dict[str, Any], ParsedEvent]] = []
+    accepted_lines: list[
+        tuple[dict[str, Any], dict[str, dict[proof.LineMarket, proof.LineQuote]], str]
+    ] = []
+    for event in events:
+        if event.observation_id != oid:
+            continue
+        match = conn.execute(
+            "SELECT fixture_id FROM propline_verified_binds "
+            "WHERE event_id=? AND sport_key=?",
+            (event.event_id, event.sport_key),
+        ).fetchall()
+        if (
+            len(match) != 1
+            or (row := proof.fixture(conn, match[0]["fixture_id"])) is None
+        ):
+            continue
+        signed = proof.approval(conn, row, names)
+        if signed is None:
+            continue
+        if _replay(obs, page, signed) == event:
+            accepted.append((signed, event))
+        line_replay = _replay_lines(obs, page, signed)
+        if line_replay is not None:
+            accepted_lines.append((signed, line_replay[0], line_replay[1]))
+    return accepted, accepted_lines
+
+
 def store_events(
     conn: sqlite3.Connection,
     events: list[ParsedEvent],
@@ -585,25 +722,13 @@ def store_events(
         ).fetchone()
         if obs is None or not (page := proof.archive(raw_root, obs)):
             continue
-        accepted: list[tuple[dict[str, Any], ParsedEvent]] = []
-        for event in events:
-            if event.observation_id != oid:
-                continue
-            match = conn.execute(
-                "SELECT fixture_id FROM propline_verified_binds "
-                "WHERE event_id=? AND sport_key=?",
-                (event.event_id, event.sport_key),
-            ).fetchall()
-            if (
-                len(match) != 1
-                or (row := proof.fixture(conn, match[0]["fixture_id"])) is None
-            ):
-                continue
-            signed = proof.approval(conn, row, names)
-            if signed is not None and _replay(obs, page, signed) == event:
-                accepted.append((signed, event))
+        accepted, accepted_lines = _collect_accepted_for_obs(
+            conn, oid, obs, page, events, names
+        )
         if accepted:
             _publish(conn, obs, accepted, stats, purpose=purpose, meta=meta)
+        if accepted_lines:
+            _publish_lines(conn, obs, accepted_lines, stats, purpose=purpose, meta=meta)
     return stats
 
 
@@ -732,9 +857,15 @@ def join_fixtures(conn: sqlite3.Connection, events: list[ParsedEvent]) -> JoinRe
 
 
 def _assert_allowed_markets() -> None:
-    """票 50：只采 h2h（与 oddsapi 票 35 同口径；totals 等后续票另议）。"""
-    if ALLOWED_MARKETS != ("h2h",):  # pragma: no cover - 常量防护，防手改漂移
-        raise ValueError(f"市场清单 {ALLOWED_MARKETS} 漂移（票 50 只允许 h2h）")
+    """票 50 + T07：单请求只采 h2h,spreads,totals 三主市场（零额外请求倍增）。"""
+    if ALLOWED_MARKETS != (
+        "h2h",
+        "spreads",
+        "totals",
+    ):  # pragma: no cover - 常量防护，防手改漂移
+        raise ValueError(
+            f"市场清单 {ALLOWED_MARKETS} 漂移（仅允许 h2h,spreads,totals）"
+        )
 
 
 @dataclass
@@ -780,7 +911,7 @@ def fetch_and_store_odds(  # noqa: PLR0913 哨兵窄化旋钮+测试注入口，
     for sport_key in selected:
         if (
             stats.daily_remaining is not None
-            and stats.daily_remaining < settings.propline_remaining_floor
+            and stats.daily_remaining <= settings.propline_remaining_floor
         ):
             break
         result = _fetch_sport_odds(

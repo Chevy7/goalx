@@ -92,7 +92,9 @@ def _stub_reconcile(
         "jc_identity_consistency",
         lambda *a, **k: {"shared": 0, "conflicts": []},
     )
-    monkeypatch.setattr(tasks.corpus_duckdb, "connect", lambda s: _Duck())
+    monkeypatch.setattr(
+        tasks.corpus_duckdb, "connect_lockfree", lambda s, **kw: _Duck()
+    )
     monkeypatch.setattr(corpus_duckdb, "build_corpus_duckdb", lambda store: views)
     monkeypatch.setattr(
         tasks, "time", type("T", (), {"sleep": staticmethod(lambda s: None)})()
@@ -151,7 +153,7 @@ def test_identity_reconcile_records_bridge_and_hhad_gold(tmp_path, monkeypatch) 
         "face_version": "jc_srct_catalog_v8",
         "built_at": T_BUILD,
         "last_run_at": T_BUILD,
-        "next_run_at": "next:15 8,13 * * *",  # 下一可运行时点随账留痕
+        "next_run_at": "next:15 13 * * *",  # 下一可运行时点随账留痕
         # 读/新增计数随账（票 06）：noop=零写入；桩报告不带 jc_rows，读数如实未知
         "reads": None,
         "new": 0,
@@ -775,7 +777,6 @@ def test_runs_of_day_reads_counts_from_publication_rows(tmp_path) -> None:
         3,
     )
     assert [(t["category"], t["reads"], t["new"]) for t in reconcile["ticks"]] == [
-        ("built_with_new", 74_000, 3),
         ("success_zero_new", 74_000, 0),
     ]
     assert runs["missed"] == ["srct-night", "draw-results-sync"]

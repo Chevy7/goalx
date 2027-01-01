@@ -322,6 +322,15 @@ class PricingKernelResult:
     kappa_source: KappaSource = "prior"
     kappa_prior_version: str | None = None
     nowcast: SharpNowcastResult | None = None
+    alpha_ht_home: float = math.nan
+    alpha_ht_away: float = math.nan
+
+    def __post_init__(self) -> None:
+        """Default asymmetric HT split fields to scalar ``alpha_ht`` when omitted."""
+        if math.isnan(self.alpha_ht_home):
+            object.__setattr__(self, "alpha_ht_home", self.alpha_ht)
+        if math.isnan(self.alpha_ht_away):
+            object.__setattr__(self, "alpha_ht_away", self.alpha_ht)
 
     def verdict(
         self, market: Market, selection: str, goal_line: float | None = None
@@ -333,9 +342,24 @@ class PricingKernelResult:
             )
         return self.identification.check(market, selection, goal_line)
 
+    @property
+    def half_split(self) -> float | tuple[float, float]:
+        """规范半场进球分配比（对称返回标量，非对称返回主客二元组）。"""
+        if self.alpha_ht_home == self.alpha_ht_away:
+            return self.alpha_ht_home
+        return (self.alpha_ht_home, self.alpha_ht_away)
+
     def hafu(self) -> dict[str, float]:
-        """按定价核反解（或先验回退）的 ``alpha_ht`` 生成半全场九格视图。"""
-        return self.matrix.hafu(half_split=self.alpha_ht)
+        """按定价核反解（或先验回退）的规范半场强度比生成半全场九格视图。"""
+        return self.matrix.hafu(half_split=self.half_split)
+
+    def pool_margin(
+        self, market_code: str, *, goal_line: float = 0.0
+    ) -> dict[str, float]:
+        """按定价核规范半场拆分投影池票玩法单场边际分布。"""
+        return self.matrix.pool_margin(
+            market_code, goal_line=goal_line, half_split=self.half_split
+        )
 
 
 @dataclass(frozen=True)
@@ -842,27 +866,45 @@ def _invert_alpha_ht(
     ht_ah: Sequence[_ConsensusLine],
     ht_ou: Sequence[_ConsensusLine],
     prior_alpha_ht: float,
-) -> tuple[float, HalfTimeSource]:
+) -> tuple[float, float, HalfTimeSource]:
     if not ht_ah and not ht_ou:
-        return _clamp(prior_alpha_ht, *ALPHA_HT_BOUNDS), "prior"
+        clamped = _clamp(prior_alpha_ht, *ALPHA_HT_BOUNDS)
+        return clamped, clamped, "prior"
 
-    def objective(alpha: float) -> float:
+    def objective_2d(ah: float, aa: float) -> float:
         mat = ScoreMatrix.from_lambdas(
-            max(_MIN_LAMBDA, lam_h * alpha),
-            max(_MIN_LAMBDA, lam_a * alpha),
+            max(_MIN_LAMBDA, lam_h * ah),
+            max(_MIN_LAMBDA, lam_a * aa),
             size=MATRIX_SIZE,
         )
         return _line_family_kl(
             ht_ah, lambda line: _ah_fair_home_prob(mat, line)
         ) + _line_family_kl(ht_ou, lambda line: _ou_fair_over_prob(mat, line))
 
-    res = minimize_scalar(
-        objective,
+    res_1d = minimize_scalar(
+        lambda alpha: objective_2d(alpha, alpha),
         bounds=ALPHA_HT_BOUNDS,
         method="bounded",
         options={"xatol": 1e-4},
     )
-    return _clamp(float(res.x), *ALPHA_HT_BOUNDS), "market"
+    alpha_1d = _clamp(float(res_1d.x), *ALPHA_HT_BOUNDS)
+    if not (ht_ah and ht_ou):
+        return alpha_1d, alpha_1d, "market"
+
+    loss_1d = objective_2d(alpha_1d, alpha_1d)
+    res_2d = minimize(
+        lambda x: objective_2d(float(x[0]), float(x[1])),
+        np.array([alpha_1d, alpha_1d], dtype=float),
+        method="L-BFGS-B",
+        bounds=(ALPHA_HT_BOUNDS, ALPHA_HT_BOUNDS),
+        options={"ftol": 1e-12, "gtol": 1e-10, "maxiter": 200},
+    )
+    ah_fit = _clamp(float(res_2d.x[0]), *ALPHA_HT_BOUNDS)
+    aa_fit = _clamp(float(res_2d.x[1]), *ALPHA_HT_BOUNDS)
+    loss_2d = objective_2d(ah_fit, aa_fit)
+    if loss_2d < loss_1d - _EPS:
+        return ah_fit, aa_fit, "market"
+    return alpha_1d, alpha_1d, "market"
 
 
 def _apply_parameter_residual(
@@ -1256,6 +1298,140 @@ def _compute_kernel_sigma(  # noqa: PLR0913 显式赛事流动性分层与开球
     return sigma_p, mean_disp, max_age
 
 
+_ALR_PROB_FLOOR = 1e-9
+
+
+def _alr_from_simplex(probs: tuple[float, float, float]) -> tuple[float, float]:
+    """Map 1X2 simplex probability vector to 2D ALR coordinates (Draw reference)."""
+    c0 = max(probs[0], _ALR_PROB_FLOOR)
+    c1 = max(probs[1], _ALR_PROB_FLOOR)
+    c2 = max(probs[2], _ALR_PROB_FLOOR)
+    total = c0 + c1 + c2
+    p_h, p_d, p_a = c0 / total, c1 / total, c2 / total
+    return math.log(p_h / p_d), math.log(p_a / p_d)
+
+
+def _softmax_from_alr(theta: tuple[float, float]) -> tuple[float, float, float]:
+    """Numerically stable inverse ALR mapping from R^2 back to the 1X2 simplex."""
+    t1, t2 = theta
+    shift = max(t1, 0.0, t2)
+    e_h = math.exp(t1 - shift)
+    e_d = math.exp(-shift)
+    e_a = math.exp(t2 - shift)
+    total = e_h + e_d + e_a
+    return e_h / total, e_d / total, e_a / total
+
+
+def _alr_kalman_step(
+    theta: tuple[float, float],
+    cov: tuple[float, float, float, float],
+    probs: tuple[float, float, float],
+    *,
+    dt_min: float,
+    meas_var: float,
+) -> tuple[tuple[float, float], tuple[float, float, float, float]]:
+    """Single 2D ALR predict + radial soft-thresholding deadband Kalman update."""
+    t1, t2 = theta
+    p00, p01, p10, p11 = cov
+    q_dt = _NOWCAST_PROCESS_VAR_PER_MIN * max(0.0, dt_min)
+    pp00, pp01, pp10, pp11 = p00 + q_dt, p01, p10, p11 + q_dt
+    z1, z2 = _alr_from_simplex(probs)
+    nu1, nu2 = z1 - t1, z2 - t2
+    norm = math.hypot(nu1, nu2)
+    if norm <= _NOWCAST_DEADBAND_LOGIT:
+        return (t1, t2), (pp00, pp01, pp10, pp11)
+
+    scale = (norm - _NOWCAST_DEADBAND_LOGIT) / norm
+    ne1, ne2 = scale * nu1, scale * nu2
+    s00, s01, s10, s11 = pp00 + meas_var, pp01, pp10, pp11 + meas_var
+    inv_det = 1.0 / (s00 * s11 - s01 * s10)
+    si00, si01, si10, si11 = (
+        s11 * inv_det,
+        -s01 * inv_det,
+        -s10 * inv_det,
+        s00 * inv_det,
+    )
+    k00 = pp00 * si00 + pp01 * si10
+    k01 = pp00 * si01 + pp01 * si11
+    k10 = pp10 * si00 + pp11 * si10
+    k11 = pp10 * si01 + pp11 * si11
+    new_theta = (t1 + k00 * ne1 + k01 * ne2, t2 + k10 * ne1 + k11 * ne2)
+    np00 = (1.0 - k00) * pp00 - k01 * pp10
+    np01 = (1.0 - k00) * pp01 - k01 * pp11
+    np10 = -k10 * pp00 + (1.0 - k11) * pp10
+    np11 = -k10 * pp01 + (1.0 - k11) * pp11
+    sym = 0.5 * (np01 + np10)
+    return new_theta, (np00, sym, sym, np11)
+
+
+def _kalman_alr_1x2_filter(
+    events: Sequence[tuple[datetime, AnchorTier, tuple[float, float, float]]],
+) -> tuple[
+    tuple[float, float, float],
+    tuple[float, float, float],
+    tuple[int, int, int],
+    tuple[int, int, int],
+]:
+    """2D ALR simplex radial-deadband Kalman filter over sharp 1X2 quotes."""
+    ordered = sorted(events, key=lambda item: (item[0], _SHARP_FAMILY_ORDER[item[1]]))
+    t0, fam0, p0 = ordered[0]
+    theta = _alr_from_simplex(p0)
+    r0 = _NOWCAST_MEAS_VAR[fam0]
+    cov = (r0, 0.0, 0.0, r0)
+    t_prev = t0
+    traj: list[tuple[datetime, tuple[float, float, float]]] = [
+        (t0, _softmax_from_alr(theta))
+    ]
+    fam_stats: dict[AnchorTier, list[tuple[datetime, tuple[float, float, float]]]] = {
+        fam0: [(t0, p0)]
+    }
+
+    for obs, fam, probs in ordered[1:]:
+        theta, cov = _alr_kalman_step(
+            theta,
+            cov,
+            probs,
+            dt_min=(obs - t_prev).total_seconds() / 60.0,
+            meas_var=_NOWCAST_MEAS_VAR[fam],
+        )
+        t_prev = obs
+        traj.append((obs, _softmax_from_alr(theta)))
+        fam_stats.setdefault(fam, []).append((obs, probs))
+
+    t_end, p_end = traj[-1]
+    t_base, p_base = traj[0]
+    for ts, prob_val in traj:
+        if (t_end - ts).total_seconds() >= 900.0:  # noqa: PLR2004
+            t_base, p_base = ts, prob_val
+        else:
+            break
+    elapsed_min = max(15.0, (t_end - t_base).total_seconds() / 60.0)
+    factor = 100.0 * (15.0 / elapsed_min)
+    vels = (
+        (p_end[0] - p_base[0]) * factor,
+        (p_end[1] - p_base[1]) * factor,
+        (p_end[2] - p_base[2]) * factor,
+    )
+
+    sync_pos = [0, 0, 0]
+    sync_neg = [0, 0, 0]
+    for series in fam_stats.values():
+        if len(series) < 2:  # noqa: PLR2004
+            continue
+        for idx in range(3):
+            delta = series[-1][1][idx] - series[0][1][idx]
+            if delta >= _NOWCAST_SYNC_MIN_PP:
+                sync_pos[idx] += 1
+            elif delta <= -_NOWCAST_SYNC_MIN_PP:
+                sync_neg[idx] += 1
+    return (
+        p_end,
+        vels,
+        (sync_pos[0], sync_pos[1], sync_pos[2]),
+        (sync_neg[0], sync_neg[1], sync_neg[2]),
+    )
+
+
 def _kalman_deadband_filter(
     events: Sequence[tuple[datetime, AnchorTier, float]],
 ) -> tuple[float, float, int, int]:
@@ -1309,15 +1485,11 @@ def _collect_sharp_1x2_events(
     window_start: datetime,
     cutoff: datetime,
 ) -> tuple[
-    list[tuple[datetime, AnchorTier, float]],
-    list[tuple[datetime, AnchorTier, float]],
-    list[tuple[datetime, AnchorTier, float]],
+    list[tuple[datetime, AnchorTier, tuple[float, float, float]]],
     int,
 ]:
     filtered_future = 0
-    ev_h: list[tuple[datetime, AnchorTier, float]] = []
-    ev_d: list[tuple[datetime, AnchorTier, float]] = []
-    ev_a: list[tuple[datetime, AnchorTier, float]] = []
+    events: list[tuple[datetime, AnchorTier, tuple[float, float, float]]] = []
     for q in quotes:
         obs = _require_aware_utc(q.observed_at, "Book1X2Quote.observed_at")
         if obs > cutoff:
@@ -1336,10 +1508,8 @@ def _collect_sharp_1x2_events(
             continue
         tier, _ = classified
         probs = shin_implied((q.home_odds, q.draw_odds, q.away_odds))
-        ev_h.append((obs, tier, probs[0]))
-        ev_d.append((obs, tier, probs[1]))
-        ev_a.append((obs, tier, probs[2]))
-    return ev_h, ev_d, ev_a, filtered_future
+        events.append((obs, tier, (probs[0], probs[1], probs[2])))
+    return events, filtered_future
 
 
 def _collect_sharp_line_events(
@@ -1399,28 +1569,26 @@ def run_sharp_nowcaster(
         raise ValueError(f"window_minutes 必须为正有限数: {window_minutes}")
     window_start = cut_utc - timedelta(minutes=window_minutes)
 
-    ev_h, ev_d, ev_a, f_1x2 = _collect_sharp_1x2_events(
-        quotes_1x2, window_start, cut_utc
-    )
+    ev_1x2, f_1x2 = _collect_sharp_1x2_events(quotes_1x2, window_start, cut_utc)
     ev_ah, f_ah = _collect_sharp_line_events(quotes_ah, window_start, cut_utc)
     ev_ou, f_ou = _collect_sharp_line_events(quotes_ou, window_start, cut_utc)
 
-    active_set = {item[1] for item in (*ev_h, *ev_ah, *ev_ou)}
+    active_set = {item[1] for item in (*ev_1x2, *ev_ah, *ev_ou)}
     active_families = tuple(sorted(active_set, key=lambda t: _SHARP_FAMILY_ORDER[t]))
     velocities: dict[str, float] = {}
     sync_by_channel: list[tuple[float, int, int]] = []
 
     latent_1x2: dict[str, float] | None = None
-    if ev_h:
-        raw_h, vh, ph, nh = _kalman_deadband_filter(ev_h)
-        raw_d, vd, pd, nd = _kalman_deadband_filter(ev_d)
-        raw_a, va, pa, na = _kalman_deadband_filter(ev_a)
-        total = raw_h + raw_d + raw_a
-        latent_1x2 = {"h": raw_h / total, "d": raw_d / total, "a": raw_a / total}
-        velocities["1x2_h"] = round(vh, 6)
-        velocities["1x2_d"] = round(vd, 6)
-        velocities["1x2_a"] = round(va, 6)
-        sync_by_channel.extend([(vh, ph, nh), (vd, pd, nd), (va, pa, na)])
+    if ev_1x2:
+        p_end_1x2, vels_1x2, sync_pos_1x2, sync_neg_1x2 = _kalman_alr_1x2_filter(ev_1x2)
+        latent_1x2 = {"h": p_end_1x2[0], "d": p_end_1x2[1], "a": p_end_1x2[2]}
+        velocities["1x2_h"] = vels_1x2[0]
+        velocities["1x2_d"] = vels_1x2[1]
+        velocities["1x2_a"] = vels_1x2[2]
+        for idx in range(3):
+            sync_by_channel.append(
+                (vels_1x2[idx], sync_pos_1x2[idx], sync_neg_1x2[idx])
+            )
 
     latent_ah: float | None = None
     if ev_ah:
@@ -1620,8 +1788,11 @@ def solve_pricing_kernel(
         overdispersion=kappa_final,
         size=MATRIX_SIZE,
     )
-    alpha_ht, ht_source = _invert_alpha_ht(
+    alpha_ht_home, alpha_ht_away, ht_source = _invert_alpha_ht(
         lam_h, lam_a, c_ht_ah, c_ht_ou, bundle.prior_alpha_ht
+    )
+    alpha_ht = (alpha_ht_home * lam_h + alpha_ht_away * lam_a) / max(
+        _EPS, lam_h + lam_a
     )
     dims = tuple(
         d
@@ -1683,6 +1854,8 @@ def solve_pricing_kernel(
         tau=round(lam_h + lam_a, 6),
         rho=round(rho_final, 6),
         alpha_ht=round(alpha_ht, 6),
+        alpha_ht_home=round(alpha_ht_home, 6),
+        alpha_ht_away=round(alpha_ht_away, 6),
         ht_source=ht_source,
         lam_home=round(lam_h, 6),
         lam_away=round(lam_a, 6),

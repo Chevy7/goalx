@@ -55,7 +55,11 @@ from loguru import logger
 from goalx_backend.config import Settings
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import srct
-from goalx_backend.rate_limit import default_limiter, srct_priority_bucket
+from goalx_backend.rate_limit import (
+    PriorityTokenBucket,
+    default_limiter,
+    srct_priority_bucket,
+)
 
 # 夜班窗口（spec story 3）：家宽低峰 01:00-08:00（本机墙钟，不跨午夜）
 NIGHT_WINDOW: tuple[dt_time, dt_time] = (dt_time(1, 0), dt_time(8, 0))
@@ -419,6 +423,8 @@ class SrctNightSummary:
     parse_failed_count: int = 0
     failed_count: int = 0
     budget_cap: int = srct.NIGHT_REQUEST_CAP
+    apac_sids_seen: int = 0
+    apac_raw_new: int = 0
     failed: dict[str, str] = field(default_factory=dict)
 
     def to_row(self) -> dict[str, object]:
@@ -464,6 +470,7 @@ def _refresh_trailing_days(  # noqa: PLR0913 接缝与 collect_day 同集（防�
     jitter: tuple[float, float] | None,
     sleeper: Callable[[float], None],
     rng: random.Random | None,
+    priority_bucket: PriorityTokenBucket | None = None,
 ) -> bool:
     """
     尾随重收（票 14 #7）：近 ``TRAILING_REFRESH_DAYS`` 日日页强制重抓。
@@ -492,9 +499,7 @@ def _refresh_trailing_days(  # noqa: PLR0913 接缝与 collect_day 同集（防�
                 budget=budget,
                 depth=srct.DEPTH_FULL,
                 refresh_day_page=True,
-                priority_bucket=(
-                    srct_priority_bucket() if sleeper is time.sleep else None
-                ),
+                priority_bucket=priority_bucket,
             )
         except srct.SrctContentError:
             logger.info("srct night 重收 {}: 页未归档，跳过（不记 not_found）", day)
@@ -516,6 +521,106 @@ def _refresh_trailing_days(  # noqa: PLR0913 接缝与 collect_day 同集（防�
     return True
 
 
+def _run_day_tasks(  # noqa: PLR0913 夜班逐日编排共享上下文
+    day_tasks: list[tuple[str, str]],
+    *,
+    store: CorpusStore,
+    settings: Settings,
+    client: httpx.Client,
+    clock: Callable[[], datetime],
+    window: tuple[dt_time, dt_time] | None,
+    windows: dict[str, SeasonWindow],
+    depths: dict[str, str],
+    probe_months: dict[str, set[str]],
+    summary: SrctNightSummary,
+    budget: srct.NightBudget,
+    request_cap: int,
+    limiter: MovingWindowRateLimiter,
+    jitter: tuple[float, float] | None,
+    sleep_fn: Callable[[float], None],
+    rng: random.Random | None,
+    priority_bucket: PriorityTokenBucket | None,
+) -> bool:
+    """推进一批 ``(season, day)`` 日页任务；返回 ``True`` 表示因停机信号提前终止。"""
+    for season, day in day_tasks:
+        # 逐日复判窗口：长夜（退避封顶 60s ×N）越 08:00 当场收手
+        if window is not None and not _in_window(clock(), window):
+            summary.stop_reason = "window_closed"
+            return True
+        depth, probing = _resolve_depth(
+            season, day, windows, depths, probe_months.get(season, set())
+        )
+        summary.dates_attempted += 1
+        try:
+            stats = srct.collect_day(
+                store,
+                settings,
+                client,
+                date=day,
+                jitter=jitter,
+                sleeper=sleep_fn,
+                rng=rng,
+                rate_limiter=limiter,
+                budget=budget,
+                depth=depth,
+                priority_bucket=priority_bucket,
+            )
+        except srct.SrctContentError as exc:
+            store.set_day_status(day, "not_found")
+            summary.dates_not_found += 1
+            logger.warning("srct night {}: 日页伪 200，记 not_found（{}）", day, exc)
+            try:
+                budget.note(True)  # 伪 200 = 失败事件（软封锁形态不许绕开熔断）
+            except srct.NightStop as stop:
+                summary.stop_reason = stop.reason
+                return True
+            continue
+        except httpx.HTTPError as exc:
+            summary.failed[f"{day}:day_page"] = str(exc)[:120]
+            try:
+                budget.note(True)  # 日页级失败同样计入连败
+            except srct.NightStop as stop:
+                summary.stop_reason = stop.reason
+                return True  # 熔断也落摘要留痕
+            continue
+        _absorb(summary, stats)
+        if probing:
+            _record_probe(
+                store,
+                depths,
+                season,
+                day,
+                windows[season],
+                probe_months.setdefault(season, set()),
+                stats,
+            )
+        if stats.stopped is not None:
+            summary.stop_reason = stats.stopped
+            return True
+        store.set_day_status(day, "done")
+        # 完成账（留案票 01③）：仅零失败记账——部分传输失败日（stats.failed
+        # 非空但未触发熔断）不记，次夜 has() 扫描自愈重开（真缺口不丢）。
+        # 按当日采集深度的探缺集指纹记账：全深日证全探缺集齐，浅深日只证
+        # 浅端点齐——老季日后升深，全探缺集指纹下无账即自动重开
+        if not stats.failed:
+            store.set_srct_deep_day(
+                day,
+                _ledger_fp(
+                    depth, include_legacy_detail=settings.srct_fetch_legacy_detail
+                ),
+            )
+        summary.dates_done += 1
+        logger.info(
+            "srct night {} {}: +{} raw / {} req（{} 剩余预算）",
+            season,
+            day,
+            stats.raw_new,
+            stats.requests,
+            request_cap - budget.requests,
+        )
+    return False
+
+
 def run_night(  # noqa: PLR0912, PLR0913, PLR0915, C901 接缝与逐日编排分支随护栏/分层累加
     store: CorpusStore,
     settings: Settings,
@@ -531,6 +636,8 @@ def run_night(  # noqa: PLR0912, PLR0913, PLR0915, C901 接缝与逐日编排分
     sleeper: Callable[[float], None] | None = None,
     rng: random.Random | None = None,
     jc_phase: bool = True,
+    apac_lookback_days: int = srct.APAC_POSTMATCH_LOOKBACK_DAYS,
+    priority_bucket: PriorityTokenBucket | None = None,
 ) -> SrctNightSummary:
     """
     推进一夜 Phase1：pending 清单逐日 collect_day 至预算/熔断/清单尽。
@@ -540,6 +647,11 @@ def run_night(  # noqa: PLR0912, PLR0913, PLR0915, C901 接缝与逐日编排分
     """
     clock = now_fn if now_fn is not None else datetime.now
     sleep_fn = sleeper if sleeper is not None else time.sleep
+    effective_bucket = (
+        priority_bucket
+        if priority_bucket is not None
+        else (srct_priority_bucket() if sleep_fn is time.sleep else None)
+    )
     scoped_seasons = PHASE1_SEASONS if seasons is None else seasons
     started = clock()
     summary = SrctNightSummary(
@@ -607,88 +719,101 @@ def run_night(  # noqa: PLR0912, PLR0913, PLR0915, C901 接缝与逐日编排分
         jitter=jitter,
         sleeper=sleep_fn,
         rng=rng,
+        priority_bucket=effective_bucket,
     )
-    for season, day in tasks:
-        # 逐日复判窗口：长夜（退避封顶 60s ×N）越 08:00 当场收手
-        if window is not None and not _in_window(clock(), window):
-            summary.stop_reason = "window_closed"
-            stopped = True
-            break
-        depth, probing = _resolve_depth(
-            season, day, windows, depths, probe_months.get(season, set())
+    in_window_tasks = [
+        item
+        for item in tasks
+        if srct.is_within_apac_lookback(
+            item[1], today=run_today, lookback_days=apac_lookback_days
         )
-        summary.dates_attempted += 1
-        try:
-            stats = srct.collect_day(
-                store,
-                settings,
-                client,
-                date=day,
-                jitter=jitter,
-                sleeper=sleep_fn,
-                rng=rng,
-                rate_limiter=limiter,
-                budget=budget,
-                depth=depth,
-                priority_bucket=(
-                    srct_priority_bucket() if sleep_fn is time.sleep else None
-                ),
+    ]
+    older_tasks = [
+        item
+        for item in tasks
+        if not srct.is_within_apac_lookback(
+            item[1], today=run_today, lookback_days=apac_lookback_days
+        )
+    ]
+    if not stopped and in_window_tasks:
+        stopped = _run_day_tasks(
+            in_window_tasks,
+            store=store,
+            settings=settings,
+            client=client,
+            clock=clock,
+            window=window,
+            windows=windows,
+            depths=depths,
+            probe_months=probe_months,
+            summary=summary,
+            budget=budget,
+            request_cap=request_cap,
+            limiter=limiter,
+            jitter=jitter,
+            sleep_fn=sleep_fn,
+            rng=rng,
+            priority_bucket=effective_bucket,
+        )
+    # 亚太早场五赛事 120 天近窗赛后两页补采（Ticket 07 / Ex-R7）：在近窗日页
+    # 归档就绪后、十年陈旧回填前，以同一 NightBudget 与 30/min PriorityTokenBucket
+    # 补齐近窗亚太完场 match_stats + match_analysis 原件（欧洲分母零改动）。
+    if not stopped and apac_lookback_days > 0:
+        apac_stats = srct.collect_apac_postmatch_window(
+            store,
+            settings,
+            client,
+            today=run_today,
+            lookback_days=apac_lookback_days,
+            jitter=jitter,
+            sleeper=sleep_fn,
+            rng=rng,
+            rate_limiter=limiter,
+            budget=budget,
+            priority_bucket=effective_bucket,
+            should_stop=(
+                None
+                if window is None
+                else (lambda: None if _in_window(clock(), window) else "window_closed")
+            ),
+        )
+        summary.apac_sids_seen += apac_stats.sids_seen
+        summary.apac_raw_new += apac_stats.raw_new
+        summary.raw_new += apac_stats.raw_new
+        summary.parse_failed_count += len(apac_stats.parse_failed)
+        summary.failed.update(apac_stats.failed)
+        if apac_stats.requests or apac_stats.raw_new or apac_stats.failed:
+            logger.info(
+                "srct night {}: apac 近 {}d 补采——{} sid/+{} raw/{} req（{} 剩余预算）",
+                summary.night_date,
+                apac_lookback_days,
+                apac_stats.sids_seen,
+                apac_stats.raw_new,
+                apac_stats.requests,
+                request_cap - budget.requests,
             )
-        except srct.SrctContentError as exc:
-            store.set_day_status(day, "not_found")
-            summary.dates_not_found += 1
-            logger.warning("srct night {}: 日页伪 200，记 not_found（{}）", day, exc)
-            try:
-                budget.note(True)  # 伪 200 = 失败事件（软封锁形态不许绕开熔断）
-            except srct.NightStop as stop:
-                summary.stop_reason = stop.reason
-                stopped = True
-                break
-            continue
-        except httpx.HTTPError as exc:
-            summary.failed[f"{day}:day_page"] = str(exc)[:120]
-            try:
-                budget.note(True)  # 日页级失败同样计入连败
-            except srct.NightStop as stop:
-                summary.stop_reason = stop.reason
-                stopped = True
-                break  # 熔断也落摘要留痕
-            continue
-        _absorb(summary, stats)
-        if probing:
-            _record_probe(
-                store,
-                depths,
-                season,
-                day,
-                windows[season],
-                probe_months.setdefault(season, set()),
-                stats,
-            )
-        if stats.stopped is not None:
-            summary.stop_reason = stats.stopped
+        if apac_stats.stopped is not None:
+            summary.stop_reason = apac_stats.stopped
             stopped = True
-            break
-        store.set_day_status(day, "done")
-        # 完成账（留案票 01③）：仅零失败记账——部分传输失败日（stats.failed
-        # 非空但未触发熔断）不记，次夜 has() 扫描自愈重开（真缺口不丢）。
-        # 按当日采集深度的探缺集指纹记账：全深日证全探缺集齐，浅深日只证
-        # 浅端点齐——老季日后升深，全探缺集指纹下无账即自动重开
-        if not stats.failed:
-            store.set_srct_deep_day(
-                day,
-                _ledger_fp(
-                    depth, include_legacy_detail=settings.srct_fetch_legacy_detail
-                ),
-            )
-        summary.dates_done += 1
-        logger.info(
-            "srct night {} {}: +{} raw / {} req（{} 剩余预算）",
-            season,
-            day,
-            stats.raw_new,
-            stats.requests,
-            request_cap - budget.requests,
+    if not stopped and older_tasks:
+        stopped = _run_day_tasks(
+            older_tasks,
+            store=store,
+            settings=settings,
+            client=client,
+            clock=clock,
+            window=window,
+            windows=windows,
+            depths=depths,
+            probe_months=probe_months,
+            summary=summary,
+            budget=budget,
+            request_cap=request_cap,
+            limiter=limiter,
+            jitter=jitter,
+            sleep_fn=sleep_fn,
+            rng=rng,
+            priority_bucket=effective_bucket,
         )
     if not stopped:
         summary.stop_reason = "completed"

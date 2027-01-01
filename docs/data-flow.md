@@ -2,7 +2,7 @@
 
 > 从"外部世界"到"页面上的数字"的完整路径：源 → 采集器 → 表 → 调度 → 消费端。
 > 表结构与领域模型见 [db-and-domains.md](./db-and-domains.md)；术语见根 [CONTEXT.md](../CONTEXT.md)。
-> 调度时刻表 = `schedules.py` 组合任务 + `datasets.py` 注册表任务（19 deployment 服务，Asia/Shanghai；全量 21 项含 2 项停用，详见 [RUNBOOK](RUNBOOK.md) §2）。
+> 调度时刻表 = `schedules.py` 组合任务（13 项，10 启用 / 3 停排）+ `datasets.py` 注册表任务（35 项，23 启用 / 12 停排或已并入早间 DAG），共 **48 项任务 / 33 项默认启用 / 15 项停排或退役**（Asia/Shanghai，详见 [RUNBOOK](RUNBOOK.md) §2）。
 
 ## 总图
 
@@ -10,105 +10,111 @@
 flowchart LR
     subgraph 外部源
         SP[体彩官方 竞彩/赛果/彩池]
-        SRCT[源T 语料链\n书商赔率轨迹/赛果/xG/阵容\nraw→silver→gold]
-        FD[football-data 历史]
-        US[Understat xG / Clubelo Elo]
-        GA[卫报新闻]
+        SRCT[源T 语料链\n书商赔率轨迹/赛果/xG/阵容/深度\nraw→silver→gold]
+        PP[PropLine Pinnacle\n1X2/AH/OU 独立哨兵]
+        PM[Polymarket / FotMob / Open-Meteo\n只读公开辅助源]
+        FD[football-data / TM 教练]
         IN[情报源 伤停/内部推导]
         GLM[GLM 智谱]
     end
 
-    subgraph 采集与生成["采集与生成（llm / data.ingest / modelling）"]
-        C1[jingcai 快照解析]
-        C2[ srct 夜间批量回填/当期采集\n/增量物化/gold]
-        C3[fdhist/understat/clubelo 导入]
-        C4[彩池同步 官方化]
-        C5[赛果同步 uniform]
+    subgraph 采集与物化["采集与物化（data.ingest / tasks 子包）"]
+        C1[jingcai 快照解析\n10/19 + 12:30/16:30/21:00]
+        C2[srct 夜班/当期班/临停售快车道\n08:05 六段顺序物化 DAG]
+        C3[propline 1X2+AH+OU\n900/日免费预算护栏]
+        C4[polymarket 只读 HTTP/WS\nfotmob / weather 无锁分片]
+        C5[fdhist / 彩池 / 赛果 uniform]
         C6[情报采集]
-        SC[scout 三项概率]
-        GA2[gate JS + analyst 复核]
-        FU[LEAP 融合]
-        DC[DC 模型 Forecast]
+        DC[DC 模型 / PricingKernel]
     end
 
-    subgraph SQLite["data/goalx.db + ~/goalx-data 语料树"]
-        T1[fixtures/match_codes/odds_snapshots/…]
-        T2[hist_matches/xG/Elo]
-        T3[pool_*]
-        T4[intel_observations]
-        T5[forecasts ml/llm/fused]
-        T6[draw_results]
-        T7[bets/slips/settlements/bankroll]
+    subgraph Storage["五域三库 v2 + ~/goalx-data 语料树"]
+        T1[workstation.sqlite RPO=0\n44 表 含内容寻址 BetLeg/时间线]
+        T2[reference.sqlite RPO=0\n29 表]
+        T3[catalog.sqlite 可重建\n82 表 含 player_impact]
+        T4[lake/ 无锁 DuckDB Parquet\nfirst_materialized_at + 月度铜层分片]
+        T5[runtime/ 心跳与锁]
     end
 
     subgraph 消费端
         API[FastAPI /api/v1]
-        UI[React 工作台]
+        UI[React Workstation v4]
         AG[AG-UI 追问]
-        EV[评测协议/验证页]
+        EV[评测/影子回放/三轴哨兵]
     end
 
-    SP --> C1 & C4 & C5
+    SP --> C1 & C5
     SRCT --> C2
-    FD & US --> C3
-    GA --> C2
-    C1 & C2 & C3 --> T1 & T2
-    C4 --> T3
-    C5 --> T6
-    IN --> C6 --> T4
-    T4 --> SC --> GA2 --> FU
-    T2 --> DC --> T5
-    FU --> T5
-    T1 --> UI
-    T6 --> T7
-    T1 & T3 & T4 & T5 & T6 & T7 --> API --> UI
-    T4 & T5 --> AG --> GLM
-    T5 & T6 & T7 --> EV
+    PP --> C3
+    PM --> C4
+    FD --> C5
+    IN --> C6
+    C1 & C2 & C3 & C4 & C5 & C6 --> T1 & T2 & T3 & T4
+    T1 & T2 & T3 & T4 --> DC
+    T1 & T2 & T3 & T4 & T5 --> API --> UI
+    T3 & T4 --> AG --> GLM
+    T1 & T2 & T3 & T4 --> EV
 ```
 
-## 逐源明细（2026-11-06 现状）
+## 逐源与注册表状态矩阵（现役 / 停排 / 退役）
 
-| # | 源 | 接口/页面 | 采集器 | 落点 | 幂等方式 | 失败语义 |
+### 外部数据源明细
+
+| # | 源 | 接口/页面 | 采集器 | 落点 | 调度状态 | 失败语义 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | sporttery 官方 | 竞彩在售 JSON（五玩法）+ calculator | `data/ingest/sporttery.py` | fixtures/match_codes/odds_snapshots(purpose=live)/sale_statuses + quote_observations | 观测 raw_sha256 + 业务唯一键 | 解析失败抛错（daily-capture 红） |
-| 2 | 官方 uniform 族 | 赛果/彩池开奖 | `data/ingest/results.py` | draw_results(+revisions)/draw_sync_runs | 业务键 upsert；更正走 revision 留痕 | pending_manual 人工清单 |
-| 3 | **源T 六端点**（语料主链） | 轨迹/赛果/xG/阵容页 | `data/ingest/srct_*` + CorpusStore | `~/goalx-data/` raw→silver→gold；运行面只读桥（欧赔共识、CLV 收盘锚 cid177、今日页 EU 面） | 夜间台账 sha 索引 + 快照键幂等 + remat 水位 | 熔断/断点续传；护栏命中全量兜底 |
-| 4 | 体彩官方（传统足彩） | 期次页 | `data/ingest/zucai.py`（2026-09 起官方源） | pool_periods/pool_matches/pool_sync_runs | 期次+对阵唯一键 | 502/告警 |
-| 5 | football-data.co.uk | CSV（五大+N1，5 季+） | `data/ingest/fdhist.py` | hist_matches | 导入幂等 | 单文件失败跳过并计数 |
-| 6 | Understat / Clubelo | xG / Elo 页 | `data/ingest/understat.py` 等 | understat_matches / elo_ratings | match_id upsert / (club,valid_from) 区间 | 跳过计数 |
-| 7 | 卫报 open platform | 新闻 JSON | `data/ingest/guardian.py` | 语料树（football 段） | 断点续跑 | 500/日预算尽停 |
-| 8 | 情报源 | 内部推导 + 伤停页 | `llm/collect.py` 等 | intel_observations | (fixture,collector,raw_hash) 唯一 | 单源故障不阻塞其余源 |
-| 9 | GLM（智谱） | OpenAI 兼容端面 | `llm/client.py` + scout/gate/fusion/ask | forecasts(track=llm/fused) + cost_ledger | (fixture,track,content_hash) 幂等 | 熔断三级 60/80/95% |
-| 10 | 人工 | UI 录入（开奖/真金出入金/复核/盲评） | API 端点 | draw_results(+revisions)/bankroll_events/review_items/blind_reviews | 业务唯一键；更正必留痕；意图指纹防重（v41） | 服务器校验唯一权威 |
-| 11 | ~~The Odds API~~ | 已停用备用（2026-09-25：国际赔率全走源T） | — | 历史行 `odds_api:%` 只读 | — | 任务不服务 |
-| 12 | ~~源B 欧指/PropLine~~ | 已停用备用（2026-09-26 终局） | — | 历史语料留档 | — | 任务不服务 |
+| 1 | sporttery 官方 | 竞彩在售 JSON（五玩法）+ calculator | `data/ingest/sporttery.py` | `fixtures`/`odds_snapshots`/`sale_statuses` + `quote_observations` | **现役**（`10:00/19:00` + `12:30/16:30/21:00` + `*/5` 密集锚） | 解析失败抛错，保留原文引用 |
+| 2 | 官方 uniform 族 | 赛果/开奖 | `data/ingest/results.py` | `draw_results`(+revisions) / `draw_sync_runs` | **现役**（`*/30 0-5,18-23` + `08:00` 早扫 + `08:30` 日终审计） | `pending_manual` 人工清单 |
+| 3 | **源T 六端点**（语料主链） | 轨迹/赛果/xG/阵容/深度页 | `data/ingest/srct_*` + CorpusStore | `lake/` `raw/` + `bronze/`（流式自愈）→ `silver/`（`first_materialized_at` + 独立 `endogenous_match_features`）→ `gold/` + `catalog.srct_player_impact` | **现役**（`01:00` 夜班含亚太五赛事 `120d` 赛后 `match_stats + match_analysis` 补采、`*/15` 当期班、`5,10,20,25,35,40,50,55 * * * *` 非整刻错峰三市场快车道、`08:05` 六段 DAG、`13:15` 午间对账、`Mon 08:05` tenure） | `PriorityTokenBucket` `30/min` 硬顶与 `NightBudget` 护栏；让位记 `deferred` |
+| 4 | 体彩官方（传统足彩） | 期次页 | `data/ingest/zucai.py` | `pool_periods`/`pool_matches`/`pool_sync_runs` | **现役**（`10:20/16:20/22:20`） | 502/告警 |
+| 5 | **PropLine Pinnacle** | `h2h` + `spreads` + `totals`（`1X2/AH/OU`） | `data/ingest/propline.py` | `quote_observations` + 三轴哨兵报告 | **现役**（`:02/:32` 抓拍 + 周一 `08:50` 三轴周报） | `900/日` 预算护栏与 `X-Daily-Remaining <= 20` 停步；源T 缺失或盘中陈旧超龄断流时经归档原文 SHA-256 重验切换 `DiagnosticMarketReference` 灰阶参考（主估值保持 `Unpriced`） |
+| 6 | Polymarket 公开盘口 | Gamma/CLOB 只读 GET & WS | `data/ingest/polymarket.py` | `lake/` `polymarket_markets`/`orderbooks`/`trades` 分片（纯回放/VWAP 在 `evaluation/polymarket_replay.py`） | **现役**（`*/15` 无锁写分片） | 语义锁隔离非 `90m_3way`；零私钥零写请求 |
+| 7 | FotMob | 预测首发/伤停/xG | `data/ingest/fotmob.py` | `lake/` 分片（无锁内存视图桥读取） | **现役**（`11:25/17:25/21:25`） | 单场失败跳过并计数 |
+| 8 | Open-Meteo | 赛前球场气象 | `data/ingest/weather.py` | `lake/` 分片（无锁内存视图桥读取） | **现役**（`11:20/17:20/21:20`） | 单场失败跳过并计数 |
+| 9 | football-data.co.uk | CSV（五大+N1） | `data/ingest/fdhist.py` | `hist_matches` | **现役**（周一 `06:10` `weekly-refresh`） | 单文件失败跳过并计数 |
+| 10 | Transfermarkt 教练 | 教练任期页 | `data/ingest/tm_coach.py` | `catalog` 教练表 | **现役**（周一 `03:20`） | 失败留账不阻塞主链 |
+| 11 | 情报源 | 内部推导 + 伤停页 | `llm/collect.py` 等 | `intel_observations` | **现役**（`10:40/22:40`） | 单源故障不阻塞其余源 |
+| 12 | GLM（智谱） | OpenAI 兼容端面 | `llm/client.py` + ask/report | `forecasts`(llm/fused) + `cost_ledger` | **现役**（按需追问；`weekly-agent` 停排） | 熔断三级 60/80/95% |
+| 13 | 人工录入 | UI/API（开奖/真金/复核/裁决） | API 端点 | `draw_results`/`bankroll_events`/`jc_identity_adjudications` | **现役** | 服务器校验唯一权威 |
+| 14 | 卫报 open platform | 新闻 JSON | `data/ingest/guardian.py` | 语料树（football 段） | **停排**（`guardian-sync` `resume=False`） | 按需手工触发 |
+| 15 | Understat | xG 页 | `data/ingest/understat.py` | `understat_matches` | **停排**（`understat-sync` `resume=False`） | 按需手工触发 |
+| 16 | Clubelo | Elo 页 | `data/ingest/clubelo.py` | `elo_ratings` | **停排**（`clubelo-sync` `resume=False`，上游不可达） | 接口恢复后重开 |
+| 17 | The Odds API | 旧欧赔聚合 | — | 历史行 `odds_api:%` 只读 | **退役**（`eu-odds-closing` `resume=False`） | 任务不服务 |
+| 18 | 源B 欧指 | 旧欧指变化 | — | 历史语料留档 | **退役**（`srcb-collect` `resume=False`） | 任务不服务 |
 
-## 临场数据与决策时点
+### 注册表其余内部作业状态（`datasets.py` `DATASETS`，共 35 项：23 现役 / 12 停排）
 
-单进程内嵌 APScheduler，时区为上海。由 `schedules.build_jobs()` 装配，默认启用项见 `schedules.select_jobs()`。下列规则适用于已记录逐拍凭证的数据。更早的历史快照只用于历史基准。
+- **现役（23）**：`pool-snapshot`、`srct-night`、`official-reconcile`、`tm-coach-sync`、`odds-anchor-dense`、`track2-snapshots`、`intel-collect`、`srct-shift`、`srct-pre-salestop-fastlane`、`identity-reconcile`（`13:15` 午拍）、`srct-tenure-sync`、`jc-silver-rebuild`、`anchor-sentinel-capture`、`anchor-sentinel-weekly`、`h8-drift-weekly`、`lottery-ann-weekly`、`quarterly-sweep`、`monthly-read`、`shadow-retrain`、`core-backup`（`23:45`）、`polymarket-shadow`、`fotmob-sync`、`weather-sync`。
+- **已并入 `08:05` `morning-materialize` DAG（单独 Cron 停排，5）**：`srct-remat`（`5 8 * * *`）、`srct-deep-silver`（`5 8 * * *`）、`player-impact-remat`（`5 8 * * *`）、`gold-rebuild`（`5 8 * * *`）、`identity-observe`（`50 8 * * *`），统一由 `morning-materialize` 顺序编排并与 `身份日账` `REQUIRED_RUNS` 计划拍对齐；午间 `13:15` `identity-reconcile` 通过 `catchup_after=('morning-materialize', 'srct-remat', 'srct-deep-silver')` 保证睡眠唤醒拓扑顺序。
+- **停排或退役（7）**：`guardian-sync`、`understat-sync`、`clubelo-sync`、`srcb-collect`、`eu-odds-closing`、`scout-line`、`weekly-agent`。
+- 组合任务另有 3 项默认停排：`auto-paper-day`、`auto-paper-evening`、`stack-watchdog`（已由外置三联看门狗替代）。
+
+## 临场数据、双时态水位与决策时点
+
+单进程内嵌 `APScheduler 3.11`，时区 `Asia/Shanghai`。由 `schedules.build_jobs()` 装配，默认启用项见 `schedules.select_jobs()`。
+
+- **双时态银层防穿越**：银层赔率变价事件与深度比赛统计新增不可回退的 `first_materialized_at`（UTC ISO-8601）；增量重写保留旧记录首次物化时刻，支持 `observed_at <= T AND first_materialized_at <= T` 双时态过滤；历史缺失分区显式映射为 `None`，不伪造倒填。
+- **铜层按月分片与流式自愈**：当前高频辅助源（`polymarket`、`fotmob`、`weather`）默认启用按抓取 UTC 月份 `YYYY-MM` 滚动分片，`jc` 与 `srct` 保持存量单文件；读取器与零网络流式自愈器（`heal_corrupt_bronze`）透明串联「存量单文件 → 按月排序分片序列」，损坏时仅按分片隔离至 `quarantine/` 并从本地 `raw/` 补齐缺行。同进程构建全程保持 `attach_sqlite=False` 单 `libsqlite3` 隔离。
+- **无锁并发读写**：`polymarket-shadow`、`fotmob-sync`、`weather-sync` 追加分片后不再无锁重建磁盘持久化分析库；读写统一经由 `corpus_duckdb` 无锁内存 Parquet 视图桥。
+- **亚太早场 `120d` 赛后补采与独立内生特征视图**：欧洲 15 项 `CorpusScope`、`LEAGUE_TO_FD` 11 联赛对账门与 `bronze/srct/day_page` 保持零变动；夜班 `srct-night`（`--apac-lookback-days 120`）对亚太早场五赛事（日职联、日职乙、韩K联、澳超、亚冠精英）滚动 `120` 天近窗及日常新完场仅经 `30/min` `PriorityTokenBucket` 与 `NightBudget` 补采 `match_stats + match_analysis` 原件落入 `raw/`（`0` 次历史赔率页请求），激活次晨 `90d` 球员冲击基线，并独立物化 `endogenous_match_features` 银层视图（不改动 `gold_features_v5` Schema）。
 
 | 读面 | 使用条件 | 缺失处理 |
 | --- | --- | --- |
 | 体彩菜单 | 同一次完整回应、同一场次和开球版本，收到和发布均不晚于决策。核对编号、双方、玩法开关、价格、串关公式及有效停售 | 同一时刻冲突、撤下、缺玩法或过期均停用。保留原文引用 |
-| 源 T 决策页 | 每个比赛版本、截止时刻、市场分别调度。请求、收到、发布、确认链可核验。按整页取当前 1X2、AH、OU 各档 | 30 分钟以外的收件失效。新页撤盘不沿用旧价。同书跨通道不增加书商数 |
-| PropLine 哨兵 | 双方独立名称、方向和开球一致，人工签认有效，三向来自同一版本，整场和内容组都未被隔离 | 当前签认、后补原件和收盘复核分开。错绑和已隔离的内容组在重建换号后仍挡住 |
-| 固定锚 | `jc_official` 与 `eu_consensus` 各存原始证据。评分锁定同一业务日、场次、锚标签和截止时刻 | 单侧缺失只报该侧缺口。重试不将晚到页配入早拍，历史记录仍按来源独立重放 |
-
-官方报价的源端变更、收到、发布、决策和实际受理分别记录。当前策略 `strict_change_5m` 保留原变价时限。整页再确认 `confirmed_menu_5m` 仅作对照。两者都须验证出票条件和实际时效。重收相同内容不改变源端时间。没有受理凭证时，纸面结果无法证明成交容量。
-
-研究按 A（当时可读）、B（仅源时钟）、C（截止后基准）、D（隔离）分列。机会日历保留缺数和无下注日。按身份、取得尖锐价、截止前可读、官方在售、整票准入逐层计数。运维矩阵展示赛程窗口的分项覆盖，不能把几列百分比相乘估算整票数。
+| 源 T 决策页 | 每个比赛版本、截止时刻、市场分别调度；临 `SaleStop` `60m` 内由非整刻错峰（`5,10,20,25,35,40,50,55 * * * *`）`srct-pre-salestop-fastlane` 对 `1x2/ah/ou` 三市场任一缺失或陈旧 `≥ 4m` 的场次以 `PRIORITY_LIVE`（全局 `30/min`）加速 | 30 分钟以外的收件失效。新页撤盘不沿用旧价。同书跨通道不增加书商数 |
+| PropLine 三轴哨兵 | 双方独立名称、方向和开球一致，人工签认有效，`1X2/AH/OU` 同拍同版本，归档原文 SHA-256 与签认签名核验通过，整场和内容组均未被隔离 | 源 T 缺失或盘中陈旧超龄断流时主定价核 Fail-Closed 保持 `Unpriced`，仅作 `DiagnosticMarketReference` 灰阶只读参考（`outage_alert=True`） |
+| 固定锚 | `jc_official`（`12:30/16:30/21:00`）与 `eu_consensus` 各存原始证据；基准冻结 `12:33/16:33/21:03` 落盘 | 单侧缺失只报该侧缺口；重试不将晚到页配入早拍 |
 
 ## 消费端
 
-- **API/UI**（contracts/openapi/v1.json 契约先行）：今日/总览页（六桶归因）、场次页/研究页（报价证据+三轨证据链）、彩池页（份额/EV+证据卡）、投注/历史/验证/资金页、复核页（队列+盲评）。
-- **AG-UI 追问**（`POST /fixtures/{id}/ask`）：prompt 只注入该场 intel_observations，流式 SSE 回答；无情报不调模型（零成本）；usage 记 cost_ledger(ask)。
+- **API/UI**（`contracts/openapi/v1.json` 契约先行）：作战台 `/desk`、单场深研 `/fixtures/$id`、票据与账本 `/portfolio`、语料与哨兵 `/ops`、量化实验室 `/lab`（含只读 Polymarket 影子面板与 `DiagnosticMarketReference` 灰阶参考）。
+- **AG-UI 追问**（`POST /fixtures/{id}/ask`）：prompt 只注入该场 `intel_observations`，流式 SSE 回答；无情报不调模型（零成本）；usage 记 `cost_ledger(ask)`。
 - **评测协议**（`/validation/m3-protocol`）：三轨前瞻评分 + 配对 RPS/DM + Tier A/B 冻结阈值状态行——LLM/Fused 永远参考列，真钱资格只读 ML 轨（口径已冻结）。
 
 ## 不变量（跨表）
 
-- append-only 触发器：`odds_snapshots`、`intel_observations` 禁 UPDATE/DELETE（分母铁证与证据层）。
-- 开奖/结算更正必须走 revision 留痕（draw_result_revisions / settlement_revisions）。
-- forecasts 任何轨不可覆写——更新=追加新行，读取按 (issued_at,id) 最新。
-- Bankroll 只受真金记录影响（paper 注单不进资金池）。
-- 表 SQL 只出现在归属包（ADR-0008，test_sql_ownership 执法）。
-- 语料树发布 = 台账先行（BEGIN IMMEDIATE），官方字节零触碰。
+- append-only 触发器：`odds_snapshots`、`intel_observations` 禁 UPDATE/DELETE。
+- 内容寻址凭证：`BetLeg` 与 `bet_price_timeline` 固化 `(observation_sha256, quote_source, quote_observed_at)`，使 `catalog.sqlite` 全量重建后历史锁单审计链仍零断链。
+- 只读从库 `ATTACH`：写 `workstation.sqlite` 时默认以 `file:...?mode=ro` 挂载 `reference.sqlite` 与 `catalog.sqlite`。
+- 开奖/结算更正必须走 revision 留痕（`draw_result_revisions` / `settlement_revisions`）。
+- 表 SQL 只出现在归属包（ADR-0008，`tach check` + `test_sql_ownership` 执法）。
+- 语料树发布 = 台账先行（`BEGIN IMMEDIATE`），官方字节零触碰。

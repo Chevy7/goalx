@@ -17,6 +17,7 @@ from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import polymarket as pm
 from goalx_backend.data.ingest import srct_shift
 from goalx_backend.db import migrate
+from goalx_backend.evaluation import polymarket_replay as pmr
 from goalx_backend.evaluation.pricing_confirmation import evaluate_pool_regime
 from goalx_backend.llm.event_trigger import (
     EventTriggerContext,
@@ -122,14 +123,14 @@ def test_polymarket_semantics_vwap_exact_and_pit_shadow_replay() -> None:
         pm.OrderbookLevel(price=0.52, size_usdc=120.0),
         pm.OrderbookLevel(price=0.53, size_usdc=350.0),
     )
-    fill_500 = pm.simulate_vwap_fill(asks, 500.0)
+    fill_500 = pmr.simulate_vwap_fill(asks, 500.0)
     assert fill_500.fully_filled is True
     assert fill_500.levels_consumed == 3
     assert fill_500.vwap_price == pytest.approx(0.5288, abs=1e-6)
     assert fill_500.slippage_vs_top == pytest.approx(0.0088, abs=1e-6)
 
     # Semantic mismatch hard-blocked in shadow replay
-    sig_adv = pm.SharpMoveSignal(
+    sig_adv = pmr.SharpMoveSignal(
         fixture_key="ars-bay",
         market_id="cond-adv",
         triggered_at=t0,
@@ -142,12 +143,12 @@ def test_polymarket_semantics_vwap_exact_and_pit_shadow_replay() -> None:
         bids=(pm.OrderbookLevel(price=0.51, size_usdc=200.0),),
         asks=asks,
     )
-    blocked = pm.replay_lead_lag_shadow(sig_adv, [frame_ok])
+    blocked = pmr.replay_lead_lag_shadow(sig_adv, [frame_ok])
     assert blocked.status == "blocked_semantic_mismatch"
     assert blocked.net_edge is None
 
     # PIT decision_cutoff invariance: future frame after cutoff must be ignored
-    sig_90m = pm.SharpMoveSignal(
+    sig_90m = pmr.SharpMoveSignal(
         fixture_key="ars-bay",
         market_id="cond-90m",
         triggered_at=t0,
@@ -160,7 +161,7 @@ def test_polymarket_semantics_vwap_exact_and_pit_shadow_replay() -> None:
         bids=(pm.OrderbookLevel(price=0.40, size_usdc=500.0),),
         asks=(pm.OrderbookLevel(price=0.41, size_usdc=500.0),),
     )
-    res_cut = pm.replay_lead_lag_shadow(
+    res_cut = pmr.replay_lead_lag_shadow(
         sig_90m,
         [frame_ok, future_frame],
         reaction_delay_seconds=3.0,
@@ -172,7 +173,7 @@ def test_polymarket_semantics_vwap_exact_and_pit_shadow_replay() -> None:
     assert res_cut.net_edge == pytest.approx(0.55 - 0.5288, abs=1e-6)
 
     # Frame strictly after cutoff yields no_eligible_frame
-    res_none = pm.replay_lead_lag_shadow(
+    res_none = pmr.replay_lead_lag_shadow(
         sig_90m,
         [future_frame],
         reaction_delay_seconds=3.0,

@@ -104,7 +104,9 @@ def test_gold_rebuild_records_deferral_with_backlog(tmp_path, monkeypatch) -> No
     monkeypatch.setattr(
         tasks,
         "_gold_rebuild_segments",
-        lambda *, settings: {"deferred": "deferred_low_headroom: 4.3GiB"},
+        lambda *, settings, lock_held=False, spawn_segments=True: {
+            "deferred": "deferred_low_headroom: 4.3GiB"
+        },
     )
     monkeypatch.setattr(tasks, "_duck_backlog", lambda resolved: {"count": 56})
     result = tasks.gold_rebuild(settings=settings)
@@ -336,7 +338,7 @@ def test_gold_rebuilt_with_view_refresh_skipped_is_built_with_note(
     monkeypatch.setattr(
         tasks,
         "_gold_rebuild_segments",
-        lambda *, settings: {
+        lambda *, settings, lock_held=False, spawn_segments=True: {
             "deferred": "deferred_midrun_low_headroom_before_duckdb: 4.3GiB",
             "market": {},
             "gold": {"built_at": "2026-11-27T01:00:00+00:00", "rows": 49359},
@@ -367,7 +369,13 @@ def test_builder_exception_leaves_a_failed_row(
     settings = Settings(db_path=tmp_path / "run.db", corpus_root=tmp_path / "corpus")
     if rebuild == "gold":
 
-        def boom(*, settings: Settings) -> dict:
+        def boom(
+            *,
+            settings: Settings,
+            lock_held: bool = False,
+            spawn_segments: bool = True,
+        ) -> dict:
+            _ = (settings, lock_held, spawn_segments)
             raise RuntimeError("child lost")
 
         monkeypatch.setattr(tasks, "_gold_rebuild_segments", boom)
@@ -750,6 +758,11 @@ def test_jc_silver_rebuild_defers_when_the_bridge_is_unavailable(
     good = env.artifacts()
     if shape == "missing_file":
         corpus_duckdb.corpus_duckdb_path(env.store.root).unlink()
+
+        def _fail_lockfree(*_args: object, **_kwargs: object) -> None:
+            raise OSError("bridge unavailable")
+
+        monkeypatch.setattr(corpus_duckdb, "connect_lockfree", _fail_lockfree)
         note = f"kickoff overrides degraded: {mapping.BRIDGE_UNAVAILABLE}"
     else:
         env.drop_universe_view()
@@ -1054,7 +1067,7 @@ def test_gold_publication_counts_rows_read_and_new_rows(
     monkeypatch.setattr(
         tasks,
         "_gold_rebuild_segments",
-        lambda *, settings: {
+        lambda *, settings, lock_held=False, spawn_segments=True: {
             "market": {},
             "gold": {"built_at": "2026-11-27T01:00:00+00:00", "rows": 49359},
         },

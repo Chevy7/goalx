@@ -878,11 +878,14 @@ _HIST_STATS: tuple[tuple[str, str], ...] = (  # (源列, gold 列)——显式�
 _HIST_COLUMNS = _HIST_EURO + _HIST_FD_ODDS + tuple(src for src, _ in _HIST_STATS)
 
 
-def _fetch_fdhists(con: DuckCon) -> list[tuple[HistRow, dict[str, Any]]]:
+def _fetch_fdhists(
+    con: DuckCon | sqlite3.Connection,
+) -> list[tuple[HistRow, dict[str, Any]]]:
     """
     运行面 hist_matches（11 重叠联赛、语料窗起、定序）。
 
-    返回 (HistRow, 扩展列字典)——扩展列随行解包（duckdb 行=tuple）。
+    支持直接从标准库 ``sqlite3.Connection``（单进程单 libsqlite3）或 DuckDB
+    连接读取，输出行序与解包语义逐位一致。
     """
     codes = ",".join(f"'{code}'" for code in LEAGUE_TO_FD.values())
     columns = ", ".join(
@@ -896,15 +899,24 @@ def _fetch_fdhists(con: DuckCon) -> list[tuple[HistRow, dict[str, Any]]]:
             *_HIST_COLUMNS,
         )
     )
-    rows = con.execute(
+    query = (
         f"""
+        SELECT {columns}
+        FROM hist_matches
+        WHERE competition IN ({codes}) AND match_date >= '2016-01-01'
+          AND fthg IS NOT NULL AND ftag IS NOT NULL
+        ORDER BY match_date, competition, home_team, away_team
+        """  # noqa: S608 联赛码=模块常量；窗=语料窗起点
+        if isinstance(con, sqlite3.Connection)
+        else f"""
         SELECT {columns}
         FROM goalx.hist_matches
         WHERE competition IN ({codes}) AND match_date >= '2016-01-01'
           AND fthg IS NOT NULL AND ftag IS NOT NULL
         ORDER BY match_date, competition, home_team, away_team
         """  # noqa: S608 联赛码=模块常量；窗=语料窗起点
-    ).fetchall()
+    )
+    rows = con.execute(query).fetchall()
     out: list[tuple[HistRow, dict[str, Any]]] = []
     for r in rows:
         hist = HistRow(
@@ -923,22 +935,36 @@ def _fetch_fdhists(con: DuckCon) -> list[tuple[HistRow, dict[str, Any]]]:
 
 
 def fetch_understat(
-    con: DuckCon,
+    con: DuckCon | sqlite3.Connection,
 ) -> list[tuple[HistRow, tuple[float, float], dict[str, Any]]]:
     """
     Understat xG 主源行 → (HistRow 带双侧真名, (xg_home, xg_away), 溯源)。
 
-    批 3 起名字侧不空——名字身份轮据此学习双语映射并按名配对（审计
-    根因=旧「名字空侧+联赛/日期/比分唯一候选」把同联赛近邻日同比分的
-    不同球队放进 Gold，427 错配）。名字不可得的行保持空名（配对自然
-    落 no_mapping 桶，不硬配）。溯源=match_id/源主客 team_id（spec 批 3
-    验收：保留匹配路径与弃配原因的原料）。
+    支持直接从标准库 ``sqlite3.Connection``（单进程单 libsqlite3）或 DuckDB
+    连接读取，输出行序与解包语义逐位一致。
     """
     code_to_cn = {code: FD_TO_LEAGUE[fd] for fd, code in UNDERSTAT_LEAGUES.items()}
     codes = ",".join(f"'{code}'" for code in UNDERSTAT_LEAGUES.values())
-    rows = con.execute(
-        f"""
-        SELECT league, strftime(CAST(datetime_utc AS TIMESTAMP), '%Y-%m-%d') AS d,
+    if isinstance(con, sqlite3.Connection):
+        query = f"""
+        SELECT league,
+               COALESCE(
+                   strftime('%Y-%m-%d', datetime_utc),
+                   substr(trim(datetime_utc), 1, 10)
+               ) AS d,
+               home_team, away_team, goals_home, goals_away, xg_home, xg_away,
+               match_id, home_team_id, away_team_id
+        FROM understat_matches
+        WHERE league IN ({codes}) AND CAST(season AS INTEGER) >= {UNDERSTAT_SEASON_MIN}
+          AND xg_home IS NOT NULL AND xg_away IS NOT NULL
+          AND goals_home IS NOT NULL AND goals_away IS NOT NULL
+        ORDER BY league, d, goals_home, goals_away, home_team, away_team,
+                 match_id
+        """  # noqa: S608 联盟码/赛季下界=模块常量；match_id UNIQUE=全序
+    else:
+        query = f"""
+        SELECT league,
+               strftime(CAST(datetime_utc AS TIMESTAMP), '%Y-%m-%d') AS d,
                home_team, away_team, goals_home, goals_away, xg_home, xg_away,
                match_id, home_team_id, away_team_id
         FROM goalx_catalog.understat_matches
@@ -948,7 +974,7 @@ def fetch_understat(
         ORDER BY league, d, goals_home, goals_away, home_team, away_team,
                  match_id
         """  # noqa: S608 联盟码/赛季下界=模块常量；match_id UNIQUE=全序
-    ).fetchall()
+    rows = con.execute(query).fetchall()
     out: list[tuple[HistRow, tuple[float, float], dict[str, Any]]] = []
     for league, day, home, away, gh, ga, xh, xa, mid, hid, aid in rows:
         out.append(
@@ -1417,8 +1443,8 @@ def build_match_features(
         return report
 
     fixture_rows = pairing_fixture_rows(fixtures)
-    fdhists = _fetch_fdhists(duck_con)
-    under_rows = fetch_understat(duck_con)
+    fdhists = _fetch_fdhists(face)
+    under_rows = fetch_understat(face)
     fd_by_sid, admin_sids, paired, immature, fd_refused = _fd_pairing(
         fixture_rows, fdhists, exclusions, maturity
     )

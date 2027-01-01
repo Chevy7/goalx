@@ -37,6 +37,7 @@ from goalx_backend.betting.parlay_optimizer import (
     check_cross_pool_dominance,
     match_global_two_leg_parlays,
 )
+from goalx_backend.betting.pricing_gate import ParlayLegCorrelationMeta
 from goalx_backend.betting.staking import StakeSuggestion, suggest_stake
 from goalx_backend.betting.tax_cliff import (
     PortfolioKellyResponse,
@@ -62,6 +63,7 @@ from goalx_backend.markets import (
     LEG_SELECTIONS,
     max_parlay_legs_for_markets,
 )
+from goalx_backend.modelling import calibrated
 from goalx_backend.modelling.pricing_kernel import AnchorTier
 from goalx_backend.models import (
     PRICE_SOURCE_LIVE_BACKFILL,
@@ -755,11 +757,25 @@ def _replay_or_conflict(
     )
 
 
+def _load_request_calibration(
+    request: Request,
+) -> calibrated.LoadedCalibration | None:
+    """按请求上下文 Settings 装载已配置的折外校准工件（未配置返回 None）。"""
+    settings: Settings = getattr(request.app.state, "settings", None) or get_settings()
+    if settings.calibration_artifact_path is None:
+        return None
+    return calibrated.load_calibration_artifact(
+        settings.calibration_artifact_path, expected_model=calibrated.MODEL
+    )
+
+
 def _persist_new_bet(
     db: sqlite3.Connection,
     payload: BetCreate,
     legs: list[LegInput],
     fingerprint: str | None,
+    *,
+    loaded_calibration: calibrated.LoadedCalibration | None = None,
 ) -> int:
     """资格校验 + 价绑定 + 落库（create_bet 的建新注内块；返回 bet id）。"""
     with corpus_duckdb.reader() as duck_con:
@@ -785,7 +801,12 @@ def _persist_new_bet(
                 # 显式手工价通道：客户端价保留，类标签③
                 price_source = "manual_research"
         checked = approval.revalue(
-            db, bound, payload.stake, datetime.now(UTC), mode=payload.mode
+            db,
+            bound,
+            payload.stake,
+            datetime.now(UTC),
+            mode=payload.mode,
+            loaded_calibration=loaded_calibration,
         )
         with atomic(db):
             approval.check_menu(
@@ -827,7 +848,7 @@ def _persist_new_bet(
         },
     },
 )
-def create_bet(payload: BetCreate, db: DbDep) -> BetView:
+def create_bet(request: Request, payload: BetCreate, db: DbDep) -> BetView:
     """
     创建一注(paper/live；未购建议 purchased=false)；had 腿按共享证据判定资格。
 
@@ -870,7 +891,13 @@ def create_bet(payload: BetCreate, db: DbDep) -> BetView:
             replayed = _replay_or_conflict(db, payload.client_request_id, fingerprint)
             if replayed is not None:
                 return replayed
-        bet_id = _persist_new_bet(db, payload, legs, fingerprint)
+        bet_id = _persist_new_bet(
+            db,
+            payload,
+            legs,
+            fingerprint,
+            loaded_calibration=_load_request_calibration(request),
+        )
     except IntentConflictError as exc:
         raise HTTPException(status_code=409, detail=exc.detail()) from exc
     except approval.RepriceRequired as exc:
@@ -1263,7 +1290,7 @@ def list_bets_history(  # noqa: PLR0913
         },
     },
 )
-def create_slip(payload: SlipCreate, db: DbDep) -> SlipView:
+def create_slip(request: Request, payload: SlipCreate, db: DbDep) -> SlipView:
     """
     把勾选的建议注合成一张票并标记已购。
 
@@ -1280,6 +1307,7 @@ def create_slip(payload: SlipCreate, db: DbDep) -> SlipView:
         # had 资格校验在购买事务内（审计批C 附录④，域层 record_purchase
         # 承担）：此前在事务外预检，校验与落库之间留 TOCTOU 窗；bet 存在
         # 性同样由域层 _load_purchasable_bets 判（404 映射不变）
+        loaded_cal = _load_request_calibration(request)
         with corpus_duckdb.reader() as duck_con:
             slip_id = record_purchase(
                 db,
@@ -1298,6 +1326,7 @@ def create_slip(payload: SlipCreate, db: DbDep) -> SlipView:
                         else datetime.now(UTC).isoformat(timespec="seconds"),
                     ),
                 ),
+                loaded_calibration=loaded_cal,
             )
     except approval.RepriceRequired as exc:
         raise HTTPException(
@@ -1875,6 +1904,9 @@ class ParlayLegNodePayload(BaseModel):
     parlay_eligible: bool = True
     adverse_selection_trap: bool = False
     anchor_tier: AnchorTier = "pinnacle"
+    competition: str | None = Field(default=None, max_length=120)
+    calibration_cell_key: str | None = Field(default=None, max_length=256)
+    stadium_cluster: str | None = Field(default=None, max_length=120)
 
 
 class CrossPoolCheckInput(BaseModel):
@@ -1962,12 +1994,37 @@ class ParlayOptimizeResponse(BaseModel):
     tax_exposure_used: dict[str, float] = Field(default_factory=dict)
 
 
+_GOAL_LINE_MATCH_TOL = 1e-6
+
+
+def _resolve_server_leg_cell_key(
+    leg: ParlayLegNodePayload,
+    book_entries: dict[tuple[int, str, str], decision.Entry],
+) -> str | None:
+    if leg.calibration_cell_key and leg.calibration_cell_key.strip():
+        return leg.calibration_cell_key.strip()
+    entry = book_entries.get((leg.fixture_id, leg.market_code, leg.selection_code))
+    if entry is None:
+        return None
+    if (
+        leg.market_code == "hhad"
+        and leg.goal_line is not None
+        and isinstance(entry.value, Priced)
+        and entry.value.goal_line is not None
+        and abs(float(entry.value.goal_line) - float(leg.goal_line))
+        >= _GOAL_LINE_MATCH_TOL
+    ):
+        return None
+    return entry.calibration_cell_key
+
+
 @router.post(
     "/api/v1/bets/parlay-optimize",
     summary="竞彩跨池占优比价与全局 2串1 最大权图匹配(只读)",
     response_model=ParlayOptimizeResponse,
 )
 def parlay_optimize(
+    request: Request,
     payload: ParlayOptimizeRequest,
     db: ReadOnlyDbDep,
 ) -> ParlayOptimizeResponse:
@@ -2030,30 +2087,77 @@ def parlay_optimize(
             )
         )
 
-    leg_nodes = [
-        ParlayLegNode(
-            leg_ref=leg.leg_ref,
-            fixture_id=leg.fixture_id,
-            business_date=leg.business_date,
-            home_team=leg.home_team,
-            away_team=leg.away_team,
-            kickoff_utc=datetime.fromisoformat(leg.kickoff_utc),
-            menu_batch_id=leg.menu_batch_id,
-            market_code=leg.market_code,
-            selection_code=leg.selection_code,
-            odds=leg.odds,
-            p_hat=leg.p_hat,
-            sigma_p=leg.sigma_p,
-            goal_line=leg.goal_line,
-            correlation_group=leg.correlation_group,
-            sharp_velocity_pp_per_15m=leg.sharp_velocity_pp_per_15m,
-            is_open=leg.is_open,
-            parlay_eligible=leg.parlay_eligible,
-            adverse_selection_trap=leg.adverse_selection_trap,
-            anchor_tier=leg.anchor_tier,
-        )
+    missing_comp_fids = [
+        leg.fixture_id
         for leg in payload.legs
+        if not (leg.competition and leg.competition.strip())
     ]
+    briefs_by_fid = (
+        fx_store.fixture_briefs_by_ids(db, missing_comp_fids)
+        if missing_comp_fids
+        else {}
+    )
+    missing_cell_fids = sorted(
+        {
+            leg.fixture_id
+            for leg in payload.legs
+            if not (leg.calibration_cell_key and leg.calibration_cell_key.strip())
+        }
+    )
+    book_entries: dict[tuple[int, str, str], decision.Entry] = {}
+    if missing_cell_fids:
+        loaded_cal = _load_request_calibration(request)
+        now_utc = datetime.now(UTC)
+        raw_book = (
+            decision.read_book(
+                db, now_utc, missing_cell_fids, loaded_calibration=loaded_cal
+            )
+            if loaded_cal is not None
+            else decision.read_book(db, now_utc, missing_cell_fids)
+        )
+        book_entries = {(k[0], str(k[1]), k[2]): v for k, v in raw_book.items()}
+    leg_nodes: list[ParlayLegNode] = []
+    for leg in payload.legs:
+        comp_name = (
+            leg.competition.strip()
+            if leg.competition and leg.competition.strip()
+            else (
+                str(brief.competition or "")
+                if (brief := briefs_by_fid.get(leg.fixture_id)) is not None
+                else ""
+            )
+        )
+        corr_meta = ParlayLegCorrelationMeta(
+            fixture_id=leg.fixture_id,
+            competition=comp_name,
+            business_date=leg.business_date,
+            calibration_cell_key=_resolve_server_leg_cell_key(leg, book_entries),
+            stadium_cluster=leg.stadium_cluster,
+        )
+        leg_nodes.append(
+            ParlayLegNode(
+                leg_ref=leg.leg_ref,
+                fixture_id=leg.fixture_id,
+                business_date=leg.business_date,
+                home_team=leg.home_team,
+                away_team=leg.away_team,
+                kickoff_utc=datetime.fromisoformat(leg.kickoff_utc),
+                menu_batch_id=leg.menu_batch_id,
+                market_code=leg.market_code,
+                selection_code=leg.selection_code,
+                odds=leg.odds,
+                p_hat=leg.p_hat,
+                sigma_p=leg.sigma_p,
+                goal_line=leg.goal_line,
+                correlation_group=leg.correlation_group,
+                sharp_velocity_pp_per_15m=leg.sharp_velocity_pp_per_15m,
+                is_open=leg.is_open,
+                parlay_eligible=leg.parlay_eligible,
+                adverse_selection_trap=leg.adverse_selection_trap,
+                anchor_tier=leg.anchor_tier,
+                correlation_meta=corr_meta,
+            )
+        )
 
     try:
         matched = match_global_two_leg_parlays(

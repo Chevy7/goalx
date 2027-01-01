@@ -425,9 +425,9 @@ def cron_matches_weekday(cron: str, day: str) -> bool:
 #: 星期几对应的封账日要求当日有证据。
 REQUIRED_RUNS: tuple[tuple[str, str], ...] = (
     ("srct-night", "0 1 * * *"),
-    ("srct-remat", "10 8 * * *"),
-    ("identity-reconcile", "15 8,13 * * *"),
-    ("gold-rebuild", "40 8 * * *"),
+    ("srct-remat", "5 8 * * *"),
+    ("identity-reconcile", "15 13 * * *"),
+    ("gold-rebuild", "5 8 * * *"),
     ("draw-results-sync", "*/30 0-5,18-23 * * *"),
     ("jc-silver-rebuild", "40 3 * * 2"),
 )

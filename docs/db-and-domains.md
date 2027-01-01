@@ -488,8 +488,6 @@ erDiagram
     intel_observations }|--|| fixtures : fixture_id
     market_baseline_snapshots }|--|| fixtures : fixture_id
     match_codes }|--|| fixtures : fixture_id
-    odds_snapshots }|--|| selections : market_code
-    odds_snapshots }|--|| selections : selection_code
     odds_snapshots }o--|| quote_observations : observation_id
     odds_snapshots }|--|| fixtures : fixture_id
     parlay_formula_tables }o--|| quote_observations : first_observation_id
@@ -679,8 +677,8 @@ append-only 触发器：`source_match_link_events_no_delete`、`source_match_lin
 | --- | --- | --- |
 | `id` | INTEGER | PK |
 | `fixture_id` | INTEGER | NOT NULL，FK→fixtures.id |
-| `market_code` | TEXT | NOT NULL，FK→selections.market_code |
-| `selection_code` | TEXT | NOT NULL，FK→selections.code |
+| `market_code` | TEXT | NOT NULL |
+| `selection_code` | TEXT | NOT NULL |
 | `source` | TEXT | NOT NULL |
 | `purpose` | TEXT | NOT NULL，DEFAULT 'live_capture' |
 | `odds` | REAL | NOT NULL |
@@ -1838,6 +1836,9 @@ append-only 触发器：`intel_observations_no_delete`、`intel_observations_no_
 | `snapshot_id` | INTEGER | FK→odds_snapshots.id |
 | `meta` | TEXT | — |
 | `actual_odds` | REAL | — |
+| `observation_sha256` | TEXT | — |
+| `quote_source` | TEXT | — |
+| `quote_observed_at` | TEXT | — |
 <!-- schema-doc:END:table:bet_legs -->
 <!-- schema-doc:BEGIN:table:bet_execution_receipts -->
 #### `bet_execution_receipts`
@@ -1893,6 +1894,9 @@ append-only 触发器：`fixture_notes_no_delete`、`fixture_notes_no_update`
 | `odds` | REAL | — |
 | `snapshot_id` | INTEGER | FK→odds_snapshots.id |
 | `recorded_at` | TEXT | NOT NULL |
+| `observation_sha256` | TEXT | — |
+| `quote_source` | TEXT | — |
+| `quote_observed_at` | TEXT | — |
 
 唯一键 `UNIQUE(`bet_id`, `fixture_id`, `stage`)`
 <!-- schema-doc:END:table:bet_price_timeline -->

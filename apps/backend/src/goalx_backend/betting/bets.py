@@ -17,6 +17,7 @@ from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import quote_evidence
 from goalx_backend.db import atomic, utc_now_iso
 from goalx_backend.markets import max_parlay_legs_for_markets
+from goalx_backend.modelling import calibrated
 from goalx_backend.models import (
     EDGE_SOURCES,
     PRICE_SOURCE_MANUAL_RESEARCH,
@@ -199,33 +200,39 @@ def resolve_paper_price(
     conn: sqlite3.Connection, legs: list[LegInput]
 ) -> tuple[list[LegInput], str, list[LegQuoteView]]:
     """
-    纸面建注价绑定（票 04）：按共享证据面重取当前有效 had 报价。
+    纸面建注价绑定（票 04 + 全五玩法内容寻址扩展）：按共享证据面重取当前有效官方报价。
 
     返回 ``(腿(绑定后), price_source, 价变腿)``：
 
-    - 全腿 had 有估值版本且三向可绑且同价 → system_paper 候选，腿带
-      snapshot_id（身份落库）；
-    - 任一价变 → 价变腿列表非空（调用方未显式走手工假设时须 409）；
-    - 任一腿不可绑（非 had 市场 / 无报价 / 三向不齐）→ manual_research
-      （可绑腿仍绑 snapshot_id——证据只增不减，类标签决定官方性）。
+    - ``had`` 腿维持三向齐全约束，非 ``had`` 腿（``hhad / crs / ttg / hafu``）按
+      ``selection_quote_binding`` 精确绑定（``hhad`` 对齐 ``goal_line``）；
+    - 同价腿固化 ``snapshot_id`` 与 ``observation_sha256`` 等内容寻址凭证；
+    - 价变腿记入 ``mismatches``（未显式 ``allow_manual_price`` 时 409），且在
+      手工异价假设通道下绝不伪造绑定异价快照哈希；
+    - ``system_paper`` vs ``manual_research`` 分类规则维持既有口径不变。
     """
     moment = utc_now_iso()
     bound: list[LegInput] = []
     mismatches: list[LegQuoteView] = []
     all_bound = True
     for leg in legs:
-        binding = (
-            quote_evidence.had_quote_binding(conn, leg.fixture_id, moment)
-            if leg.market_code == "had"
-            else None
-        )
-        row = binding.get(leg.selection_code) if binding else None
+        row = _leg_binding(conn, leg, moment)
         if row is None:
             all_bound = False
             bound.append(leg)
             continue
-        bound.append(leg.model_copy(update={"snapshot_id": row.snapshot_id}))
-        if not math.isclose(leg.locked_odds, row.odds, rel_tol=_ODDS_EPSILON):
+        if math.isclose(leg.locked_odds, row.odds, rel_tol=_ODDS_EPSILON):
+            bound.append(
+                leg.model_copy(
+                    update={
+                        "snapshot_id": row.snapshot_id,
+                        "observation_sha256": row.observation_sha256,
+                        "quote_source": row.quote_source,
+                        "quote_observed_at": row.quote_observed_at,
+                    }
+                )
+            )
+        else:
             mismatches.append(
                 LegQuoteView(
                     fixture_id=leg.fixture_id,
@@ -235,12 +242,17 @@ def resolve_paper_price(
                     observed_at=row.observed_at,
                 )
             )
+            bound.append(leg)
     if all_bound and not mismatches and all(leg.valuation_id is None for leg in legs):
         # Same-price manual records keep drift protection without entering validation.
         bound = [leg.model_copy(update={"recheck_price": True}) for leg in bound]
+    all_had = all(leg.market_code == "had" for leg in legs)
     source = (
         PRICE_SOURCE_SYSTEM_PAPER
-        if all_bound and not mismatches and all(leg.valuation_id for leg in legs)
+        if all_bound
+        and all_had
+        and not mismatches
+        and all(leg.valuation_id for leg in legs)
         else PRICE_SOURCE_MANUAL_RESEARCH
     )
     return bound, source, mismatches
@@ -254,11 +266,11 @@ def rebind_paper_price(
     moment: str | None = None,
 ) -> list[LegInput]:
     """
-    纸面锁定（票级回录）时的价重验（票 04 范围①"确认时"）。
+    纸面锁定（票级回录）时的价重验（票 04 范围①"确认时"，覆盖全五种固定赔率玩法）。
 
     锁定即正式赛前决策：与建注间隔内报价可能已动。价变且未确认更新 →
     raise PriceMismatchError（409 返回新价）；allow_update=True = 客户端
-    已确认按服务器价落库——locked_odds 刷新为当前有效价并重绑快照身份。
+    已确认按服务器价落库——locked_odds 刷新为当前有效价并重绑快照及内容寻址身份。
     不可绑腿维持原样（锁定时点资格校验另由 validate_selections 把关）。
     moment=决策时刻（票 09 五价记录传入同刻，保证 decision 阶段价与重绑
     同一 PIT 面；缺省取当下）。
@@ -267,17 +279,21 @@ def rebind_paper_price(
     mismatches: list[LegQuoteView] = []
     rebound: list[LegInput] = []
     for leg in legs:
-        binding = (
-            quote_evidence.had_quote_binding(conn, leg.fixture_id, moment)
-            if leg.market_code == "had"
-            else None
-        )
-        row = binding.get(leg.selection_code) if binding else None
+        row = _leg_binding(conn, leg, moment)
         if row is None:
             rebound.append(leg)
             continue
         if math.isclose(leg.locked_odds, row.odds, rel_tol=_ODDS_EPSILON):
-            rebound.append(leg.model_copy(update={"snapshot_id": row.snapshot_id}))
+            rebound.append(
+                leg.model_copy(
+                    update={
+                        "snapshot_id": row.snapshot_id,
+                        "observation_sha256": row.observation_sha256,
+                        "quote_source": row.quote_source,
+                        "quote_observed_at": row.quote_observed_at,
+                    }
+                )
+            )
         else:
             mismatches.append(
                 LegQuoteView(
@@ -290,7 +306,13 @@ def rebind_paper_price(
             )
             rebound.append(
                 leg.model_copy(
-                    update={"locked_odds": row.odds, "snapshot_id": row.snapshot_id}
+                    update={
+                        "locked_odds": row.odds,
+                        "snapshot_id": row.snapshot_id,
+                        "observation_sha256": row.observation_sha256,
+                        "quote_source": row.quote_source,
+                        "quote_observed_at": row.quote_observed_at,
+                    }
                 )
             )
     if mismatches and not allow_update:
@@ -337,7 +359,48 @@ def _record_auto_confirm_stages(
             odds=leg.locked_odds,
             snapshot_id=leg.snapshot_id,
             recorded_at=recorded_at,
+            observation_sha256=leg.observation_sha256,
+            quote_source=leg.quote_source,
+            quote_observed_at=leg.quote_observed_at,
         )
+
+
+def _bind_matching_live_legs(
+    conn: sqlite3.Connection,
+    legs: list[LegInput],
+    moment: str,
+) -> list[LegInput]:
+    """
+    真金建注同价内容寻址补齐：当腿未附带哈希且盘上存在同价有效官方快照时绑定凭证。
+
+    人工异价回录（无匹配服务器同价快照）保持 ``observation_sha256 = None``，绝不伪造。
+    """
+    out: list[LegInput] = []
+    for leg in legs:
+        if leg.observation_sha256 is not None:
+            out.append(leg)
+            continue
+        row = _leg_binding(conn, leg, moment)
+        if row is not None and math.isclose(
+            leg.locked_odds, row.odds, rel_tol=_ODDS_EPSILON
+        ):
+            out.append(
+                leg.model_copy(
+                    update={
+                        "snapshot_id": (
+                            leg.snapshot_id
+                            if leg.snapshot_id is not None
+                            else row.snapshot_id
+                        ),
+                        "observation_sha256": row.observation_sha256,
+                        "quote_source": row.quote_source,
+                        "quote_observed_at": row.quote_observed_at,
+                    }
+                )
+            )
+        else:
+            out.append(leg)
+    return out
 
 
 def create_bet_with_legs(
@@ -372,9 +435,14 @@ def create_bet_with_legs(
     check_parlay_legs(draft.legs)
     with atomic(conn):
         discovery_at = utc_now_iso()
+        legs_to_store = (
+            _bind_matching_live_legs(conn, draft.legs, discovery_at)
+            if draft.mode is BetMode.LIVE
+            else draft.legs
+        )
         snapshot = build_ev_snapshot(
             conn,
-            draft.legs,
+            legs_to_store,
             as_of=discovery_at,
             reads=reads if reads is not None else _legacy_reads(conn),
         )
@@ -398,13 +466,13 @@ def create_bet_with_legs(
             if existing is None:
                 raise
             return existing
-        for leg in draft.legs:
+        for leg in legs_to_store:
             bt_store.add_leg(conn, bet, leg)
         if draft.mode is BetMode.PAPER:
-            _record_discovery_stages(conn, bet, draft.legs, recorded_at=discovery_at)
+            _record_discovery_stages(conn, bet, legs_to_store, recorded_at=discovery_at)
             if decision_stage is DecisionStage.LOCKED_PAPER:
                 _record_auto_confirm_stages(
-                    conn, bet, draft.legs, recorded_at=placed_at or discovery_at
+                    conn, bet, legs_to_store, recorded_at=placed_at or discovery_at
                 )
     return bet
 
@@ -479,6 +547,9 @@ def _record_discovery_stages(
             odds=leg.locked_odds,
             snapshot_id=leg.snapshot_id,
             recorded_at=recorded_at,
+            observation_sha256=leg.observation_sha256,
+            quote_source=leg.quote_source,
+            quote_observed_at=leg.quote_observed_at,
         )
 
 
@@ -665,11 +736,18 @@ def _load_purchasable_bets(
 def _leg_binding(
     conn: sqlite3.Connection, leg: LegInput, moment: str
 ) -> quote_evidence.QuoteBinding | None:
-    """该腿当前有效报价绑定（非 had / 绑不上返回 None）。"""
-    if leg.market_code != "had":
-        return None
-    binding = quote_evidence.had_quote_binding(conn, leg.fixture_id, moment)
-    return binding.get(leg.selection_code) if binding is not None else None
+    """该腿有效报价绑定（had 三向齐；非 had 单选绑定，hhad 对齐 goal_line）。"""
+    if leg.market_code == "had":
+        binding = quote_evidence.had_quote_binding(conn, leg.fixture_id, moment)
+        return binding.get(leg.selection_code) if binding is not None else None
+    return quote_evidence.selection_quote_binding(
+        conn,
+        leg.fixture_id,
+        leg.market_code,
+        leg.selection_code,
+        moment,
+        goal_line=leg.goal_line,
+    )
 
 
 def _bet_legs(bet: sqlite3.Row) -> list[LegInput]:
@@ -680,6 +758,10 @@ def _bet_legs(bet: sqlite3.Row) -> list[LegInput]:
             market_code=str(leg["market_code"]),
             selection_code=str(leg["selection_code"]),
             locked_odds=float(leg["locked_odds"]),
+            snapshot_id=leg.get("snapshot_id"),
+            observation_sha256=leg.get("observation_sha256"),
+            quote_source=leg.get("quote_source"),
+            quote_observed_at=leg.get("quote_observed_at"),
             goal_line=leg["goal_line"],
             valuation_id=leg.get("valuation_id"),
             recheck_price=leg.get("recheck_price"),
@@ -725,10 +807,24 @@ def _rebind_paper_legs(
                 odds=binding.odds if binding is not None else None,
                 snapshot_id=binding.snapshot_id if binding is not None else None,
                 recorded_at=decision_at,
+                observation_sha256=(
+                    binding.observation_sha256 if binding is not None else None
+                ),
+                quote_source=binding.quote_source if binding is not None else None,
+                quote_observed_at=(
+                    binding.quote_observed_at if binding is not None else None
+                ),
             )
             if leg != new:
                 bt_store.update_leg_price_binding(
-                    conn, bet_id, new.fixture_id, new.locked_odds, new.snapshot_id
+                    conn,
+                    bet_id,
+                    new.fixture_id,
+                    new.locked_odds,
+                    new.snapshot_id,
+                    observation_sha256=new.observation_sha256,
+                    quote_source=new.quote_source,
+                    quote_observed_at=new.quote_observed_at,
                 )
 
 
@@ -754,6 +850,9 @@ def _record_confirm_stages(
                 odds=float(leg["locked_odds"]),
                 snapshot_id=leg["snapshot_id"],
                 recorded_at=confirm_at,
+                observation_sha256=leg["observation_sha256"],
+                quote_source=leg["quote_source"],
+                quote_observed_at=leg["quote_observed_at"],
             )
 
 
@@ -785,6 +884,7 @@ def record_purchase(
     *,
     allow_price_update: bool = False,
     reads: quote_evidence.QuoteReads | None = None,
+    loaded_calibration: calibrated.LoadedCalibration | None = None,
 ) -> int:
     """
     票级回录：勾选实际购买子集，生成一张票；live 注按实际条款扣减 bankroll。
@@ -802,7 +902,11 @@ def record_purchase(
     initial = _load_purchasable_bets(conn, bet_ids)
     verified = {
         int(bet["id"]): approval.revalue(
-            conn, _bet_legs(bet), float(bet["stake"]), datetime.now(UTC)
+            conn,
+            _bet_legs(bet),
+            float(bet["stake"]),
+            datetime.now(UTC),
+            loaded_calibration=loaded_calibration,
         )
         for bet in initial
         if bet["mode"] == "paper" and not terms

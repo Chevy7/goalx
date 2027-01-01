@@ -520,25 +520,39 @@ def bet_id_for_request(conn: sqlite3.Connection, client_request_id: str) -> int 
     return int(row["id"]) if row is not None else None
 
 
-def update_leg_price_binding(
+def update_leg_price_binding(  # noqa: PLR0913 - 仓储原始层, 参数即列
     conn: sqlite3.Connection,
     bet_id: int,
     fixture_id: int,
     locked_odds: float,
     snapshot_id: int | None,
+    *,
+    observation_sha256: str | None = None,
+    quote_source: str | None = None,
+    quote_observed_at: str | None = None,
 ) -> None:
     """
-    锁定时价重绑（票 04）：locked_odds 刷新为服务器决策价+快照身份。
+    锁定时价重绑（票 04）：locked_odds 刷新为服务器决策价+快照及内容寻址身份。
 
     仅 system_paper 纸面注的确认路径调用（同票事务内）；(bet, fixture)
     唯一——一注内 fixture 不重复由建注串关校验保证。
     """
     conn.execute(
         """
-        UPDATE bet_legs SET locked_odds = ?, snapshot_id = ?
+        UPDATE bet_legs
+        SET locked_odds = ?, snapshot_id = ?,
+            observation_sha256 = ?, quote_source = ?, quote_observed_at = ?
         WHERE bet_id = ? AND fixture_id = ?
         """,
-        (locked_odds, snapshot_id, bet_id, fixture_id),
+        (
+            locked_odds,
+            snapshot_id,
+            observation_sha256,
+            quote_source,
+            quote_observed_at,
+            bet_id,
+            fixture_id,
+        ),
     )
 
 
@@ -546,7 +560,8 @@ def legs_for_bet(conn: sqlite3.Connection, bet_id: int) -> list[sqlite3.Row]:
     """一注的腿终态（票 09 confirm 阶段读源：bet_legs 当前值，按插入序）。"""
     return conn.execute(
         """
-        SELECT fixture_id, selection_code, locked_odds, snapshot_id
+        SELECT fixture_id, selection_code, locked_odds, snapshot_id,
+               observation_sha256, quote_source, quote_observed_at
         FROM bet_legs WHERE bet_id = ?
         ORDER BY id
         """,
@@ -564,6 +579,9 @@ def record_price_stage(  # noqa: PLR0913 - 仓储原始层, 参数即列
     odds: float | None,
     snapshot_id: int | None,
     recorded_at: str,
+    observation_sha256: str | None = None,
+    quote_source: str | None = None,
+    quote_observed_at: str | None = None,
 ) -> None:
     """
     落一行五价时点（票 09）：odds NULL=事件发生但价缺（诚实记缺）。
@@ -575,10 +593,21 @@ def record_price_stage(  # noqa: PLR0913 - 仓储原始层, 参数即列
         """
         INSERT OR IGNORE INTO bet_price_timeline
             (bet_id, fixture_id, selection_code, stage, odds, snapshot_id,
-             recorded_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+             recorded_at, observation_sha256, quote_source, quote_observed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (bet_id, fixture_id, selection_code, stage, odds, snapshot_id, recorded_at),
+        (
+            bet_id,
+            fixture_id,
+            selection_code,
+            stage,
+            odds,
+            snapshot_id,
+            recorded_at,
+            observation_sha256,
+            quote_source,
+            quote_observed_at,
+        ),
     )
 
 
@@ -598,10 +627,15 @@ def official_paper_decision_legs(
         SELECT b.id AS bet_id, b.price_source, b.placed_at, b.created_at,
                l.fixture_id, l.market_code, l.selection_code,
                l.locked_odds, l.snapshot_id AS leg_snapshot_id,
+               l.observation_sha256 AS leg_observation_sha256,
+               l.quote_source AS leg_quote_source,
+               l.quote_observed_at AS leg_quote_observed_at,
                d.recorded_at AS discovery_at, d.odds AS discovery_odds,
                d.snapshot_id AS discovery_snapshot_id,
+               d.observation_sha256 AS discovery_observation_sha256,
                c.recorded_at AS confirm_at, c.odds AS confirm_odds,
-               c.snapshot_id AS confirm_snapshot_id
+               c.snapshot_id AS confirm_snapshot_id,
+               c.observation_sha256 AS confirm_observation_sha256
         FROM bets b
         JOIN bet_legs l ON l.bet_id = b.id
         LEFT JOIN bet_price_timeline d
@@ -622,7 +656,7 @@ def official_paper_decision_legs(
 
 
 def add_leg(conn: sqlite3.Connection, bet_id: int, leg: LegInput) -> int:
-    """Append one leg to a bet (锁定下注时赔率与让球线)。"""
+    """Append one leg to a bet (锁定下注时赔率、让球线与内容寻址报价凭证)。"""
     details = leg.model_dump(
         include={"goal_line", "valuation_id", "valuation_receipt", "recheck_price"},
         exclude_none=True,
@@ -632,8 +666,9 @@ def add_leg(conn: sqlite3.Connection, bet_id: int, leg: LegInput) -> int:
         """
             INSERT INTO bet_legs
 (bet_id, fixture_id, market_code, selection_code,
-            locked_odds, snapshot_id, meta)
-VALUES (?, ?, ?, ?, ?, ?, ?)
+            locked_odds, snapshot_id, meta,
+            observation_sha256, quote_source, quote_observed_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             bet_id,
@@ -643,6 +678,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?)
             leg.locked_odds,
             leg.snapshot_id,
             meta,
+            leg.observation_sha256,
+            leg.quote_source,
+            leg.quote_observed_at,
         ),
     )
     return _insert_id(cur)
@@ -706,6 +744,9 @@ def list_bets(
 'selection_code', l.selection_code, 'locked_odds',
             l.locked_odds, 'actual_odds', l.actual_odds,
 'snapshot_id', l.snapshot_id,
+'observation_sha256', l.observation_sha256,
+'quote_source', l.quote_source,
+'quote_observed_at', l.quote_observed_at,
 'valuation_id',json_extract(l.meta,'$.valuation_id'),
 'recheck_price',json_extract(l.meta,'$.recheck_price'),
 'goal_line', json_extract(l.meta, '$.goal_line')))
@@ -737,6 +778,9 @@ def get_bet(conn: sqlite3.Connection, bet_id: int) -> sqlite3.Row | None:
 'selection_code', l.selection_code,
             'locked_odds', l.locked_odds, 'actual_odds', l.actual_odds,
 'snapshot_id', l.snapshot_id,
+'observation_sha256', l.observation_sha256,
+'quote_source', l.quote_source,
+'quote_observed_at', l.quote_observed_at,
 'valuation_id',json_extract(l.meta,'$.valuation_id'),
 'recheck_price',json_extract(l.meta,'$.recheck_price'),
 'goal_line', json_extract(l.meta,

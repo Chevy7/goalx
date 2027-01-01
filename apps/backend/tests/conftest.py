@@ -307,5 +307,7 @@ def archived_probe_inputs(monkeypatch: pytest.MonkeyPatch, official_page: None) 
 
     monkeypatch.setattr(au, "anchor_candidates", au.archived_candidates)
     monkeypatch.setattr(
-        au, "_auto_approval", lambda _db, legs, _stake: approval.Approval(legs, None)
+        au,
+        "_auto_approval",
+        lambda _db, legs, _stake, **_kw: approval.Approval(legs, None),
     )

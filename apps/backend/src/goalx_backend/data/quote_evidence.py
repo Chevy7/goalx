@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import contextlib
+import math
 import sqlite3
 import time
 from collections.abc import Callable, Generator, Iterable, Sequence
@@ -23,7 +24,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, NamedTuple, Protocol
+from typing import Any, Literal, NamedTuple, Protocol
 
 import duckdb
 from loguru import logger
@@ -31,7 +32,7 @@ from loguru import logger
 from goalx_backend import odds_math as om
 from goalx_backend.data import far_rows, propline_proof
 from goalx_backend.data import fixtures as fx_store
-from goalx_backend.db import utc_now_iso
+from goalx_backend.db import table_exists, utc_now_iso
 from goalx_backend.markets import SELECTIONS
 
 DuckCon = duckdb.DuckDBPyConnection
@@ -58,6 +59,8 @@ SRCT_MARKET = "1x2"
 # 源T 1x2d 百家行主锚（bookmaker 字典 space=1x2；sharp 锚活路径，票75
 # 收盘锚同书）。原票 75 段内定义，票 02 上移至读侧常量区（消费在桥+锚）
 SRCT_PINNACLE_BOOK = "srct:1x2:177"
+SRCT_PINNACLE_AH_BOOK = "srct:ah:47"
+SRCT_PINNACLE_OU_BOOK = "srct:ou:47"
 # had 判定 EU 段新鲜度门（票 02 人裁决默认）：corpus 行 admitted = 本机
 # 观测年龄 ≤60min，替代 odds_api 快照新鲜度语义；pair-gap（300s 两源时差
 # 门）对 corpus 行不适用——srct 的 price-since（published_at）跨日不动，
@@ -418,6 +421,7 @@ _PINNED_OCE_COLUMNS: tuple[str, ...] = (
     "kickoff",
     "published_at",
     "observed_at",
+    "first_materialized_at",
     "published_read_at",
     "available_upper_at",
     "identity_confirmed_at",
@@ -1432,11 +1436,59 @@ def adjudicate_had_quote(  # noqa: PLR0913 判定接缝集随 as-of/源切换/�
 
 
 class QuoteBinding(NamedTuple):
-    """一选项的服务器报价绑定（boundary-hardening 票 04：身份+赔率+观测时刻）。"""
+    """一选项的服务器报价绑定（含内容寻址观测凭证）。"""
 
     snapshot_id: int
     odds: float
     observed_at: str
+    observation_sha256: str | None = None
+    quote_source: str | None = None
+    quote_observed_at: str | None = None
+
+
+@dataclass(frozen=True)
+class ResolvedQuoteEvidence:
+    """内容寻址（或历史行 snapshot_id 回退）解析得到的锁价原始证据。"""
+
+    snapshot_id: int
+    odds: float
+    source: str
+    observed_at: str | None
+    observation_sha256: str | None
+    resolution: Literal["content_address", "snapshot_id_fallback"]
+    fixture_id: int
+    market_code: str
+    selection_code: str
+    goal_line: float | None = None
+
+
+def _parse_goal_line_meta(raw_meta: object) -> float | None:
+    if not raw_meta:
+        return None
+    import json  # noqa: PLC0415
+
+    try:
+        parsed = json.loads(str(raw_meta))
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    raw = parsed.get("goal_line")
+    if raw is None or raw == "":
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _row_field(row: SnapshotRow, name: str) -> object:
+    if isinstance(row, dict):
+        return row.get(name)
+    try:
+        return row[name]
+    except (KeyError, IndexError):
+        return None
 
 
 def latest_jc_had_rows(
@@ -1448,14 +1500,28 @@ def latest_jc_had_rows(
     返回 ``(selection → 行, 拿不到三向齐全的原因)``；原因为空即三向齐
     （原因口径与 _adjudicate_jc 既有 reasons 一致，供其分层降级）。
     """
-    rows = conn.execute(
-        """
-        SELECT * FROM odds_snapshots
-        WHERE fixture_id = ? AND market_code = 'had' AND source = 'sporttery'
-        ORDER BY captured_at, id
-        """,
-        (fixture_id,),
-    ).fetchall()
+    if table_exists(conn, "quote_observations"):
+        rows = conn.execute(
+            """
+            SELECT o.*,
+                   qo.raw_sha256 AS observation_sha256,
+                   qo.observed_at AS quote_obs_observed_at
+            FROM odds_snapshots o
+            LEFT JOIN quote_observations qo ON qo.id = o.observation_id
+            WHERE o.fixture_id = ? AND o.market_code = 'had' AND o.source = 'sporttery'
+            ORDER BY o.captured_at, o.id
+            """,
+            (fixture_id,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT * FROM odds_snapshots
+            WHERE fixture_id = ? AND market_code = 'had' AND source = 'sporttery'
+            ORDER BY captured_at, id
+            """,
+            (fixture_id,),
+        ).fetchall()
     if not rows:
         return {}, "jc_no_quote"
     eligible = [r for r in rows if (t := effective_observed_at(r)) and t <= as_of]
@@ -1468,11 +1534,30 @@ def latest_jc_had_rows(
     return latest, None
 
 
+FIXED_ODDS_MARKETS: frozenset[str] = frozenset({"had", "hhad", "crs", "ttg", "hafu"})
+_GOAL_LINE_TOL = 1e-6
+
+
+def _row_to_quote_binding(row: SnapshotRow) -> QuoteBinding:
+    obs_at = str(effective_observed_at(row))
+    raw_sha = _row_field(row, "observation_sha256")
+    raw_src = _row_field(row, "source")
+    raw_qo_obs = _row_field(row, "quote_obs_observed_at")
+    return QuoteBinding(
+        snapshot_id=int(row["id"]),
+        odds=float(row["odds"]),
+        observed_at=obs_at,
+        observation_sha256=str(raw_sha) if raw_sha else None,
+        quote_source=str(raw_src) if raw_src else None,
+        quote_observed_at=str(raw_qo_obs) if raw_qo_obs else obs_at,
+    )
+
+
 def had_quote_binding(
     conn: sqlite3.Connection, fixture_id: int, as_of: str
 ) -> dict[str, QuoteBinding] | None:
     """
-    当前有效 had 三向报价绑定（票 04）：每选项 (快照行 id, 赔率, 观测时刻)。
+    当前有效 had 三向报价绑定：每选项携带快照行 id、赔率、观测时刻及内容寻址凭证。
 
     None=无法绑定（无报价/观测时点不可证/三向不齐）——调用方按
     "手工研究假设"降级，不得当系统验证价。
@@ -1480,14 +1565,261 @@ def had_quote_binding(
     latest, _reason = latest_jc_had_rows(conn, fixture_id, as_of)
     if not latest:
         return None
-    return {
-        sel: QuoteBinding(
-            snapshot_id=int(row["id"]),
-            odds=float(row["odds"]),
-            observed_at=str(effective_observed_at(row)),
+    return {sel: _row_to_quote_binding(row) for sel, row in latest.items()}
+
+
+def _query_selection_snapshots(
+    conn: sqlite3.Connection,
+    fixture_id: int,
+    market_code: str,
+    selection_code: str,
+    source: str,
+) -> list[SnapshotRow]:
+    if table_exists(conn, "quote_observations"):
+        return conn.execute(
+            """
+            SELECT o.*,
+                   qo.raw_sha256 AS observation_sha256,
+                   qo.observed_at AS quote_obs_observed_at
+            FROM odds_snapshots o
+            LEFT JOIN quote_observations qo ON qo.id = o.observation_id
+            WHERE o.fixture_id = ?
+              AND o.market_code = ?
+              AND o.selection_code = ?
+              AND o.source = ?
+            ORDER BY o.captured_at, o.id
+            """,
+            (fixture_id, market_code, selection_code, source),
+        ).fetchall()
+    return conn.execute(
+        """
+        SELECT * FROM odds_snapshots
+        WHERE fixture_id = ?
+          AND market_code = ?
+          AND selection_code = ?
+          AND source = ?
+        ORDER BY captured_at, id
+        """,
+        (fixture_id, market_code, selection_code, source),
+    ).fetchall()
+
+
+def selection_quote_binding(
+    conn: sqlite3.Connection,
+    fixture_id: int,
+    market_code: str,
+    selection_code: str,
+    as_of: str,
+    *,
+    goal_line: float | None = None,
+    source: str = "sporttery",
+) -> QuoteBinding | None:
+    """
+    跨全五种固定赔率玩法的单选项有效报价内容寻址绑定。
+
+    关联 ``odds_snapshots`` 与 ``quote_observations``，按有效观测时点 ``<= as_of``
+    先取该 ``(fixture_id, market_code, selection_code, source)`` 的最新快照，再对
+    ``hhad`` 严格核对当前活跃盘线 ``goal_line``（盘线已切换或 ``hhad`` 缺盘线均返回
+    ``None``，绝不回退绑定已失效的历史旧盘线快照）。
+    """
+    if market_code not in FIXED_ODDS_MARKETS or not table_exists(
+        conn, "odds_snapshots"
+    ):
+        return None
+    if market_code == "hhad" and goal_line is None:
+        return None
+    rows = _query_selection_snapshots(
+        conn, fixture_id, market_code, selection_code, source
+    )
+    if not rows:
+        return None
+    dated_rows = [
+        (str(seen_at), row)
+        for row in rows
+        if (seen_at := effective_observed_at(row)) and seen_at <= as_of
+    ]
+    if not dated_rows:
+        return None
+    latest_seen_at = max(seen_at for seen_at, _ in dated_rows)
+    eligible: list[tuple[tuple[str, str, float, int], SnapshotRow]] = []
+    for seen_at, row in dated_rows:
+        if goal_line is not None:
+            # 盘线型玩法（如 hhad）只认最新有效观测批次，防止盘线已从 -1 切至 -2 后
+            # 回退绑定早先已关停的 -1 历史快照。
+            row_line = _parse_goal_line_meta(row["meta"])
+            if (
+                seen_at != latest_seen_at
+                or row_line is None
+                or abs(row_line - float(goal_line)) >= _GOAL_LINE_TOL
+            ):
+                continue
+        sort_key = (
+            seen_at,
+            str(row["captured_at"]),
+            float(row["odds"]),
+            int(row["id"]),
         )
-        for sel, row in latest.items()
-    }
+        eligible.append((sort_key, row))
+    if not eligible:
+        return None
+    best_row = max(eligible, key=lambda item: item[0])[1]
+    return _row_to_quote_binding(best_row)
+
+
+def _resolve_by_content_address(
+    conn: sqlite3.Connection,
+    *,
+    observation_sha256: str,
+    market_code: str,
+    selection_code: str,
+    goal_line: float | None,
+    fixture_id: int | None,
+    quote_source: str | None,
+) -> ResolvedQuoteEvidence | None:
+    if not observation_sha256:
+        return None
+    clauses = [
+        "qo.raw_sha256 = ?",
+        "o.market_code = ?",
+        "o.selection_code = ?",
+    ]
+    params: list[object] = [observation_sha256, market_code, selection_code]
+    if fixture_id is not None:
+        clauses.append("o.fixture_id = ?")
+        params.append(int(fixture_id))
+    if quote_source is not None:
+        clauses.append("o.source = ?")
+        params.append(quote_source)
+    if goal_line is not None:
+        clauses.append(
+            "ABS(CAST(json_extract(o.meta, '$.goal_line') AS REAL) - ?) < 1e-6"
+        )
+        params.append(float(goal_line))
+    where_sql = " AND ".join(clauses)
+    order_sql = (
+        "CASE WHEN json_extract(o.meta, '$.goal_line') IS NULL THEN 0 ELSE 1 END, "
+        "o.id ASC"
+        if goal_line is None
+        else "o.id ASC"
+    )
+    row = conn.execute(
+        f"""
+        SELECT o.*, qo.raw_sha256 AS observation_sha256,
+               qo.observed_at AS quote_obs_observed_at
+        FROM odds_snapshots o
+        JOIN quote_observations qo ON qo.id = o.observation_id
+        WHERE {where_sql}
+        ORDER BY {order_sql}
+        LIMIT 1
+        """,  # noqa: S608 constant clauses only; values parameterized
+        params,
+    ).fetchone()
+    if row is None:
+        return None
+    return ResolvedQuoteEvidence(
+        snapshot_id=int(row["id"]),
+        odds=float(row["odds"]),
+        source=str(row["source"]),
+        observed_at=(
+            str(row["quote_obs_observed_at"])
+            if row["quote_obs_observed_at"]
+            else effective_observed_at(row)
+        ),
+        observation_sha256=str(row["observation_sha256"]),
+        resolution="content_address",
+        fixture_id=int(row["fixture_id"]),
+        market_code=str(row["market_code"]),
+        selection_code=str(row["selection_code"]),
+        goal_line=_parse_goal_line_meta(row["meta"]),
+    )
+
+
+def _resolve_by_snapshot_id(
+    conn: sqlite3.Connection, snapshot_id: int, *, has_obs_table: bool
+) -> ResolvedQuoteEvidence | None:
+    if has_obs_table:
+        row = conn.execute(
+            """
+            SELECT o.*, qo.raw_sha256 AS observation_sha256,
+                   qo.observed_at AS quote_obs_observed_at
+            FROM odds_snapshots o
+            LEFT JOIN quote_observations qo ON qo.id = o.observation_id
+            WHERE o.id = ?
+            """,
+            (int(snapshot_id),),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT * FROM odds_snapshots WHERE id = ?",
+            (int(snapshot_id),),
+        ).fetchone()
+    if row is None:
+        return None
+    raw_sha = _row_field(row, "observation_sha256")
+    raw_qo_obs = _row_field(row, "quote_obs_observed_at")
+    return ResolvedQuoteEvidence(
+        snapshot_id=int(row["id"]),
+        odds=float(row["odds"]),
+        source=str(row["source"]),
+        observed_at=str(raw_qo_obs) if raw_qo_obs else effective_observed_at(row),
+        observation_sha256=str(raw_sha) if raw_sha else None,
+        resolution="snapshot_id_fallback",
+        fixture_id=int(row["fixture_id"]),
+        market_code=str(row["market_code"]),
+        selection_code=str(row["selection_code"]),
+        goal_line=_parse_goal_line_meta(row["meta"]),
+    )
+
+
+def has_snapshot_table(conn: sqlite3.Connection) -> bool:
+    """Return True when ``odds_snapshots`` table exists in ``conn``."""
+    return table_exists(conn, "odds_snapshots")
+
+
+def has_any_snapshot(conn: sqlite3.Connection) -> bool:
+    """Return True when ``odds_snapshots`` exists and contains at least one row."""
+    if not has_snapshot_table(conn):
+        return False
+    return conn.execute("SELECT 1 FROM odds_snapshots LIMIT 1").fetchone() is not None
+
+
+def resolve_quote_evidence(  # noqa: PLR0913
+    conn: sqlite3.Connection,
+    *,
+    observation_sha256: str | None,
+    market_code: str,
+    selection_code: str,
+    goal_line: float | None = None,
+    snapshot_id: int | None = None,
+    fixture_id: int | None = None,
+    quote_source: str | None = None,
+) -> ResolvedQuoteEvidence | None:
+    """
+    解析锁单报价存证：优先内容寻址，仅 ``observation_sha256 IS NULL`` 回退行号。
+
+    当 ``observation_sha256`` 非空时，严格按 ``(raw_sha256, market_code,
+    selection_code, goal_line)``（并附可选 ``fixture_id`` / ``quote_source``）
+    关联 ``odds_snapshots`` 与 ``quote_observations``；未命中直接返回 ``None``，
+    绝不静默回退到可能已错位的 ``snapshot_id``。
+    """
+    if not table_exists(conn, "odds_snapshots"):
+        return None
+    has_obs_table = table_exists(conn, "quote_observations")
+    if observation_sha256 is not None:
+        if not has_obs_table:
+            return None
+        return _resolve_by_content_address(
+            conn,
+            observation_sha256=observation_sha256,
+            market_code=market_code,
+            selection_code=selection_code,
+            goal_line=goal_line,
+            fixture_id=fixture_id,
+            quote_source=quote_source,
+        )
+    if snapshot_id is None:
+        return None
+    return _resolve_by_snapshot_id(conn, snapshot_id, has_obs_table=has_obs_table)
 
 
 def _adjudicate_jc(
@@ -2106,6 +2438,8 @@ def _srct_pinnacle_asof(
 
 #: 哨兵第二源腿的快照源标签（票 34：propline 采集面的 pinnacle-only 写入）
 PROPLINE_PINNACLE_SOURCE = "propline:pinnacle"
+LineMarket = propline_proof.LineMarket
+LineQuote = propline_proof.LineQuote
 
 
 def propline_pinnacle_closing_triplet(
@@ -2117,6 +2451,114 @@ def propline_pinnacle_closing_triplet(
 ) -> tuple[float, float, float] | None:
     """同一归档观测的最后完整组，仅限断点诊断。"""
     return propline_proof.closing(conn, fixture_id, kickoff_utc, raw_root)
+
+
+def propline_pinnacle_closing_line(
+    conn: sqlite3.Connection,
+    fixture_id: int,
+    kickoff_utc: str,
+    *,
+    market: propline_proof.LineMarket,
+    raw_root: Path | None = None,
+) -> propline_proof.LineQuote | None:
+    """Certified pre-kickoff ``propline:pinnacle`` AH/OU line quote for sentinel."""
+    return propline_proof.closing_line(
+        conn, fixture_id, kickoff_utc, market, root=raw_root
+    )
+
+
+def propline_pinnacle_asof_had(
+    conn: sqlite3.Connection,
+    fixture_id: int,
+    as_of_utc: datetime,
+    *,
+    max_age_seconds: float = EU_AGE_MAX_SECONDS,
+    raw_root: Path | None = None,
+) -> tuple[float, float, float] | None:
+    """Certified pre-cutoff ``propline:pinnacle`` 1X2 triplet for grayscale outage."""
+    return propline_proof.asof_triplet(
+        conn, fixture_id, as_of_utc, max_age_seconds=max_age_seconds, root=raw_root
+    )
+
+
+def _to_line_quote(
+    market: LineMarket, event: tuple[Any, ...] | None
+) -> LineQuote | None:
+    if event is None or any(val is None for val in event):
+        return None
+    raw_line, raw_hw, raw_aw = float(event[0]), float(event[1]), float(event[2])
+    if not (
+        math.isfinite(raw_line) and math.isfinite(raw_hw) and math.isfinite(raw_aw)
+    ):
+        return None
+    if raw_hw <= 0.0 or raw_aw <= 0.0:
+        return None
+    if market == "ah":
+        norm_line = -raw_line if raw_line != 0.0 else 0.0
+    elif raw_line <= 0.0:
+        return None
+    else:
+        norm_line = raw_line
+    return LineQuote(
+        market=market,
+        line=norm_line,
+        side_a_odds=round(1.0 + raw_hw, 4),
+        side_b_odds=round(1.0 + raw_aw, 4),
+    )
+
+
+def srct_pinnacle_line_closing(
+    con: duckdb.DuckDBPyConnection,
+    home: str,
+    away: str,
+    kickoff_utc: str,
+    *,
+    market: LineMarket,
+    sid: str | None = None,
+    allow_fallback: bool = False,
+) -> LineQuote | None:
+    """
+    Read pre-kickoff Source T ``cid47`` AH/OU closing quote (GoalX sign convention).
+
+    Source T AH ``line`` uses inverted sign relative to GoalX/PropLine (``+0.75``
+    means home gives ``0.75`` goals), so it is negated to ``-0.75``. Source T HK
+    net waters convert to decimal odds via ``1.0 + water``.
+    """
+    if market not in ("ah", "ou"):
+        return None
+    book_id = SRCT_PINNACLE_AH_BOOK if market == "ah" else SRCT_PINNACLE_OU_BOOK
+    try:
+        cutoff = parse_ts(kickoff_utc)
+        resolved_sid = sid
+        if resolved_sid is None:
+            if not allow_fallback:
+                return None
+            resolved_sid = _resolve_sid_fallback(
+                con, home, away, fx_store.beijing_naive(kickoff_utc)
+            )
+        if resolved_sid is None:
+            return None
+        base = (
+            "sid = ? AND market = ? AND bookmaker_id = ?"
+            " AND published_at <= ? AND observed_at <= ?"
+        )
+        params: list[object] = [resolved_sid, market, book_id, cutoff, cutoff]
+        event = con.execute(
+            f"""
+            SELECT line, home_water, away_water FROM odds_change_event
+            WHERE {base} AND NOT {far_rows.FAR_EVENT_SQL}
+            ORDER BY published_at DESC, observed_at DESC, source_order DESC
+            LIMIT 1
+            """,  # noqa: S608 base=模块内常量拼装的筛选子句，值全参数绑定
+            params,
+        ).fetchone()
+        far_rows.note_isolated(
+            resolved_sid, _count_far(con, base, params), where="srct_pinnacle_line"
+        )
+    except (duckdb.Error, ValueError) as exc:
+        logger.warning("srct line closing query degraded: {}", exc)
+        return None
+    return _to_line_quote(market, event)
 
 
 def assert_odds_change_event_view(con: duckdb.DuckDBPyConnection) -> None:

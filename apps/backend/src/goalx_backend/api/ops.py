@@ -15,10 +15,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from goalx_backend import tasks
 from goalx_backend.api.deps import (
-    DbDep,
     ReadOnlyDbDep,
     ReadOnlyResearchDbDep,
     ResearchDbDep,
+    WritablePeersDbDep,
 )
 from goalx_backend.config import Settings, get_settings
 from goalx_backend.data import jc_srct_identity, ops_sentinel
@@ -137,6 +137,26 @@ class AlertChannelsView(BaseModel):
     smtp_configured: bool
 
 
+class CalibrationHealthView(BaseModel):
+    """Signed OOF CalibrationArtifact health and expiry sentinel."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal[
+        "healthy",
+        "expiring_soon",
+        "expired_fail_closed",
+        "missing",
+        "version_mismatch",
+    ]
+    diagnostic_only: bool
+    artifact_version: str | None
+    sha256: str | None
+    expires_at: str | None
+    remaining_hours: float | None
+    reason: str | None
+
+
 class OpsSentinelView(BaseModel):
     """Full /ops sentinel snapshot (`degraded` explicitly marks missing surfaces)."""
 
@@ -152,6 +172,7 @@ class OpsSentinelView(BaseModel):
     watermarks: list[WatermarkItemView]
     quarantine: QuarantineSummaryView
     disk: DiskStatusView
+    calibration: CalibrationHealthView
     channels: AlertChannelsView
     recent_alerts: list[OpsAlertEventView]
 
@@ -520,7 +541,7 @@ def create_ops_adjudication(
 def trigger_ops_test_alert(
     request: Request,
     body: TestAlertRequest,
-    db: DbDep,
+    db: WritablePeersDbDep,
 ) -> TestAlertResponse:
     """Run or dry-run a dual-channel ops self-test alert outside DB transactions."""
     settings = _request_settings(request)
@@ -541,7 +562,12 @@ _RECOVERY_WATERMARK_KEYS: dict[OpsRecoveryAction, str] = {
 
 _RECOVERY_SCHEDULER_OVERLAPS: dict[OpsRecoveryAction, frozenset[str]] = {
     "ingest_jingcai": frozenset(
-        {"daily-capture", "daily-capture-window", "jingcai-snapshot"}
+        {
+            "daily-capture",
+            "daily-capture-window",
+            "daily-capture-window-evening",
+            "jingcai-snapshot",
+        }
     ),
     "sync_results": frozenset({"draw-results-sync", "draw-results-sweep"}),
     "run_settlement": frozenset({"daily-wrap", "settlement-sweep"}),

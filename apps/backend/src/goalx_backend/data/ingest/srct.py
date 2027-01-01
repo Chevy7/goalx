@@ -38,6 +38,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta, timezone
+from datetime import date as dt_date
 from functools import partial
 from pathlib import Path
 from typing import Literal, cast
@@ -57,12 +58,17 @@ from goalx_backend.config import Settings
 from goalx_backend.data import silver
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest.shell import DESKTOP_UA
-from goalx_backend.data.leagues import CORPUS_SCOPE_LEAGUES, scope_label_of
+from goalx_backend.data.leagues import (
+    CORPUS_SCOPE_LEAGUES,
+    apac_early_label_of,
+    scope_label_of,
+)
 from goalx_backend.db import utc_now_iso
 from goalx_backend.rate_limit import (
     PRIORITY_BACKFILL,
     PriorityTokenBucket,
     default_limiter,
+    srct_priority_bucket,
     throttle,
 )
 
@@ -125,6 +131,12 @@ MAX_RETRIES = 3
 # 上限与连败 5 场熔断；编排（窗口/台账/摘要）在 srct_night.py
 NIGHT_REQUEST_CAP = 8000
 FAILURE_STREAK_CAP = 5
+
+# 亚太早场五赛事赛后两页补采（Ticket 07 / Ex-R7，G-R1 = 选项 A 定稿）：
+# 仅对过去 120 天滚动窗（90d 球员冲击窗 + 30d 冷启动缓冲）内完场的亚太五赛事
+# 拉取 match_stats + match_analysis 落入 raw/，严守欧洲 CorpusScope 分母零改动。
+APAC_POSTMATCH_LOOKBACK_DAYS = 120
+APAC_POSTMATCH_DATASETS: tuple[str, ...] = (STATS_DATASET, ANALYSIS_DATASET)
 
 # 采集深度（票 18 老季分层，Phase2/3 扩展批）：全深=每场全端点；
 # 浅深=只 日页+1x2 轨迹 两请求（浅深成员见 SPEC_ENDPOINTS.in_shallow——
@@ -2492,6 +2504,232 @@ def collect_day(  # noqa: PLR0913 端点循环分支与防封/测试接缝随护
         except NightStop as stop:
             stats.stopped = stop.reason  # 进度已落库；次夜按 checkpoint 续传
             return stats
+    return stats
+
+
+@dataclass
+class ApacPostmatchBackfillStats:
+    """亚太早场五赛事近窗赛后两页（match_stats + match_analysis）补采统计。"""
+
+    lookback_days: int
+    days_in_window: int = 0
+    sids_seen: int = 0
+    sids_complete: int = 0
+    requests: int = 0
+    raw_new: int = 0
+    skipped_cached: int = 0
+    parse_failed: dict[str, str] = field(default_factory=dict)
+    failed: dict[str, str] = field(default_factory=dict)
+    stopped: str | None = None
+
+
+def is_within_apac_lookback(
+    day_key: str, *, today: dt_date, lookback_days: int
+) -> bool:
+    """完场日键是否落在 ``[today - lookback_days, today]`` 闭区间滚动窗内。"""
+    if lookback_days <= 0:
+        return False
+    try:
+        day_val = dt_date.fromisoformat(day_key)
+    except ValueError:
+        return False
+    age_days = (today - day_val).days
+    return 0 <= age_days <= lookback_days
+
+
+def _apac_endpoint_specs(
+    client: httpx.Client, settings: Settings
+) -> tuple[_EndpointSpec, ...]:
+    """亚太赛后补采固定双端点（match_stats + match_analysis；零赔率端点）。"""
+    ext_by_ds = {spec.dataset: spec.ext for spec in SPEC_ENDPOINTS}
+    specs: list[_EndpointSpec] = []
+    for dataset in APAC_POSTMATCH_DATASETS:
+        fetch_fn, parse_fn = _ENDPOINT_WIRING[dataset]
+        specs.append(
+            _EndpointSpec(
+                dataset=dataset,
+                ext=ext_by_ds[dataset],
+                fetch=partial(fetch_fn, client, settings),
+                parse=parse_fn,
+            )
+        )
+    return tuple(specs)
+
+
+def _apac_raw_cached(store: CorpusStore, dataset: str, ext: str, sid: str) -> bool:
+    """检查亚太单端点 raw 原件是否已在盘且登记在册（不覆写完好原件）。"""
+    if not store.has(SRCT_PROVIDER, dataset, sid):
+        return False
+    path = store.raw_path(SRCT_PROVIDER, dataset, sid, ext=ext)
+    if not path.is_file():
+        store.clear_raw_artifact(SRCT_PROVIDER, dataset, sid)
+        return False
+    return True
+
+
+def _load_apac_day_matches(
+    store: CorpusStore, day_key: str, stats: ApacPostmatchBackfillStats
+) -> list[DayMatch]:
+    """读取单日归档日页并提取完场的亚太早场五赛事行（坏档隔离留痕，伪 200 跳过）。"""
+    day_path = store.raw_path(SRCT_PROVIDER, DAY_DATASET, day_key, ext=".htm")
+    if not day_path.is_file():
+        return []
+    try:
+        day_body = store.read_raw(SRCT_PROVIDER, DAY_DATASET, day_key, ext=".htm")
+    except (EOFError, OSError, zlib.error) as exc:
+        logger.warning("srct apac day_page {} 损坏已隔离: {}", day_key, exc)
+        store.quarantine_raw(
+            SRCT_PROVIDER,
+            DAY_DATASET,
+            day_key,
+            ext=".htm",
+            reason=f"apac_window: {type(exc).__name__}: {exc}",
+        )
+        stats.failed[f"{day_key}:apac_day_page"] = str(exc)[:120]
+        return []
+    decoded = decode_day_page(day_body)
+    if is_content_404(decoded):
+        return []
+    return [
+        m for m in parse_over_page(decoded) if apac_early_label_of(m.league) is not None
+    ]
+
+
+def _fetch_apac_sid_specs(  # noqa: PLR0913 限流/抖动/预算/统计与主循环共享上下文
+    store: CorpusStore,
+    sid: str,
+    total_specs: int,
+    missing_specs: list[_EndpointSpec],
+    *,
+    limiter: MovingWindowRateLimiter,
+    sleeper: Callable[[float], None],
+    jitter: tuple[float, float] | None,
+    jitter_rng: random.Random,
+    budget: NightBudget | None,
+    priority_bucket: PriorityTokenBucket | None,
+    stats: ApacPostmatchBackfillStats,
+) -> None:
+    """抓取单场缺失的亚太赛后端点并落入 ``raw/``（预算/熔断经 ``NightStop`` 上抛）。"""
+    failed_before = len(stats.failed)
+    completed_for_sid = total_specs - len(missing_specs)
+    for spec in missing_specs:
+        page, wire, error = _attempt_fetch(
+            spec,
+            sid,
+            limiter,
+            sleeper,
+            budget,
+            priority_bucket=priority_bucket,
+        )
+        stats.requests += wire
+        if jitter is not None:
+            sleeper(jitter_rng.uniform(*jitter))
+        if page is None:
+            stats.failed[f"{sid}:{spec.dataset}"] = error or "unknown"
+            continue
+        store.ingest_raw(SRCT_PROVIDER, spec.dataset, sid, page, ext=spec.ext)
+        stats.raw_new += 1
+        completed_for_sid += 1
+        try:
+            spec.parse(page)
+        except SrctContentError as exc:
+            stats.parse_failed[f"{sid}:{spec.dataset}"] = str(exc)[:120]
+            logger.warning("srct apac parse {}:{} failed ({})", sid, spec.dataset, exc)
+    if completed_for_sid == total_specs:
+        stats.sids_complete += 1
+    if budget is not None:
+        budget.note(len(stats.failed) > failed_before)
+
+
+def collect_apac_postmatch_window(  # noqa: PLR0913 夜班防封/预算/测试接缝同集
+    store: CorpusStore,
+    settings: Settings,
+    client: httpx.Client,
+    *,
+    today: dt_date,
+    lookback_days: int = APAC_POSTMATCH_LOOKBACK_DAYS,
+    jitter: tuple[float, float] | None = JITTER_RANGE,
+    sleeper: Callable[[float], None] = time.sleep,
+    rng: random.Random | None = None,
+    rate_limiter: MovingWindowRateLimiter | None = None,
+    budget: NightBudget | None = None,
+    priority_bucket: PriorityTokenBucket | None = None,
+    should_stop: Callable[[], str | None] | None = None,
+) -> ApacPostmatchBackfillStats:
+    """
+    亚太早场五赛事滚动近窗赛后两页补采（Ticket 07 / Ex-R7，G-R1 = 选项 A）。
+
+    仅枚举已归档且完场日期处于 ``[today - lookback_days, today]`` 内的日页，
+    筛选 ``apac_early_label_of(league)`` 命中的完场 ``sid``，经全局 ``30/min``
+    ``PriorityTokenBucket`` 与 ``NightBudget`` 拉取 ``match_stats`` 与
+    ``match_analysis`` 落入 ``CorpusStore`` ``raw/``：
+
+    - 窗外历史日页（``> lookback_days``）严格零读取、零外部 HTTP 请求；
+    - 零历史赔率页请求，零向欧洲 ``bronze/srct/day_page`` 或欧洲技统/分析铜层
+      混入亚太行，欧洲 15 项 ``CorpusScope`` 分母保持 0 变动；
+    - 已落盘 ``raw/`` 原件幂等跳过、绝不覆写；预算触顶优雅收手，次夜断点续补。
+    """
+    stats = ApacPostmatchBackfillStats(lookback_days=lookback_days)
+    if lookback_days <= 0:
+        return stats
+    _require_endpoints(settings, APAC_POSTMATCH_DATASETS)
+    store.ensure_tree()
+    in_window_days = sorted(
+        (
+            key
+            for key in store.raw_keys(SRCT_PROVIDER, DAY_DATASET)
+            if is_within_apac_lookback(key, today=today, lookback_days=lookback_days)
+        ),
+        reverse=True,
+    )
+    stats.days_in_window = len(in_window_days)
+    if not in_window_days:
+        return stats
+    limiter = rate_limiter if rate_limiter is not None else default_limiter()
+    effective_bucket = (
+        priority_bucket
+        if priority_bucket is not None
+        else (srct_priority_bucket() if sleeper is time.sleep else None)
+    )
+    jitter_rng = random.Random() if rng is None else rng  # noqa: S311 抖动非加密用途
+    specs = _apac_endpoint_specs(client, settings)
+    seen_sids: set[str] = set()
+    for day_key in in_window_days:
+        for match in _load_apac_day_matches(store, day_key, stats):
+            sid = match.sid
+            if sid in seen_sids:
+                continue
+            seen_sids.add(sid)
+            stats.sids_seen += 1
+            missing_specs = [
+                spec
+                for spec in specs
+                if not _apac_raw_cached(store, spec.dataset, spec.ext, sid)
+            ]
+            stats.skipped_cached += len(specs) - len(missing_specs)
+            if not missing_specs:
+                stats.sids_complete += 1
+                continue
+            if should_stop is not None and (stop_reason := should_stop()) is not None:
+                stats.stopped = stop_reason
+                return stats
+            try:
+                _fetch_apac_sid_specs(
+                    store,
+                    sid,
+                    len(specs),
+                    missing_specs,
+                    limiter=limiter,
+                    sleeper=sleeper,
+                    jitter=jitter,
+                    jitter_rng=jitter_rng,
+                    budget=budget,
+                    priority_bucket=effective_bucket,
+                    stats=stats,
+                )
+            except NightStop as stop:
+                stats.stopped = stop.reason
+                return stats
     return stats
 
 

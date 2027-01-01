@@ -81,4 +81,6 @@ def face(
         away=f"a{fid}",
         plays=plays,
     )
-    return decision.OfficialFace(page, listing, menu, "tier1")
+    detail = fixtures.fixture_detail(conn, fid)
+    comp = str(detail["competition_name"] or "") if detail is not None else ""
+    return decision.OfficialFace(page, listing, menu, "tier1", competition=comp)

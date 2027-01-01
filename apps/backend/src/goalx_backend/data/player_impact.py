@@ -270,20 +270,55 @@ def _parse_sub_pair(
     return on_id, off_id
 
 
-def _load_matches(duck_con: duckdb.DuckDBPyConnection) -> list[_MatchMeta]:
-    if not _table_exists(duck_con, "fixture_universe"):
-        return []
-    has_league = _column_exists(duck_con, "fixture_universe", "league")
-    select_league = "league" if has_league else f"'{_DEFAULT_LEAGUE}'"
-    rows = duck_con.execute(
-        f"""
-        SELECT sid, kickoff, home, away, home_goals, away_goals, {select_league}
+_MATCH_VIEW_QUERIES: dict[str, tuple[str, str]] = {
+    "fixture_universe": (
+        """
+        SELECT sid, kickoff, home, away, home_goals, away_goals, league
         FROM fixture_universe
         WHERE home_goals IS NOT NULL AND away_goals IS NOT NULL
         ORDER BY kickoff, sid
-        """  # noqa: S608 - literal table/column identifier
-    ).fetchall()
-    out = [
+        """,
+        """
+        SELECT sid, kickoff, home, away, home_goals, away_goals, ?
+        FROM fixture_universe
+        WHERE home_goals IS NOT NULL AND away_goals IS NOT NULL
+        ORDER BY kickoff, sid
+        """,
+    ),
+    "apac_fixture_universe": (
+        """
+        SELECT sid, kickoff, home, away, home_goals, away_goals, league
+        FROM apac_fixture_universe
+        WHERE home_goals IS NOT NULL AND away_goals IS NOT NULL
+        ORDER BY kickoff, sid
+        """,
+        """
+        SELECT sid, kickoff, home, away, home_goals, away_goals, ?
+        FROM apac_fixture_universe
+        WHERE home_goals IS NOT NULL AND away_goals IS NOT NULL
+        ORDER BY kickoff, sid
+        """,
+    ),
+}
+
+
+def _load_match_rows_from_view(
+    duck_con: duckdb.DuckDBPyConnection,
+    view_name: str,
+) -> list[_MatchMeta]:
+    if not _table_exists(duck_con, view_name):
+        return []
+    queries = _MATCH_VIEW_QUERIES.get(view_name)
+    if queries is None:
+        raise ValueError(f"Unsupported match universe view: {view_name}")
+    sql_with_league, sql_with_default = queries
+    has_league = _column_exists(duck_con, view_name, "league")
+    rows = (
+        duck_con.execute(sql_with_league).fetchall()
+        if has_league
+        else duck_con.execute(sql_with_default, [_DEFAULT_LEAGUE]).fetchall()
+    )
+    return [
         _MatchMeta(
             sid=str(sid),
             kickoff_utc=_to_utc(kickoff),
@@ -295,6 +330,16 @@ def _load_matches(duck_con: duckdb.DuckDBPyConnection) -> list[_MatchMeta]:
         )
         for sid, kickoff, home, away, hg, ag, league in rows
     ]
+
+
+def _load_matches(duck_con: duckdb.DuckDBPyConnection) -> list[_MatchMeta]:
+    """Load completed matches from Euro ``fixture_universe`` and APAC universe."""
+    by_sid: dict[str, _MatchMeta] = {}
+    for view_name in ("fixture_universe", "apac_fixture_universe"):
+        for match in _load_match_rows_from_view(duck_con, view_name):
+            if match.sid not in by_sid:
+                by_sid[match.sid] = match
+    out = list(by_sid.values())
     out.sort(key=lambda m: (m.kickoff_utc, m.sid))
     return out
 

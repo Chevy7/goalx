@@ -114,7 +114,7 @@ def auto_paper_flow() -> dict[str, int]:
 
 
 def baseline_freeze_flow() -> dict[str, int]:
-    """三锚市场基准冻结（auto-paper 票 01）：12:33/16:33/21:33 读库 as-of 冻结。"""
+    """三锚市场基准冻结（auto-paper 票 01）：12:33/16:33/21:03 读库 as-of 冻结。"""
     stats = tasks.baseline_freeze()
     logger.info("baseline freeze: {}", stats)
     return stats
@@ -266,4 +266,11 @@ def stack_watchdog_flow() -> dict[str, object]:
     """
     summary = watchdog.run_watchdog_cycle()
     logger.info("stack watchdog: {}", summary)
+    return summary
+
+
+def morning_materialize_flow() -> dict[str, object]:
+    """早高峰 08:05 六段顺序物化 DAG 薄壳（单锁顺序推进，消除早间抢锁）。"""
+    summary = tasks.morning_materialize_run()
+    logger.info("morning materialize: {}", summary)
     return summary

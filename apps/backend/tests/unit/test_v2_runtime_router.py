@@ -163,6 +163,11 @@ def test_infer_domain_layout_only_matches_canonical_v2_paths(tmp_path: Path) -> 
 
 def test_v2_attach_router_and_readonly_isolation(tmp_path: Path) -> None:
     layout, _settings = _build_v2_fixture(tmp_path)
+    _assert_workstation_default_ro_and_writable_peers(layout)
+    _assert_readonly_and_research_isolation(layout)
+
+
+def _assert_workstation_default_ro_and_writable_peers(layout: StorageLayout) -> None:
 
     conn = db.connect(layout.workstation_db_path)
     try:
@@ -173,16 +178,35 @@ def test_v2_attach_router_and_readonly_isolation(tmp_path: Path) -> None:
         assert db.table_sql(conn, "fixtures") is not None
         assert db.trigger_sqls(conn, ("settlement_revisions_no_delete",))
         assert db.migrate(conn) == storage_schemas.WORKSTATION_SCHEMA_VERSION
-        # Attached domain synchronous modes: reference=FULL (2), catalog=NORMAL (1)
+        # Default writable workstation attaches peers strictly read-only.
         assert conn.execute("PRAGMA main.synchronous").fetchone()[0] == 2
-        assert conn.execute("PRAGMA reference.synchronous").fetchone()[0] == 2
-        assert conn.execute("PRAGMA catalog.synchronous").fetchone()[0] == 1
+        with pytest.raises(sqlite3.OperationalError):
+            conn.execute(
+                "INSERT INTO reference.teams (id, canonical_name, created_at) "
+                "VALUES (98, 'Blocked', '2026-12-29T00:00:00+00:00')"
+            )
+        with pytest.raises(sqlite3.OperationalError):
+            conn.execute(
+                "DELETE FROM catalog.face_derive_state "
+                "WHERE face = 'prematch_standings'"
+            )
         audit = audit_ledger(conn)
         assert audit["schema_version"] == 1
         assert len(audit["revision_history"]["settlement_revisions"]) == 1
     finally:
         conn.close()
 
+    wp = db.connect(layout.workstation_db_path, writable_peers=True)
+    try:
+        # Writable peers: reference=FULL (2), catalog=NORMAL (1)
+        assert wp.execute("PRAGMA main.synchronous").fetchone()[0] == 2
+        assert wp.execute("PRAGMA reference.synchronous").fetchone()[0] == 2
+        assert wp.execute("PRAGMA catalog.synchronous").fetchone()[0] == 1
+    finally:
+        wp.close()
+
+
+def _assert_readonly_and_research_isolation(layout: StorageLayout) -> None:
     ro = db.connect(layout.workstation_db_path, readonly=True)
     try:
         assert ro.execute("SELECT COUNT(*) FROM fixtures").fetchone()[0] == 1

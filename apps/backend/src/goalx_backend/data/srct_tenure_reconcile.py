@@ -958,19 +958,23 @@ def reconcile_report(
     observations: list[tuple[int, str, str]] = []
     corpus_available = duck_con is not None
     if duck_con is not None:
-        link_rows = duck_con.execute(
-            "\n".join(
-                (
-                    "SELECT d.home AS home, d.away AS away,",
-                    "       f.home_team_id AS hid, f.away_team_id AS aid",
-                    "FROM match_detail d",
-                    "JOIN goalx.source_match_links l",
-                    "  ON l.source_match_id = d.sid AND l.source = 'srct'",
-                    " AND " + mapping.CONFIRMED_LINK_SQL_ALIASED,
-                    "JOIN goalx.fixtures f ON f.id = l.fixture_id",
-                )
-            )
+        confirmed_by_sid = {
+            str(sid): (int(hid), int(aid))
+            for sid, hid, aid in conn.execute(
+                "SELECT l.source_match_id, f.home_team_id, f.away_team_id "
+                "FROM source_match_links l "
+                "JOIN fixtures f ON f.id = l.fixture_id "
+                "WHERE l.source = 'srct' AND " + mapping.CONFIRMED_LINK_SQL_ALIASED
+            ).fetchall()
+        }
+        detail_rows = duck_con.execute(
+            "SELECT sid, home, away FROM match_detail"
         ).fetchall()
+        link_rows = [
+            (home, away, *confirmed_by_sid[str(sid)])
+            for sid, home, away in detail_rows
+            if str(sid) in confirmed_by_sid
+        ]
         structural, structural_collisions = structural_club_bridge(
             (
                 pair

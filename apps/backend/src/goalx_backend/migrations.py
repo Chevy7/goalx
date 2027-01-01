@@ -192,8 +192,8 @@ _MAIN_TABLES: tuple[str, ...] = (
     "CREATE TABLE IF NOT EXISTS backtest_runs (\n        id INTEGER PRIMARY KEY,\n        label TEXT NOT NULL,\n        params TEXT NOT NULL,\n        status TEXT NOT NULL DEFAULT 'running'\n            CHECK (status IN ('running', 'done', 'failed')),\n        created_at TEXT NOT NULL,\n        finished_at TEXT,\n        summary TEXT\n    )",
     "CREATE TABLE IF NOT EXISTS bankroll_events (\n        id INTEGER PRIMARY KEY,\n        occurred_at TEXT NOT NULL,\n        kind TEXT NOT NULL\n            CHECK (kind IN ('deposit', 'withdraw', 'bet_stake', 'bet_payout', 'cost')),\n        amount_cny REAL NOT NULL,\n        balance_after REAL NOT NULL,\n        bet_id INTEGER REFERENCES bets(id),\n        slip_id INTEGER REFERENCES bet_slips(id),\n        note TEXT\n    )",
     "CREATE TABLE IF NOT EXISTS bet_execution_receipts (\n        id INTEGER PRIMARY KEY,\n        bet_id INTEGER NOT NULL UNIQUE REFERENCES bets(id),\n        slip_id INTEGER REFERENCES bet_slips(id),\n        outcome TEXT NOT NULL CHECK (outcome IN ('purchased', 'aborted_below_floor')),\n        decision_joint_odds REAL NOT NULL CHECK (decision_joint_odds > 1),\n        walk_away_floor REAL,\n        terminal_odds REAL NOT NULL CHECK (terminal_odds > 1),\n        slippage_odds REAL NOT NULL,\n        slippage_ev_delta REAL,\n        printed_stake REAL CHECK (printed_stake IS NULL OR printed_stake >= 2),\n        printed_at TEXT,\n        bankroll_delta REAL NOT NULL DEFAULT 0,\n        note TEXT,\n        recorded_at TEXT NOT NULL\n    ) STRICT",
-    "CREATE TABLE IF NOT EXISTS bet_legs (\n        id INTEGER PRIMARY KEY,\n        bet_id INTEGER NOT NULL REFERENCES bets(id),\n        fixture_id INTEGER NOT NULL REFERENCES fixtures(id),\n        market_code TEXT NOT NULL,\n        selection_code TEXT NOT NULL,\n        locked_odds REAL NOT NULL CHECK (locked_odds > 0),\n        snapshot_id INTEGER REFERENCES odds_snapshots(id),\n        meta TEXT, actual_odds REAL,\n        FOREIGN KEY (market_code, selection_code)\n            REFERENCES selections(market_code, code)\n    )",
-    "CREATE TABLE IF NOT EXISTS bet_price_timeline (\n            id INTEGER PRIMARY KEY,\n            bet_id INTEGER NOT NULL REFERENCES bets(id),\n            fixture_id INTEGER NOT NULL,\n            selection_code TEXT NOT NULL,\n            stage TEXT NOT NULL\n                CHECK (stage IN ('discovery', 'decision', 'confirm', 'ticket')),\n            odds REAL,\n            snapshot_id INTEGER REFERENCES odds_snapshots(id),\n            recorded_at TEXT NOT NULL,\n            UNIQUE (bet_id, fixture_id, stage)\n        )",
+    "CREATE TABLE IF NOT EXISTS bet_legs (\n        id INTEGER PRIMARY KEY,\n        bet_id INTEGER NOT NULL REFERENCES bets(id),\n        fixture_id INTEGER NOT NULL REFERENCES fixtures(id),\n        market_code TEXT NOT NULL,\n        selection_code TEXT NOT NULL,\n        locked_odds REAL NOT NULL CHECK (locked_odds > 0),\n        snapshot_id INTEGER REFERENCES odds_snapshots(id),\n        meta TEXT, actual_odds REAL,\n        observation_sha256 TEXT,\n        quote_source TEXT,\n        quote_observed_at TEXT,\n        FOREIGN KEY (market_code, selection_code)\n            REFERENCES selections(market_code, code)\n    )",
+    "CREATE TABLE IF NOT EXISTS bet_price_timeline (\n            id INTEGER PRIMARY KEY,\n            bet_id INTEGER NOT NULL REFERENCES bets(id),\n            fixture_id INTEGER NOT NULL,\n            selection_code TEXT NOT NULL,\n            stage TEXT NOT NULL\n                CHECK (stage IN ('discovery', 'decision', 'confirm', 'ticket')),\n            odds REAL,\n            snapshot_id INTEGER REFERENCES odds_snapshots(id),\n            recorded_at TEXT NOT NULL,\n            observation_sha256 TEXT,\n            quote_source TEXT,\n            quote_observed_at TEXT,\n            UNIQUE (bet_id, fixture_id, stage)\n        )",
     "CREATE TABLE IF NOT EXISTS bet_slips (\n        id INTEGER PRIMARY KEY,\n        mode TEXT NOT NULL CHECK (mode IN ('paper', 'live')),\n        source TEXT NOT NULL DEFAULT 'manual',\n        pool_period_id INTEGER REFERENCES pool_periods(id),\n        pool_market_code TEXT,\n        placed_at TEXT,\n        note TEXT,\n        created_at TEXT NOT NULL\n    )",
     "CREATE TABLE IF NOT EXISTS bets (\n        id INTEGER PRIMARY KEY,\n        slip_id INTEGER REFERENCES bet_slips(id),\n        mode TEXT NOT NULL CHECK (mode IN ('paper', 'live')),\n        market_kind TEXT NOT NULL CHECK (market_kind IN ('fixed', 'pool')),\n        purchased INTEGER NOT NULL DEFAULT 0,\n        stake REAL NOT NULL CHECK (stake >= 0),\n        placed_at TEXT,\n        created_at TEXT NOT NULL,\n        status TEXT NOT NULL DEFAULT 'open'\n            CHECK (status IN ('open', 'won', 'lost', 'void', 'partial')),\n        payout REAL,\n        profit REAL,\n        settled_at TEXT\n    , strategy_version TEXT, actual_stake REAL, snap_prob_consensus REAL, snap_prob_model REAL, snap_ev_consensus REAL, snap_ev_model REAL, price_source TEXT, client_request_id TEXT, intent_fingerprint TEXT, edge_source TEXT, clv REAL, decision_stage TEXT NOT NULL DEFAULT 'draft'\n                CHECK (decision_stage IN ('draft', 'locked_paper', 'purchased_live')), cancelled_at TEXT, cancel_reason TEXT)",
     "CREATE TABLE IF NOT EXISTS blind_reviews (\n            id INTEGER PRIMARY KEY,\n            cycle TEXT NOT NULL,\n            fixture_id INTEGER NOT NULL REFERENCES fixtures(id),\n            choice TEXT NOT NULL CHECK (choice IN ('ml', 'llm')),\n            note TEXT,\n            created_at TEXT NOT NULL,\n            UNIQUE (cycle, fixture_id)\n        )",
@@ -239,7 +239,7 @@ _MAIN_TABLES: tuple[str, ...] = (
     "CREATE TABLE IF NOT EXISTS market_baseline_snapshots (\n            id INTEGER PRIMARY KEY AUTOINCREMENT,\n            business_date TEXT NOT NULL,\n            fixture_id INTEGER NOT NULL REFERENCES fixtures(id),\n            anchor_label TEXT NOT NULL,\n            cutoff_at TEXT NOT NULL,\n            source TEXT NOT NULL,\n            market TEXT NOT NULL,\n            prices TEXT NOT NULL,\n            observed_at TEXT,\n            sale_state TEXT,\n            created_at TEXT NOT NULL, evidence TEXT,\n            UNIQUE (business_date, fixture_id, anchor_label, source, market)\n        )",
     "CREATE TABLE IF NOT EXISTS markets (\n        code TEXT PRIMARY KEY,\n        name TEXT NOT NULL,\n        kind TEXT NOT NULL CHECK (kind IN ('fixed', 'pool'))\n    )",
     "CREATE TABLE IF NOT EXISTS match_codes (\n        id INTEGER PRIMARY KEY,\n        fixture_id INTEGER NOT NULL REFERENCES fixtures(id),\n        kind TEXT NOT NULL CHECK (kind IN ('jingcai', 'pool')),\n        business_date TEXT NOT NULL,\n        code TEXT NOT NULL,\n        source_match_id TEXT,\n        is_single INTEGER,\n        UNIQUE (kind, business_date, code)\n    )",
-    "CREATE TABLE IF NOT EXISTS odds_snapshots (\n        id INTEGER PRIMARY KEY,\n        fixture_id INTEGER NOT NULL REFERENCES fixtures(id),\n        market_code TEXT NOT NULL,\n        selection_code TEXT NOT NULL,\n        source TEXT NOT NULL,\n        purpose TEXT NOT NULL DEFAULT 'live_capture'\n            CHECK (purpose IN ('live_capture', 'closing', 'backtest')),\n        odds REAL NOT NULL CHECK (odds > 0),\n        captured_at TEXT NOT NULL,\n        meta TEXT,\n        created_at TEXT NOT NULL, observed_at TEXT, source_updated_at TEXT, observation_id INTEGER\n            REFERENCES quote_observations(id),\n        UNIQUE (fixture_id, market_code, selection_code, source, captured_at, odds),\n        FOREIGN KEY (market_code, selection_code)\n            REFERENCES selections(market_code, code)\n    )",
+    "CREATE TABLE IF NOT EXISTS odds_snapshots (\n        id INTEGER PRIMARY KEY,\n        fixture_id INTEGER NOT NULL REFERENCES fixtures(id),\n        market_code TEXT NOT NULL,\n        selection_code TEXT NOT NULL,\n        source TEXT NOT NULL,\n        purpose TEXT NOT NULL DEFAULT 'live_capture'\n            CHECK (purpose IN ('live_capture', 'closing', 'backtest')),\n        odds REAL NOT NULL CHECK (odds > 0),\n        captured_at TEXT NOT NULL,\n        meta TEXT,\n        created_at TEXT NOT NULL, observed_at TEXT, source_updated_at TEXT, observation_id INTEGER\n            REFERENCES quote_observations(id),\n        UNIQUE (fixture_id, market_code, selection_code, source, captured_at, odds)\n    )",
     "CREATE TABLE IF NOT EXISTS ops_alert_events (\n            id INTEGER PRIMARY KEY AUTOINCREMENT,\n            fingerprint TEXT NOT NULL,\n            kind TEXT NOT NULL CHECK (kind IN ('alert', 'recovery')),\n            severity TEXT NOT NULL,\n            title TEXT NOT NULL,\n            body TEXT NOT NULL,\n            macos_delivery TEXT NOT NULL,\n            email_delivery TEXT NOT NULL,\n            detail TEXT,\n            created_at TEXT NOT NULL\n        )",
     "CREATE TABLE IF NOT EXISTS parlay_formula_tables (\n            formulas_sha256 TEXT PRIMARY KEY,\n            formulas TEXT NOT NULL,\n            first_observation_id INTEGER REFERENCES quote_observations(id),\n            created_at TEXT NOT NULL\n        )",
     "CREATE TABLE IF NOT EXISTS pool_matches (\n            id INTEGER PRIMARY KEY,\n            pool_period_id INTEGER NOT NULL REFERENCES pool_periods(id),\n            match_seq INTEGER NOT NULL,\n            source_match_id TEXT,\n            league TEXT,\n            kickoff_utc TEXT NOT NULL,\n            home_team TEXT NOT NULL,\n            away_team TEXT NOT NULL,\n            euro_odds_h REAL,\n            euro_odds_d REAL,\n            euro_odds_a REAL,\n            UNIQUE (pool_period_id, match_seq)\n        )",
@@ -852,6 +852,14 @@ def v80_post_iteration_needs_upgrade(conn: sqlite3.Connection) -> bool:
     bet_cols = {
         str(row[1]) for row in conn.execute("PRAGMA table_info(bets)").fetchall()
     }
+    leg_cols = {
+        str(row[1]) for row in conn.execute("PRAGMA table_info(bet_legs)").fetchall()
+    }
+    timeline_cols = {
+        str(row[1])
+        for row in conn.execute("PRAGMA table_info(bet_price_timeline)").fetchall()
+    }
+    evidence_cols = {"observation_sha256", "quote_source", "quote_observed_at"}
     public_shares_row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='public_shares'"
     ).fetchone()
@@ -871,6 +879,8 @@ def v80_post_iteration_needs_upgrade(conn: sqlite3.Connection) -> bool:
         or ("is_banker" not in pick_cols)
         or ("cancelled_at" not in bet_cols)
         or ("cancel_reason" not in bet_cols)
+        or (bool(leg_cols) and not evidence_cols <= leg_cols)
+        or (bool(timeline_cols) and not evidence_cols <= timeline_cols)
     )
 
 
@@ -878,6 +888,19 @@ def _ensure_column(conn: sqlite3.Connection, table: str, col: str, ddl: str) -> 
     cols = {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")}
     if col not in cols:
         conn.execute(ddl)
+
+
+def _ensure_evidence_columns(conn: sqlite3.Connection) -> None:
+    for table in ("bet_legs", "bet_price_timeline"):
+        if conn.execute(f"PRAGMA table_info({table})").fetchone() is None:
+            continue
+        for col in ("observation_sha256", "quote_source", "quote_observed_at"):
+            _ensure_column(
+                conn,
+                table,
+                col,
+                f"ALTER TABLE {table} ADD COLUMN {col} TEXT",
+            )
 
 
 def ensure_v80_post_iteration_schema(conn: sqlite3.Connection) -> None:
@@ -926,6 +949,7 @@ def ensure_v80_post_iteration_schema(conn: sqlite3.Connection) -> None:
     _ensure_column(
         conn, "bets", "cancel_reason", "ALTER TABLE bets ADD COLUMN cancel_reason TEXT"
     )
+    _ensure_evidence_columns(conn)
     public_shares_row = conn.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='public_shares'"
     ).fetchone()

@@ -144,24 +144,27 @@ def srct_coach_agreement(
         "corpus_available": False,
         "method": _METHOD_NOTE,
     }
-    with corpus_duckdb.reader(settings or get_settings(), attach_sqlite=True) as con:
+    confirmed_by_sid = {
+        str(sid): (int(hid), int(aid))
+        for sid, hid, aid in conn.execute(
+            "SELECT l.source_match_id, f.home_team_id, f.away_team_id "
+            "FROM source_match_links l "
+            "JOIN fixtures f ON f.id = l.fixture_id "
+            "WHERE l.source = 'srct' AND " + mapping.CONFIRMED_LINK_SQL_ALIASED
+        ).fetchall()
+    }
+    with corpus_duckdb.reader(settings or get_settings(), attach_sqlite=False) as con:
         if con is None:
             return report
-        raw_rows = con.execute(
-            "\n".join(
-                (
-                    "SELECT CAST(d.kickoff AS DATE) AS day,",
-                    "       f.home_team_id AS home_team_id,",
-                    "       f.away_team_id AS away_team_id,",
-                    "       d.home_coach AS home_coach,",
-                    "       d.away_coach AS away_coach",
-                    "FROM goalx.source_match_links l",
-                    "JOIN goalx.fixtures f ON f.id = l.fixture_id",
-                    "JOIN match_detail d ON d.sid = l.source_match_id",
-                    "WHERE l.source = 'srct' AND " + mapping.CONFIRMED_LINK_SQL_ALIASED,
-                )
-            )
+        detail_rows = con.execute(
+            "SELECT sid, CAST(kickoff AS DATE) AS day, home_coach, away_coach "
+            "FROM match_detail"
         ).fetchall()
+    raw_rows = [
+        (day, *confirmed_by_sid[str(sid)], hc, ac)
+        for sid, day, hc, ac in detail_rows
+        if str(sid) in confirmed_by_sid
+    ]
     report["corpus_available"] = True
     report["srct_covered_matches"] = len(raw_rows)
     by_team: dict[int, list[tuple[str, str | None]]] = {}

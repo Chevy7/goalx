@@ -293,7 +293,7 @@ omit = [
     "apps/backend/src/goalx_backend/flows.py",
     "apps/backend/src/goalx_backend/schedules.py",
     "apps/backend/src/goalx_backend/cli.py",
-    "apps/backend/src/goalx_backend/tasks.py",
+    "apps/backend/src/goalx_backend/tasks/*",
 ]
 
 [tool.coverage.report]

@@ -6344,6 +6344,93 @@
         "title": "CalibBinView",
         "description": "一个校准箱：模型最热向置信度 vs 实际命中率。"
       },
+      "CalibrationHealthView": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "healthy",
+              "expiring_soon",
+              "expired_fail_closed",
+              "missing",
+              "version_mismatch"
+            ],
+            "title": "Status"
+          },
+          "diagnostic_only": {
+            "type": "boolean",
+            "title": "Diagnostic Only"
+          },
+          "artifact_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artifact Version"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "remaining_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining Hours"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "diagnostic_only",
+          "artifact_version",
+          "sha256",
+          "expires_at",
+          "remaining_hours",
+          "reason"
+        ],
+        "title": "CalibrationHealthView",
+        "description": "Signed OOF CalibrationArtifact health and expiry sentinel."
+      },
       "CanonicalSelectionValuation": {
         "properties": {
           "fixture_id": {
@@ -7975,6 +8062,22 @@
             "type": "string",
             "minLength": 1,
             "title": "Blocking Reason Code"
+          },
+          "reference_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Source"
+          },
+          "outage_alert": {
+            "type": "boolean",
+            "title": "Outage Alert",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -12034,6 +12137,9 @@
           "disk": {
             "$ref": "#/components/schemas/DiskStatusView"
           },
+          "calibration": {
+            "$ref": "#/components/schemas/CalibrationHealthView"
+          },
           "channels": {
             "$ref": "#/components/schemas/AlertChannelsView"
           },
@@ -12058,6 +12164,7 @@
           "watermarks",
           "quarantine",
           "disk",
+          "calibration",
           "channels",
           "recent_alerts"
         ],
@@ -12347,6 +12454,42 @@
             ],
             "title": "Anchor Tier",
             "default": "pinnacle"
+          },
+          "competition": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Competition"
+          },
+          "calibration_cell_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calibration Cell Key"
+          },
+          "stadium_cluster": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stadium Cluster"
           }
         },
         "type": "object",

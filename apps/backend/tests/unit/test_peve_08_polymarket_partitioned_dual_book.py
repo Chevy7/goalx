@@ -18,6 +18,7 @@ from goalx_backend.config import Settings
 from goalx_backend.data import corpus_duckdb
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.ingest import polymarket as pm
+from goalx_backend.evaluation import polymarket_replay as pmr
 
 
 def _make_settings(tmp_path: Path) -> Settings:
@@ -134,7 +135,7 @@ def test_negrisk_merge_arb_edge_and_real_no_asks_vs_synthetic_fallback() -> None
             "no_asks": (pm.OrderbookLevel(price=0.64, size_usdc=1000.0),),
         },
     ]
-    syn = pm.synthesize_90m_3way_group(
+    syn = pmr.synthesize_90m_3way_group(
         markets_arb, fair_probs_90m={"h": 0.37, "d": 0.28, "a": 0.35}
     )
     band_500 = next(b for b in syn.overround_ladder if b.notional_usdc == 500.0)
@@ -156,7 +157,7 @@ def test_negrisk_merge_arb_edge_and_real_no_asks_vs_synthetic_fallback() -> None
 
     # When fee_bps makes 1 - max_fee_rate <= sum_vwap, merge_arb_edge must be None
     markets_fee = [dict(m, fee_bps=200.0) for m in markets_arb]
-    syn_fee = pm.synthesize_90m_3way_group(markets_fee)
+    syn_fee = pmr.synthesize_90m_3way_group(markets_fee)
     band_fee_500 = next(b for b in syn_fee.overround_ladder if b.notional_usdc == 500.0)
     assert band_fee_500.merge_arb_edge is None
 
@@ -166,7 +167,7 @@ def test_negrisk_merge_arb_edge_and_real_no_asks_vs_synthetic_fallback() -> None
         markets_arb[1],
         markets_arb[2],
     ]
-    syn_thin = pm.synthesize_90m_3way_group(markets_thin)
+    syn_thin = pmr.synthesize_90m_3way_group(markets_thin)
     band_thin_500 = next(
         b for b in syn_thin.overround_ladder if b.notional_usdc == 500.0
     )

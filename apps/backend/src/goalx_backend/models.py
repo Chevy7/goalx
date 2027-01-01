@@ -232,6 +232,9 @@ class BetLeg(BaseModel):
     selection_code: str
     locked_odds: float
     snapshot_id: int | None = None
+    observation_sha256: str | None = None
+    quote_source: str | None = None
+    quote_observed_at: str | None = None
     goal_line: float | None = None
 
 
@@ -422,6 +425,9 @@ class LegInput(BaseModel):
     # 同拒非正价，非 API 调用者不再绕过
     locked_odds: float = Field(gt=0, allow_inf_nan=False)
     snapshot_id: int | None = None
+    observation_sha256: str | None = None
+    quote_source: str | None = None
+    quote_observed_at: str | None = None
     goal_line: float | None = None
     valuation_id: str | None = None
     valuation_receipt: str | None = None

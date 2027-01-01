@@ -61,6 +61,7 @@ _RECORD_NAMES = (
     "intel-collect",
     "scout-line",
     "srct-shift",
+    "srct-pre-salestop-fastlane",
     "srct-remat",
     "identity-reconcile",
     "identity-observe",
@@ -77,6 +78,7 @@ _RECORD_NAMES = (
     "shadow-retrain",
     "core-backup",
     "srct-deep-silver",
+    "player-impact-remat",
     "polymarket-shadow",
     "fotmob-sync",
     "weather-sync",
@@ -123,14 +125,14 @@ def test_registry_pinned_to_full_batch() -> None:  # noqa: PLR0915 全量钉测�
     assert by_name["intel-collect"].cron == "40 10,22 * * *"
     assert by_name["scout-line"].cron == "50 10,22 * * *"
     assert by_name["srct-shift"].cron == "*/15 * * * *"
-    assert by_name["srct-remat"].cron == "10 8 * * *"
-    # 批 4/5：08:15（remat 后）收昨夜页+13:15 收午间开售波；观测面 08:50
-    # （gold 08:40 后、晨检 09:05 前）落当日证据件
-    assert by_name["identity-reconcile"].cron == "15 8,13 * * *"
+    assert by_name["srct-remat"].cron == "5 8 * * *"
+    # 批 4/5：早间拍并入 08:05 morning-materialize；13:15 保留午间开售波；
+    # 观测面 08:50（standalone cron 保留，resume=False）
+    assert by_name["identity-reconcile"].cron == "15 13 * * *"
     assert by_name["identity-observe"].cron == "50 8 * * *"
-    # 票 08：周一 08:05（srct-shift 08:00 拍尾后、remat 08:10 前，夜窗外）
+    # 票 08：周一 08:05（srct-shift 08:00 拍尾后，与早间组合流同点定拍）
     assert by_name["srct-tenure-sync"].cron == "5 8 * * 1"
-    assert by_name["gold-rebuild"].cron == "40 8 * * *"
+    assert by_name["gold-rebuild"].cron == "5 8 * * *"
     # 续修批 2d：周二 03:40（夜班采集窗内、无锚拍冲突）
     assert by_name["jc-silver-rebuild"].cron == "40 3 * * 2"
     # 票 03：每小时 :02/:32——错开 daily-capture 等整半点大拍，不同秒起跑抢写锁
@@ -167,6 +169,7 @@ def test_registry_pinned_to_full_batch() -> None:  # noqa: PLR0915 全量钉测�
         "monthly-read",
         "shadow-retrain",
         "srct-deep-silver",
+        "player-impact-remat",
         "polymarket-shadow",
         "fotmob-sync",
         "weather-sync",
@@ -184,6 +187,7 @@ def test_registry_pinned_to_full_batch() -> None:  # noqa: PLR0915 全量钉测�
         "gold-rebuild",
         "anchor-sentinel-capture",
         "core-backup",
+        "srct-pre-salestop-fastlane",
     }
     assert datasets.dead_names() == (
         "guardian-sync",
@@ -192,7 +196,12 @@ def test_registry_pinned_to_full_batch() -> None:  # noqa: PLR0915 全量钉测�
         "srcb-collect",
         "eu-odds-closing",
         "scout-line",
+        "srct-remat",
+        "identity-observe",
+        "gold-rebuild",
         "weekly-agent",
+        "srct-deep-silver",
+        "player-impact-remat",
     )
 
 
@@ -214,13 +223,16 @@ def test_schedules_serve_list_pinned_golden() -> None:
     组合面 7 个在前、注册面 17 个在后——serve 独立注册各面，键序非契约）。"""
     deps = schedules.build_deployments()
     assert tuple(deps) == (
+        "morning-materialize",
         "daily-capture",
         "daily-capture-window",
+        "daily-capture-window-evening",
         "draw-results-sync",
         "draw-results-sweep",
         "weekly-refresh",
         "daily-wrap",
         "baseline-freeze",
+        "baseline-freeze-evening",
         "auto-paper-day",
         "auto-paper-evening",
         "stack-watchdog",
@@ -232,8 +244,10 @@ def test_schedules_serve_list_pinned_golden() -> None:
         assert dep.timezone == "Asia/Shanghai"
         crons[name] = dep.cron
     assert crons == {
+        "morning-materialize": "5 8 * * *",
         "daily-capture": "0 10,19 * * *",
         "daily-capture-window": "30 12,16 * * *",
+        "daily-capture-window-evening": "0 21 * * *",
         "eu-odds-closing": "*/30 * * * *",
         "draw-results-sync": "*/30 0-5,18-23 * * *",
         "draw-results-sweep": "0 8 * * *",
@@ -247,15 +261,17 @@ def test_schedules_serve_list_pinned_golden() -> None:
         "srcb-collect": "40 10,22 * * *",
         "srct-night": "0 1 * * *",
         "srct-shift": "*/15 * * * *",
-        "srct-remat": "10 8 * * *",
-        "identity-reconcile": "15 8,13 * * *",
+        "srct-pre-salestop-fastlane": "5,10,20,25,35,40,50,55 * * * *",
+        "srct-remat": "5 8 * * *",
+        "identity-reconcile": "15 13 * * *",
         "identity-observe": "50 8 * * *",
         "srct-tenure-sync": "5 8 * * 1",
-        "gold-rebuild": "40 8 * * *",
+        "gold-rebuild": "5 8 * * *",
         "jc-silver-rebuild": "40 3 * * 2",
         "weekly-refresh": "10 6 * * 1",
         "daily-wrap": "30 23 * * *",
-        "baseline-freeze": "33 12,16,21 * * *",
+        "baseline-freeze": "33 12,16 * * *",
+        "baseline-freeze-evening": "3 21 * * *",
         "auto-paper-day": "31 12,16 * * *",
         "auto-paper-evening": "1 21 * * *",
         # 票 15：serve 栈守护 */30（healthy no-op / partial 告警 / dead 拉起）
@@ -272,7 +288,8 @@ def test_schedules_serve_list_pinned_golden() -> None:
         "monthly-read": "35 9 1 * *",
         "shadow-retrain": "35 10 * * *",
         "core-backup": "45 23 * * *",
-        "srct-deep-silver": "55 8 * * *",
+        "srct-deep-silver": "5 8 * * *",
+        "player-impact-remat": "5 8 * * *",
         "polymarket-shadow": "*/15 * * * *",
         "fotmob-sync": "25 11,17,21 * * *",
         "weather-sync": "20 11,17,21 * * *",
@@ -295,20 +312,23 @@ def test_resume_derivation() -> None:
     装配漏进清单即红（2026-10-31 daily-capture-window 实证漏法）。
     """
     assert set(schedules.RESUME_DEPLOYMENTS) == {
+        "morning-materialize",
         "daily-capture",
         "daily-capture-window",
+        "daily-capture-window-evening",
         "draw-results-sync",
         "draw-results-sweep",
         "weekly-refresh",
         "daily-wrap",
         "baseline-freeze",
-        "stack-watchdog",
+        "baseline-freeze-evening",
         *_RECORD_NAMES,
     } - set(datasets.dead_names())
     assert set(datasets.resume_names()).isdisjoint(datasets.dead_names())
     assert set(schedules.DEAD_DEPLOYMENTS) == {
         "auto-paper-day",
         "auto-paper-evening",
+        "stack-watchdog",
         *datasets.dead_names(),
     }
     assert set(schedules.DEAD_DEPLOYMENTS).isdisjoint(schedules.RESUME_DEPLOYMENTS)
@@ -391,6 +411,7 @@ def test_cli_surface_parses_with_handwritten_defaults() -> None:
     assert args.no_window is False
     assert args.list is False
     assert args.limit == 20
+    assert args.apac_lookback_days == srct.APAC_POSTMATCH_LOOKBACK_DAYS
     args = parser.parse_args(["srct-shift"])
     assert args.request_cap == srct_shift.SHIFT_REQUEST_CAP
     assert args.no_window is False
@@ -437,6 +458,7 @@ def test_run_cli_maps_args_to_task_kwargs(
         "no_window": False,
         "list_mode": True,
         "limit": 5,
+        "apac_lookback_days": srct.APAC_POSTMATCH_LOOKBACK_DAYS,
     }
 
     understat = next(

@@ -8,7 +8,8 @@
 
 - 个人、本地 Mac 运行；不做自动下单、多用户或 SaaS。纯分析 + 人工下单 + 真实票据回录。
 - 先纸面验证再谈真金：整赛季、CLV ≥200 注且 beat ≥60%、skill ≥0、复核无系统性错误之前，不放行真钱推荐。
-- 外部数据预算 ≤\$50/月；五域存储架构（`workstation` / `reference` RPO=0，`catalog` 可重建，`lake` 不可变原件，`runtime` 瞬态锁），单进程 `Granian --workers 1` + 内嵌 `APScheduler 3.11`（macOS `LaunchAgent` `org.goalx.workstation`），Prefect 4201 已彻底退役。
+- 外部数据预算 ≤\$50/月；**五域三库 `v2` 存储架构**（`workstation.sqlite` RPO=0 含全五种固定赔率玩法内容寻址 `BetLeg`/`bet_price_timeline` 报价凭证、默认 `?mode=ro` 从库 `ATTACH` 与 `v2` `/readyz` 缺列门禁，`reference.sqlite` RPO=0，`catalog.sqlite` 可重建，`lake/` 单进程单 `libsqlite3` 构建隔离 + 无锁 DuckDB 视图桥 + 银层双时态 `first_materialized_at` + 独立 `endogenous_match_features` 内生特征视图 + 支持多月分片按分片隔离流式自愈的铜层，`runtime/scheduler_heartbeat.json` 调度器心跳与锁）。
+- 单进程 `Granian --workers 1` + 内嵌 `APScheduler 3.11`（macOS `LaunchAgent` `org.goalx.workstation`）；多进程旧编排栈已彻底退役，由**外置三联心跳看门狗**（`LaunchAgent` `org.goalx.watchdog`，同时校验进程签名 + `/readyz` + `<corpus_root>/runtime/scheduler_heartbeat.json` 双面 `heartbeat_at`，输出 `WatchdogVerdict`: `healthy` / `dead` / `unresponsive_hang` / `foreign_or_held`，假死仅告警绝不盲拉双栈）守护。
 
 ## 数据流
 
@@ -16,68 +17,70 @@
 flowchart LR
     subgraph 外部源
         A[体彩官方网关\n竞彩全玩法快照+赛果+彩池]
-        T[源T 语料链\n书商赔率轨迹/xG/赛果\nraw→silver→gold]
-        C[football-data/Understat\n/Clubelo 历史与特征]
+        T[源T 语料链\n书商赔率轨迹/xG/赛果/深度\nraw→silver→gold]
+        P[PropLine Pinnacle\n1X2/AH/OU 独立哨兵]
+        M[Polymarket/FotMob/气象\n只读公开辅助源]
         D[官方开奖比分]
     end
     subgraph data 域
-        E[ingest 采集\nsporttery/srct/fdhist/results]
-        F[观测证据\nquote_observations\n+ data/observations 原始响应]
+        E[ingest 采集\nsporttery/srct/propline/polymarket/fotmob/weather]
+        F[观测证据\nquote_observations\n+ 按月分片铜层原件]
     end
-    G[(SQLite WAL\ndata/goalx.db\nappend-only 快照)]
+    G[(五域三库 v2\nworkstation + reference RPO=0\ncatalog 可重建 + lake/ Parquet)]
     subgraph modelling 域
         H[DC 分池训练\ndc_model + team_align]
-        I[10×10 比分矩阵\nscore_matrix]
-        J[Forecast\n哈希存证]
+        I[10×10 比分矩阵\nIPF 半全场闭合 + 解耦过离散]
+        J[Forecast / PricingKernel\nALR 单纯形滤波]
     end
     subgraph evaluation 域
-        K[资格判定 had-quote\n新鲜度/两源时差]
-        L[walk-forward 回测\nhaircut 校准]
-        M[前瞻验证 / CLV\n源T 收盘锚]
+        K[资格判定 had-quote\n新鲜度/两源时差/校准工件]
+        L[walk-forward 回测 / 影子回放\npolymarket_replay]
+        M2[前瞻验证 / CLV\n源T 收盘锚 + 三轴哨兵]
     end
     subgraph betting 域
-        N[Bet paper|live\n建议→回录→锁定\n意图指纹防重]
+        N[Bet paper|live\n内容寻址凭证 + 共模 rho_stress]
         O[Settlement\n开奖结算/更正冲正]
-        P[Bankroll / Cost 台账]
+        P2[Bankroll / Cost 台账]
     end
     subgraph 交付层
         Q[FastAPI api/\nPricingKernel 实时装配]
-        R[Web Workstation v3\n4+1 路由]
-        S[APScheduler 3.11 内嵌调度\nLaunchAgent 单进程]
+        R[Web Workstation v4\n4+1 路由]
+        S[APScheduler 3.11 内嵌调度\n08:05 六段 DAG + 拓扑补跑]
     end
-    A & T & C & D --> E --> F --> G
+    A & T & P & M & D --> E --> F --> G
     G --> H --> I --> J
     J --> K --> N
-    G --> L & M
+    G --> L & M2
     D --> O
-    N --> O --> P
+    N --> O --> P2
     G --> Q --> R
     S -.驱动.-> E & J & O
 ```
 
 关键语义（各处详细规则见 spec §5-§7 与 ADR-0001/0002）：
 
-- **开奖是唯一事实源**；赔率与预测都是 append-only 时点快照。时间区分 `source_updated_at` / `observed_at` / 入库时间，未知可空、不倒填。
-- **paper 与 live 是同一个 Bet 实体**（mode 字段），只有已购 live 产生真钱流水；未购建议的反事实统计不混入正式成绩。
+- **开奖是唯一事实源**；赔率与预测都是 append-only 时点快照。时间区分 `source_updated_at` / `observed_at` / `first_materialized_at` / 入库时间，未知可空、不倒填。
+- **paper 与 live 是同一个 Bet 实体**（mode 字段），只有已购 live 产生真钱流水；新锁定的 `BetLeg` 与 `bet_price_timeline` 同步固化内容寻址凭证（`observation_sha256`、`quote_source`、`quote_observed_at`），不依赖可重建 `catalog` 自增行号。
 - **正式候选门槛**：同义市场、同公司完整三向、可信匹配、新鲜度与两源时差达标（默认各 5 分钟）；不合格只观察不推荐，拒绝原因要可见。
 
 ## 领域包（ADR-0008：表 SQL 归属其领域包，跨包访问走包内函数）
 
 | 包 | 职责 | 要点 |
 | --- | --- | --- |
-| `data/` | 采集与证据 | `ingest/`（sporttery 竞彩、srct 语料链、fdhist/understat/clubelo 历史与特征、results 开奖）；fixtures/odds/results/pool 仓储；`quote_evidence`（报价证据与资格判定）；`today`（今日页聚合+六桶归因）；`mapping`（跨源身份映射，ADR-0012） |
-| `modelling/` | 概率基座 | `pricing_kernel` 多市场联合定价核（1X2 Shin + AH/OU Power + 有界残差）、`dc_model` Dixon-Coles、`team_align`、`score_matrix` 10×10（ADR-0006）、`forecast` |
-| `evaluation/` | 验证 | `live_pricing`（`/today` 与深研页实时定价核装配）、`corpus_pricing_confirmation`（`goalx pricing-confirm` 十年封存 `SaleStop` 前验证）、`backtest`（ADR-0007）、`clv`、`forward_validation` |
-| `betting/` | 生命周期 | `store`/`bets` 建议、回录与实体店回执、`account`（含实票滑点与 CLV 四步归因）、`probes`（`auto-v2` 含税阶死区与逆向选择拦截）、`tax_cliff` |
-| 根级共享 | — | `models.py`、`migrations.py`（v80 基线 + 幂等升级守卫）、`storage_schemas.py`（五域 STRICT 153 表）、`storage_backup.py`（RPO=0 热备含现役 legacy 桥）、`datasets.py`、`markets.py`、`odds_math.py`、`settlement.py`、`morning_check.py` |
-| 交付层 | — | `api/`（契约优先）、`cli.py`（含 `pricing-confirm` / `srct-deep-silver`）、`flows.py`、`schedules.py`（内嵌 `APScheduler 3.11`）、`main.py`/`server.py` |
+| `data/` | 采集与证据 | `ingest/`（sporttery 竞彩、srct 语料链含亚太五赛事 `120d` 赛后 `match_stats + match_analysis` 原件补采、propline 三市场哨兵与陈旧断流原文重验灰阶参考、polymarket 只读 HTTP/WS 分片落盘、fotmob/weather/results/zucai）；`corpus_duckdb` 无锁内存 Parquet 视图桥；`endogenous_features`（独立 `endogenous_match_features` 银层视图）；`quote_evidence`；`today`；`mapping`（ADR-0012） |
+| `modelling/` | 概率基座 | `pricing_kernel` 多市场联合定价核（含双维非对称半场拆分 `alpha_ht_home/away`）、`dc_model`、`team_align`、`score_matrix` 10×10（ADR-0006，含 `hafu()` IPF 边际闭合与双分量过离散核）、`forecast` |
+| `evaluation/` | 验证与回放 | `live_pricing`、`corpus_pricing_confirmation`、`polymarket_replay`（L2 VWAP 滑点模拟、领先-滞后影子回放与三向合成纯计算）、`polymarket_markout`（Maker/Taker Markout 回放）、`anchor_sentinel`（`1X2/AH/OU` 三轴哨兵）、`backtest`（ADR-0007）、`clv`、`forward_validation` |
+| `betting/` | 生命周期 | `store`/`bets`（全五玩法 + `auto-v2`/`live` 内容寻址凭证 + 只读从库 `ATTACH`）、`account`、`probes`、`parlay_optimizer`（在线三大串关接口自动注入共模相关性分层 `rho_stress`）、`tax_cliff` |
+| `tasks/` | 共享任务子包 | 按域拆分：`__init__.py`（全量重导出兼容门面）、`_shared.py`（连接/锚/子进程隔离/发布账/monkeypatch 解析）、`ingest.py`（外部采集同步）、`materialize.py`（银金层/球员冲击与 `08:05` 六段早间物化 DAG）、`identity.py`（身份对账/日账/隔离复算）、`evaluation.py`（定量评估/基准冻结/周月治理）、`ops.py`（`core_backup`） |
+| 根级共享 | — | `models.py`、`migrations.py`（v80 基线）、`storage_layout.py`（五域路由）、`storage_schemas.py`（五域 STRICT 155 表：`workstation` 44 / `reference` 29 / `catalog` 82）、`storage_backup.py`（RPO=0 热备 + GFS 保留）、`datasets.py`（35 项 `DatasetSpec`）、`watchdog.py`（外置三联探活）、`markets.py`、`odds_math.py`、`settlement.py`、`morning_check.py` |
+| 交付层 | — | `api/`（契约优先）、`cli.py`（含 `pricing-confirm` / `calibration-refresh` / `backup-core` / `watchdog`）、`flows.py`、`schedules.py`（内嵌 `APScheduler 3.11`，48 项任务 / 33 启用 / 15 停排或退役 + `catchup_after` Kahn 拓扑补跑）、`main.py`/`server.py` |
 
-Web（`apps/web/`）：Workstation v3 **4+1 路由**——作战台 `/desk`、单场深研 `/fixtures/$id`、票据与账本 `/portfolio`、语料与哨兵 `/ops`、量化实验室 `/lab`（含只读 Polymarket 影子面板）；`<xl` 屏幕提供悬浮 `UnifiedSlipDock` 抽屉。契约驱动：`contracts/openapi/v1.json` 单一事实源 → `openapi-typescript`（via `@typescript/typescript6` 兼容加载器）生成 TS 类型，CI 校验零漂移。
+Web（`apps/web/`）：Workstation v4 **4+1 路由**——作战台 `/desk`、单场深研 `/fixtures/$id`、票据与账本 `/portfolio`、语料与哨兵 `/ops`、量化实验室 `/lab`（含只读 Polymarket 影子面板）；`<xl` 屏幕提供悬浮 `UnifiedSlipDock` 抽屉。契约驱动：`contracts/openapi/v1.json` 单一事实源 → `openapi-typescript`（via `@typescript/typescript6` 兼容加载器）生成 TS 类型，CI 校验零漂移。
 
 ## 运行形态
 
 - **开发**：`task server`（`Granian --workers 1`）+ `task dev`（Vite `/api` 同源代理）。
-- **连续运行（Mac mini）**：macOS `LaunchAgent`（`org.goalx.workstation`）托管单进程 `Granian --workers 1` + 内嵌 `APScheduler 3.11`；核心调度含 `srct-remat`（Silver `v4` 增量自愈）、`srct-deep-silver`（8 表深度 Silver）、`srct-shift`、`polymarket-shadow`（只读公共盘口影子）、`fotmob-sync`、`weather-sync`、`gold-build`（`BUILD_MEMORY_LIMIT = "4GB"`）及每日 `core-backup`（SQLite Online Backup API + SHA-256 清单 + GFS 保留）；`understat-sync` 已停泊，`okooo_formation` / `news_pit_beat` 由配置旗标门控。
+- **连续运行（Mac mini）**：macOS `LaunchAgent` `org.goalx.workstation` 托管单进程 `Granian --workers 1` + 内嵌 `APScheduler 3.11`，配对 `org.goalx.watchdog` 外置三联看门狗周期校验 `/readyz` 与 `runtime/scheduler_heartbeat.json`；核心调度含 `01:00` `srct-night`（含亚太 `120d` 赛后两页原件补采）、`21:00/21:03` 晚间黄金锚配对、非整刻错峰（`5,10,20,25,35,40,50,55 * * * *`）临 `SaleStop` `60m` 三市场快车道（`srct-pre-salestop-fastlane`）、`08:05` `morning-materialize` 六段顺序 DAG（与 `身份日账` `5 8 * * *` `REQUIRED_RUNS` 对齐：`srct-remat → srct-deep-silver → player-impact-remat → identity-reconcile → gold-rebuild → identity-observe`）、`13:15` 午间 `identity-reconcile`（`catchup_after` 依赖 `morning-materialize`）、`srct-shift`、`polymarket-shadow`、`fotmob-sync`、`weather-sync` 与 `23:45` `core-backup`。
 
 ## 决策索引
 
@@ -87,7 +90,7 @@ Web（`apps/web/`）：Workstation v3 **4+1 路由**——作战台 `/desk`、�
 | [0002](adr/0002-unified-bet-entity.md) | 纸面与真金统一为单一 Bet 实体（mode: paper \| live） |
 | [0003](adr/0003-sqlite-single-node-storage.md) | SQLite 单机存储（WAL） |
 | [0004](adr/0004-openai-agents-for-llm-orchestration.md) | LLM 编排用 OpenAI Agents SDK |
-| [0005](adr/0005-prefect-task-orchestration.md) | Prefect 统一任务编排 |
+| [0005](adr/0005-prefect-task-orchestration.md) | （历史决策，已由单进程内嵌 APScheduler 3.11 替代）任务编排统一入口 |
 | [0006](adr/0006-score-matrix-canonical-probability.md) | 比分矩阵 10×10 为规范概率表示 |
 | [0007](adr/0007-euro-close-proxy-backtest-baseline.md) | 回测以有质量标记的欧赔为基准，合成价仅用于模型实验 |
 | [0008](adr/0008-domain-packages-own-their-tables.md) | 领域包拥有其表 SQL；跨包访问走包内函数 |
@@ -99,4 +102,4 @@ Web（`apps/web/`）：Workstation v3 **4+1 路由**——作战台 `/desk`、�
 
 ## 质量门禁
 
-`task check` 本地全量：harness 校验 → ruff（strict）+ `tach check`（ADR-0008）→ Astral `ty`（`src` + `tests`）→ pytest（覆盖率 ≥90%）→ Biome / TypeScript 7（`tsgo`）/ `dependency-cruiser` FSD / OKLCH token 门禁 → vitest + Playwright + axe → 契约零漂移（Redocly + codegen）。`main` 受 `no-commit-to-branch` 与 `CI gate` / `Deep CI gate` / `base-must-be-main` 保护。API 变更流程：改 FastAPI → `task contract-export` → 审 diff → `task contract-codegen` → 一并提交。
+`task check` 本地全量：harness 校验 → ruff（strict）+ `tach check`（ADR-0008，`exact = true`）→ Astral `ty`（`src` + `tests`）→ pytest（覆盖率 ≥90%，`tasks/*` 按编排层豁免）→ Biome / TypeScript 7（`tsgo`）/ `dependency-cruiser` FSD / OKLCH token 门禁 → vitest + Playwright + axe → 契约零漂移（Redocly + codegen）。`main` 受 `no-commit-to-branch` 与 `CI gate` / `Deep CI gate` / `base-must-be-main` 保护。API 变更流程：改 FastAPI → `task contract-export` → 审 diff → `task contract-codegen` → 一并提交。

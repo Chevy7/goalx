@@ -112,12 +112,14 @@ def test_cycle_healthy_noop_and_dead_pullup(tmp_path: Path) -> None:
     lock_path = tmp_path / "watchdog.lock"
     out_ok = wd.run_watchdog_cycle(
         probe=lambda: _health([GOALX_API_CMD]),
+        readyz_probe=lambda: (200, {"status": "ready", "schema_version": "80"}),
         spawn=_boom_spawn,
         log_path=log_path,
         lock_path=lock_path,
         now=NOW,
     )
     assert out_ok["state"] == wd.HEALTHY
+    assert out_ok["verdict"] == wd.HEALTHY
     assert out_ok["action"] == "noop"
 
     spawned: list[str] = []
@@ -136,6 +138,7 @@ def test_cycle_healthy_noop_and_dead_pullup(tmp_path: Path) -> None:
     assert spawned == ["called"]
     assert out_dead == {
         "state": wd.DEAD,
+        "verdict": wd.DEAD,
         "action": "pullup",
         "outcome": "up",
         "pid": 4242,

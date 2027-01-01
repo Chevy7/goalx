@@ -39,6 +39,7 @@ from goalx_backend.storage_schemas import (
     migrate_reference,
     migrate_workstation,
     read_user_version,
+    workstation_missing_additive_columns,
 )
 
 __all__ = [
@@ -52,6 +53,7 @@ __all__ = [
     "connect_research",
     "connect_workstation",
     "current_version",
+    "ensure_v2_workstation_additive_schema",
     "is_v2_domain_db_path",
     "migrate",
     "migrate_research",
@@ -145,8 +147,24 @@ def _ensure_v2_domain_migrated(domain: StorageDomain, db_path: Path) -> None:
         _VERIFIED_V2_DOMAINS.add(_domain_cache_key(domain, resolved))
 
 
+def _peer_is_at_target_version(domain: StorageDomain, db_path: Path) -> bool:
+    if not db_path.is_file():
+        return False
+    conn = open_domain_sqlite(domain, db_path, readonly=True)
+    try:
+        return read_user_version(conn) == DOMAIN_SCHEMA_VERSIONS[domain]
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
+
+
 def _ensure_v2_layout_ready(
-    primary: StorageDomain, peers: tuple[StorageDomain, ...], layout: StorageLayout
+    primary: StorageDomain,
+    peers: tuple[StorageDomain, ...],
+    layout: StorageLayout,
+    *,
+    writable_peers: bool = True,
 ) -> None:
     if primary == "workstation" and any(
         not layout.db_path(dom).is_file() for dom in ALL_STORAGE_DOMAINS
@@ -161,7 +179,10 @@ def _ensure_v2_layout_ready(
         return
     _ensure_v2_domain_migrated(primary, layout.db_path(primary))
     for peer in peers:
-        _ensure_v2_domain_migrated(peer, layout.db_path(peer))
+        peer_path = layout.db_path(peer)
+        if not writable_peers and _peer_is_at_target_version(peer, peer_path):
+            continue
+        _ensure_v2_domain_migrated(peer, peer_path)
 
 
 def _connect_v2_attached(
@@ -169,16 +190,20 @@ def _connect_v2_attached(
     layout: StorageLayout,
     *,
     readonly: bool,
+    writable_peers: bool = False,
 ) -> sqlite3.Connection:
     peers = _peer_domains(primary)
     primary_path = layout.db_path(primary)
+    attach_peers_ro = readonly or (primary == "workstation" and not writable_peers)
     if not readonly:
-        _ensure_v2_layout_ready(primary, peers, layout)
+        _ensure_v2_layout_ready(
+            primary, peers, layout, writable_peers=not attach_peers_ro
+        )
     conn = open_domain_sqlite(primary, primary_path, readonly=readonly)
     try:
         for peer in peers:
             peer_path = layout.db_path(peer)
-            if readonly:
+            if attach_peers_ro:
                 if not peer_path.is_file():
                     raise sqlite3.OperationalError(
                         f"missing v2 attached database: {peer_path}"
@@ -187,7 +212,7 @@ def _connect_v2_attached(
             else:
                 attach_target = str(peer_path.resolve())
             conn.execute(f"ATTACH DATABASE ? AS {quote_ident(peer)}", (attach_target,))
-            if not readonly:
+            if not attach_peers_ro:
                 conn.execute(
                     f"PRAGMA {quote_ident(peer)}.synchronous={synchronous_mode(peer)}"
                 )
@@ -197,12 +222,20 @@ def _connect_v2_attached(
     return conn
 
 
-def connect(db_path: str | Path = "", *, readonly: bool = False) -> sqlite3.Connection:
+def connect(
+    db_path: str | Path = "",
+    *,
+    readonly: bool = False,
+    writable_peers: bool = False,
+) -> sqlite3.Connection:
     """
     Open a goalx database connection with WAL and foreign keys on.
 
     v2 五域布局路径（``<state_root>/workstation/workstation.sqlite`` 等）自动按
     域 ``ATTACH`` 关联库；旧单库路径保持原行为。readonly 以 URI 模式打开。
+    当 ``primary == 'workstation'`` 且非 readonly 时，默认以 ``?mode=ro`` 只读
+    URI 挂载 ``reference`` 与 ``catalog``（仅显式跨域写入口传
+    ``writable_peers=True``）。
     """
     if db_path:
         resolved = Path(db_path)
@@ -217,7 +250,12 @@ def connect(db_path: str | Path = "", *, readonly: bool = False) -> sqlite3.Conn
             )
     if inferred is not None:
         primary_domain, layout = inferred
-        return _connect_v2_attached(primary_domain, layout, readonly=readonly)
+        return _connect_v2_attached(
+            primary_domain,
+            layout,
+            readonly=readonly,
+            writable_peers=writable_peers,
+        )
     # check_same_thread=False：连接按请求/任务独占，ASGI 测试线程与
     # Prefect worker 都可能跨线程使用自己的连接（WAL 支持单写多读）。
     if readonly:
@@ -484,6 +522,37 @@ def read_revision(conn: sqlite3.Connection) -> int:
     return int(conn.execute("PRAGMA data_version").fetchone()[0])
 
 
+def ensure_v2_workstation_additive_schema(db_path: str | Path) -> bool:
+    """
+    Idempotently heal missing additive columns on an existing v2 workstation DB.
+
+    Returns ``True`` when additive columns were applied, ``False`` when no action
+    was needed or when ``db_path`` is not an existing initialized v2 layout.
+    """
+    inferred = infer_domain_layout(db_path)
+    if inferred is None:
+        return False
+    _dom, layout = inferred
+    if any(not layout.db_path(dom).is_file() for dom in ALL_STORAGE_DOMAINS):
+        return False
+    expected = DOMAIN_SCHEMA_VERSIONS["workstation"]
+    ro = connect_domain("workstation", layout.workstation_db_path, readonly=True)
+    try:
+        uv = read_user_version(ro)
+        sv = current_version(ro)
+        missing = workstation_missing_additive_columns(ro)
+    finally:
+        ro.close()
+    if uv != expected or sv != expected or not missing:
+        return False
+    rw = connect_domain("workstation", layout.workstation_db_path, readonly=False)
+    try:
+        migrate_workstation(rw)
+    finally:
+        rw.close()
+    return True
+
+
 def verify_storage_ready(db_path: str | Path) -> int:
     """Verify legacy DB or all three v2 domain DBs are readable and at version."""
     inferred = infer_domain_layout(db_path)
@@ -500,6 +569,11 @@ def verify_storage_ready(db_path: str | Path) -> int:
             try:
                 uv = read_user_version(c)
                 sv = current_version(c)
+                missing = (
+                    workstation_missing_additive_columns(c)
+                    if dom == "workstation"
+                    else []
+                )
             finally:
                 c.close()
             if uv != expected or sv != expected:
@@ -507,14 +581,21 @@ def verify_storage_ready(db_path: str | Path) -> int:
                     f"{dom}.sqlite schema mismatch: "
                     f"user_version={uv} migrations={sv} expected={expected}"
                 )
+            if missing:
+                cols_desc = ", ".join(f"{tbl}.{col}" for tbl, col, _ddl in missing)
+                raise RuntimeError(
+                    "workstation.sqlite missing additive columns "
+                    f"({cols_desc})——先跑迁移"
+                )
         return DOMAIN_SCHEMA_VERSIONS["workstation"]
     expected = MIGRATIONS[-1][0]
     conn = connect(db_path, readonly=True)
     try:
         version = current_version(conn)
+        needs_post = version == expected and v80_post_iteration_needs_upgrade(conn)
     finally:
         conn.close()
-    if version != expected:
+    if version != expected or needs_post:
         raise RuntimeError(
             f"schema 版本不一致: db={version} deployed={expected}——先跑迁移"
         )

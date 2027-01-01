@@ -41,6 +41,8 @@ function unpricedHad(
 			raw_price_delta_pct: delta,
 			anchor_book_count: 2,
 			blocking_reason_code,
+			reference_source: null,
+			outage_alert: false,
 		},
 	};
 }

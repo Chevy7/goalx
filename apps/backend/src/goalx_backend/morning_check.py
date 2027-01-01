@@ -74,7 +74,7 @@ from goalx_backend.evaluation import (
     quality_gate,
     rag,
 )
-from goalx_backend.modelling import forecast
+from goalx_backend.modelling import calibrated, forecast
 
 OK = "ok"
 DEGRADED = "degraded"
@@ -248,18 +248,19 @@ def check_watchdog(
     except watchdog.ProbeError as exc:
         return CheckItem("watchdog", DEGRADED, f"进程探测不可用：{exc}")
     pullups = watchdog.count_recent_pullups(log_path, now=now)
+    hangs = watchdog.count_recent_unresponsive_hangs(log_path, now=now)
     marker = hold_path if hold_path is not None else watchdog.hold_marker_path()
     held = marker.exists()
     if health.status == watchdog.DEAD:
         status = FAIL
-    elif held or health.status == watchdog.PARTIAL or pullups > 0:
+    elif held or health.status == watchdog.PARTIAL or pullups > 0 or hangs > 0:
         status = DEGRADED
     else:
         status = OK
     return CheckItem(
         "watchdog",
         status,
-        f"24h 拉起 {pullups} 次 · 栈 {health.status}"
+        f"24h 拉起 {pullups} 次 · 假死 {hangs} 次 · 栈 {health.status}"
         + f"（在役 {list(health.alive)} 缺席 {list(health.missing)}）"
         + (" · 维护标记在场（看门狗不拉起；维护结束删除）" if held else ""),
     )
@@ -696,6 +697,23 @@ def check_prematch_snapshots(store: CorpusStore, *, now: datetime) -> CheckItem:
     )
 
 
+def _format_sentinel_line_part(axis: str, row: dict[str, Any]) -> tuple[str, str]:
+    status = str(row["status"])
+    metrics: dict[str, Any] = row["metrics"]
+    if axis in (
+        anchor_sentinel.AXIS_COVERAGE_SECOND_AH,
+        anchor_sentinel.AXIS_COVERAGE_SECOND_OU,
+    ):
+        metric = metrics.get("rate")
+        value = "" if metric is None else f" {float(metric):.3f}"
+        return status, f"{axis}={status}{value}(n={row['n_fixtures']})"
+    metric = metrics.get("mean")
+    value = "" if metric is None else f" {float(metric):.3f}"
+    mm = int(metrics.get("line_mismatch_count", 0))
+    mm_note = f" line_mismatch={mm}" if mm > 0 else ""
+    return status, f"{axis}={status}{value}{mm_note}(n={row['n_fixtures']})"
+
+
 def check_anchor_sentinel(conn: sqlite3.Connection, *, now: datetime) -> CheckItem:
     """
     项 20 断点哨兵（autoresearch 票 34，设计稿 13-sentinel-design §六）。
@@ -732,10 +750,26 @@ def check_anchor_sentinel(conn: sqlite3.Connection, *, now: datetime) -> CheckIt
         )
         value = "" if metric is None else f" {float(metric):.3f}"
         parts.append(f"{axis}={status}{value}(n={row['n_fixtures']})")
-        if status == "alert":
-            worst = FAIL
-        elif status in ("warn", "insufficient") and worst != FAIL:
-            worst = DEGRADED
+        worst = (
+            FAIL
+            if status == "alert"
+            else DEGRADED
+            if status in ("warn", "insufficient") and worst != FAIL
+            else worst
+        )
+    for axis in anchor_sentinel.LINE_AXES:
+        row = face.get(axis)
+        if row is None:
+            continue
+        status, part = _format_sentinel_line_part(axis, row)
+        parts.append(part)
+        worst = (
+            FAIL
+            if status == "alert"
+            else DEGRADED
+            if status in ("warn", "insufficient") and worst != FAIL
+            else worst
+        )
     latest_computed = max(str(row["computed_at"]) for row in face.values())
     age = _age_hours(latest_computed, now)
     if age is None or age > _SENTINEL_STALE_DAYS * 24:
@@ -1341,6 +1375,7 @@ def run_morning_check(
                 ),
                 check_quality_gate(conn),
                 check_identity_observe(store, now=resolved_now),
+                check_calibration_artifact(settings, now=resolved_now),
             )
         )
         with httpx.Client(verify=browser_ssl_context()) as client:
@@ -1477,4 +1512,49 @@ def check_identity_observe(store: CorpusStore, *, now: datetime) -> CheckItem:
         FAIL if problems else OK,
         (f"封账日={closed_day} 不绿: {'; '.join(problems)} | " if problems else "")
         + detail,
+    )
+
+
+def check_calibration_artifact(settings: Settings, *, now: datetime) -> CheckItem:
+    """折外校准工件健康与临期预警（≤7d 黄灯；过期/版本异常红灯 + diagnostic_only）。"""
+    health = calibrated.inspect_calibration_artifact(
+        settings.calibration_artifact_path,
+        now=now,
+    )
+    if health.status == "healthy":
+        remaining = (
+            f"{health.remaining_hours:.1f}"
+            if health.remaining_hours is not None
+            else "unknown"
+        )
+        return CheckItem(
+            "calibration_artifact",
+            OK,
+            f"status=healthy version={health.artifact_version} "
+            f"remaining_hours={remaining} diagnostic_only=False",
+        )
+    if health.status == "expiring_soon":
+        remaining = (
+            f"{health.remaining_hours:.1f}"
+            if health.remaining_hours is not None
+            else "unknown"
+        )
+        return CheckItem(
+            "calibration_artifact",
+            DEGRADED,
+            f"status=expiring_soon version={health.artifact_version} "
+            f"remaining_hours={remaining} "
+            f"expires_at={health.expires_at} diagnostic_only=False",
+        )
+    if health.status == "missing":
+        return CheckItem(
+            "calibration_artifact",
+            DEGRADED,
+            f"status=missing reason={health.reason} diagnostic_only=True",
+        )
+    return CheckItem(
+        "calibration_artifact",
+        FAIL,
+        f"status={health.status} version={health.artifact_version} "
+        f"reason={health.reason} expires_at={health.expires_at} diagnostic_only=True",
     )

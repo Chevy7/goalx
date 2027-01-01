@@ -18,6 +18,7 @@ from goalx_backend.data import jc_menu
 from goalx_backend.data.decision_supply import menu_receipt
 from goalx_backend.data.selection import LegRef
 from goalx_backend.db import read_revision
+from goalx_backend.modelling import calibrated
 from goalx_backend.models import BetMode, LegInput
 
 
@@ -41,6 +42,7 @@ def revalue(
     at: datetime,
     *,
     mode: BetMode = BetMode.PAPER,
+    loaded_calibration: calibrated.LoadedCalibration | None = None,
 ) -> Approval:
     """Do model work before acquiring a write lock. Ignore client numerics."""
     if all(leg.valuation_id is None for leg in legs):
@@ -60,8 +62,14 @@ def revalue(
             )
             for leg in legs
         ]
+        fids = [leg.fixture_id for leg in legs]
+        book = (
+            decision.read_book(conn, at, fids, loaded_calibration=loaded_calibration)
+            if loaded_calibration is not None
+            else decision.read_book(conn, at, fids)
+        )
         entries = ticket.resolve(
-            decision.read_book(conn, at, [leg.fixture_id for leg in legs]),
+            book,
             ticket.Draft(ticket_id="lock", legs=refs),
         )
         joint = ticket.evaluate(

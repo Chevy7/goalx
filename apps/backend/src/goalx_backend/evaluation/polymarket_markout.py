@@ -21,6 +21,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from goalx_backend.data.ingest import polymarket as pm
+from goalx_backend.evaluation import polymarket_replay as pmr
 
 AutoPullReason = Literal["lineup_window_auto_pull", "sharp_velocity_auto_pull"]
 ReplayMode = Literal["maker", "taker"]
@@ -571,7 +572,7 @@ def _run_taker_replay(
             continue
         chosen = ctx.frames[idx]
         if side == "buy":
-            vwap = pm.simulate_vwap_fill(chosen.asks, cfg.taker_notional_usdc)
+            vwap = pmr.simulate_vwap_fill(chosen.asks, cfg.taker_notional_usdc)
             fill_px = vwap.vwap_price
         else:
             synthetic_no_asks = tuple(
@@ -586,7 +587,7 @@ def _run_taker_replay(
                     key=lambda lv: lv.price,
                 )
             )
-            vwap = pm.simulate_vwap_fill(synthetic_no_asks, cfg.taker_notional_usdc)
+            vwap = pmr.simulate_vwap_fill(synthetic_no_asks, cfg.taker_notional_usdc)
             fill_px = (
                 round(1.0 - vwap.vwap_price, 6) if vwap.vwap_price is not None else None
             )

@@ -934,7 +934,7 @@ def test_morning_check_survives_poison_guardian_bronze(
         serve_log=tmp_path / "serve.log",
         watchdog_log=tmp_path / "watchdog.log",
     )
-    assert len(items) == 33  # 毒丸不废整检：33 项全产出（+批 5 项 32、续修批 2d 项 33）
+    assert len(items) == 34  # 毒丸不废整检：34 项全产出（+aah-t04 校准工件项 34）
     rag_item = next(item for item in items if item.name == "rag_index_lag")
     assert rag_item.status == DEGRADED
     assert "残行 1" in rag_item.detail

@@ -57,6 +57,8 @@ class DiagnosticMarketReference(BaseModel):
     raw_price_delta_pct: float | None = None
     anchor_book_count: int = Field(default=0, ge=0)
     blocking_reason_code: str = Field(min_length=1)
+    reference_source: str | None = None
+    outage_alert: bool = False
 
 
 class Unpriced(_Identity):

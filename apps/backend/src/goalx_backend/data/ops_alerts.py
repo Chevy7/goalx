@@ -34,7 +34,13 @@ from loguru import logger
 
 from goalx_backend.config import Settings
 from goalx_backend.data.corpus_store import CorpusStore
-from goalx_backend.db import atomic, table_exists, utc_now_iso
+from goalx_backend.db import (
+    atomic,
+    connect,
+    connect_catalog,
+    table_exists,
+    utc_now_iso,
+)
 
 CONSECUTIVE_FAILURE_THRESHOLD = 3
 NIGHT_SUMMARY_MAX_AGE_HOURS = 36.0
@@ -419,6 +425,100 @@ def emit_alert(
     if conn is not None:
         _persist_alerts(conn, [event], recorded_at=utc_now_iso())
     return event
+
+
+def _open_writable_alert_conn(
+    conn: sqlite3.Connection,
+) -> tuple[sqlite3.Connection | None, bool]:
+    """Return ``(writable_conn, should_close)`` for ``ops_alert_events`` persistence."""
+    db_files = {
+        str(row[1]): str(row[2] or "")
+        for row in conn.execute("PRAGMA database_list").fetchall()
+    }
+    catalog_file = db_files.get("catalog")
+    if catalog_file and Path(catalog_file).is_file():
+        return connect_catalog(catalog_file), True
+    query_only = int(conn.execute("PRAGMA query_only").fetchone()[0])
+    if query_only == 0:
+        return conn, False
+    main_file = db_files.get("main", "")
+    if main_file and Path(main_file).is_file():
+        return connect(main_file), True
+    return None, False
+
+
+def _has_alert_fingerprint(conn: sqlite3.Connection, fingerprint: str) -> bool:
+    if not table_exists(conn, "ops_alert_events"):
+        return False
+    row = conn.execute(
+        "SELECT 1 FROM ops_alert_events WHERE fingerprint = ? LIMIT 1",
+        (fingerprint,),
+    ).fetchone()
+    return row is not None
+
+
+def record_srct_outage_propline_alert(
+    conn: sqlite3.Connection,
+    *,
+    fixture_id: int,
+    business_date: str | None,
+    match_code: str | None,
+    recorded_at: str,
+) -> bool:
+    """
+    Record an idempotent per-(business_date, fixture_id) Source T outage alert row.
+
+    Safe to call from read-only GET connections (opens a short writable catalog/main
+    connection only on first sighting; zero external I/O inside any DB transaction).
+    """
+    bdate = business_date or recorded_at[:10]
+    code_label = match_code or f"fixture-{fixture_id}"
+    fp = f"srct_outage_propline:{bdate}:{fixture_id}"
+    if not table_exists(conn, "ops_alert_events") or _has_alert_fingerprint(conn, fp):
+        return False
+    writer, should_close = _open_writable_alert_conn(conn)
+    if writer is None:
+        return False
+    inserted = False
+    try:
+        if table_exists(writer, "ops_alert_events"):
+            with atomic(writer):
+                if not _has_alert_fingerprint(writer, fp):
+                    detail = {
+                        "fixture_id": fixture_id,
+                        "business_date": bdate,
+                        "match_code": code_label,
+                        "reference_source": "propline:pinnacle",
+                    }
+                    body = (
+                        f"场次 {fixture_id} ({code_label}) 源T报价缺失或超龄，"
+                        "已切换双侧核签 propline:pinnacle 灰阶参考"
+                        "（主估值保持 Unpriced）。"
+                    )
+                    writer.execute(
+                        """
+                        INSERT INTO ops_alert_events
+                            (fingerprint, kind, severity, title, body,
+                             macos_delivery, email_delivery, detail, created_at)
+                        VALUES (?, 'alert', 'warning', ?, ?,
+                                'ledger_only', 'ledger_only', ?, ?)
+                        """,
+                        (
+                            fp,
+                            f"源T断流灰阶容灾激活: {bdate} {code_label}",
+                            body,
+                            json.dumps(detail, ensure_ascii=False, sort_keys=True),
+                            recorded_at,
+                        ),
+                    )
+                    inserted = True
+    except sqlite3.Error as exc:
+        logger.warning("srct outage alert ledger write skipped: {}", exc)
+        return False
+    finally:
+        if should_close:
+            writer.close()
+    return inserted
 
 
 def run_ops_alert_check(  # noqa: PLR0913 - 测试接缝显式注入

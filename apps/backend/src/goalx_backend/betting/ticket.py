@@ -14,7 +14,9 @@ from goalx_backend.betting import decision, saleable, store
 from goalx_backend.betting import tax_cliff as tax
 from goalx_backend.betting.pricing_gate import (
     DEFAULT_K_CONSERVATIVE,
+    ParlayLegCorrelationMeta,
     joint_parlay_uncertainty,
+    resolve_max_pairwise_rho_stress,
 )
 from goalx_backend.data.pit import EvidenceGrade
 from goalx_backend.data.selection import CanonicalSelectionValuation as Priced
@@ -191,10 +193,26 @@ def evaluate(
             for leg in legs
         ],
     )
+    eff_rho_stress = (
+        resolve_max_pairwise_rho_stress(
+            [
+                ParlayLegCorrelationMeta(
+                    fixture_id=e.value.fixture_id,
+                    competition=e.face.competition,
+                    business_date=e.face.listing.business_date,
+                    calibration_cell_key=e.calibration_cell_key,
+                )
+                for e in items
+            ],
+            explicit_rho_stress=costs.rho_stress,
+        )
+        if len(items) > 1
+        else costs.rho_stress
+    )
     est = joint_parlay_uncertainty(
         [v.p_hat for v in values],
         [v.sigma_p for v in values],
-        rho_stress=costs.rho_stress,
+        rho_stress=eff_rho_stress,
         k=DEFAULT_K_CONSERVATIVE,
     )
     point = est.p_joint

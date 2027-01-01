@@ -61,6 +61,40 @@ HIERARCHY_LEVEL_NAMES: tuple[str, ...] = (
 )
 
 type CalibrationLoadStatus = Literal["ok", "missing", "version_mismatch"]
+type CalibrationHealthStatus = Literal[
+    "healthy",
+    "expiring_soon",
+    "expired_fail_closed",
+    "missing",
+    "version_mismatch",
+]
+
+DEFAULT_CALIBRATION_WARN_HOURS = 168.0
+
+
+@dataclass(frozen=True)
+class CalibrationHealth:
+    """Read-only health & expiry sentinel state for a CalibrationArtifact."""
+
+    status: CalibrationHealthStatus
+    diagnostic_only: bool
+    artifact_version: str | None
+    sha256: str | None
+    expires_at: str | None
+    remaining_hours: float | None
+    reason: str | None
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize health snapshot deterministically for ops API / CLI."""
+        return {
+            "status": self.status,
+            "diagnostic_only": self.diagnostic_only,
+            "artifact_version": self.artifact_version,
+            "sha256": self.sha256,
+            "expires_at": self.expires_at,
+            "remaining_hours": self.remaining_hours,
+            "reason": self.reason,
+        }
 
 
 @dataclass(frozen=True)
@@ -100,6 +134,11 @@ class Bucket:
             "horizon": self.horizon,
             "dimensions": list(self.dimensions),
         }
+
+    def canonical_key(self) -> str:
+        """Deterministic cell identifier for cross-leg common-mode grouping."""
+        dims = ",".join(self.dimensions)
+        return f"{self.market}|b{self.price_band}|{self.tier}|h{self.horizon}|d:{dims}"
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> Bucket:
@@ -572,8 +611,78 @@ def active_calibration_version_tag(
     return "none"
 
 
+def inspect_calibration_artifact(
+    path: Path | None,
+    *,
+    now: datetime,
+    expected_model: str = MODEL,
+    expected_policy: str | None = None,
+    warn_hours: float = DEFAULT_CALIBRATION_WARN_HOURS,
+) -> CalibrationHealth:
+    """Evaluate signed calibration artifact health and remaining validity window."""
+    loaded = load_calibration_artifact(
+        path, expected_model=expected_model, expected_policy=expected_policy
+    )
+    if loaded.status == "missing":
+        return CalibrationHealth(
+            status="missing",
+            diagnostic_only=True,
+            artifact_version=None,
+            sha256=None,
+            expires_at=None,
+            remaining_hours=None,
+            reason=loaded.reason or "calibration_missing",
+        )
+    if loaded.status == "version_mismatch" or loaded.artifact is None:
+        return CalibrationHealth(
+            status="version_mismatch",
+            diagnostic_only=True,
+            artifact_version=None,
+            sha256=None,
+            expires_at=None,
+            remaining_hours=None,
+            reason=loaded.reason or "calibration_version_mismatch",
+        )
+    artifact = loaded.artifact
+    aware_now = now.replace(tzinfo=UTC) if now.tzinfo is None else now.astimezone(UTC)
+    remaining_hours = (artifact.expires - aware_now).total_seconds() / 3600.0
+    expires_at = artifact.expires.astimezone(UTC).isoformat()
+    if remaining_hours <= 0.0:
+        return CalibrationHealth(
+            status="expired_fail_closed",
+            diagnostic_only=True,
+            artifact_version=artifact.artifact_version,
+            sha256=artifact.sha256,
+            expires_at=expires_at,
+            remaining_hours=round(remaining_hours, 2),
+            reason="calibration_expired",
+        )
+    if remaining_hours <= warn_hours:
+        return CalibrationHealth(
+            status="expiring_soon",
+            diagnostic_only=False,
+            artifact_version=artifact.artifact_version,
+            sha256=artifact.sha256,
+            expires_at=expires_at,
+            remaining_hours=round(remaining_hours, 2),
+            reason="calibration_expiring_soon",
+        )
+    return CalibrationHealth(
+        status="healthy",
+        diagnostic_only=False,
+        artifact_version=artifact.artifact_version,
+        sha256=artifact.sha256,
+        expires_at=expires_at,
+        remaining_hours=round(remaining_hours, 2),
+        reason=None,
+    )
+
+
 def projection(
-    matrix: ScoreMatrix, split: float, market: Market, line: float | None
+    matrix: ScoreMatrix,
+    split: float | tuple[float, float],
+    market: Market,
+    line: float | None,
 ) -> dict[str, float]:
     """Read a legal marginal without substituting one market for another."""
     if market == "hhad":
@@ -619,7 +728,8 @@ def estimate(
 ) -> Estimate | None:
     """Propagate covariance with log-intensity central perturbations of ScoreMatrix."""
     market = cell.bucket.market
-    p = projection(kernel.matrix, kernel.alpha_ht, market, line).get(code)
+    base_split = kernel.half_split
+    p = projection(kernel.matrix, base_split, market, line).get(code)
     if p is None or not 0 < p < 1 or not 0 <= feasible_min <= p:
         return None
     variance = 0.0
@@ -630,17 +740,27 @@ def estimate(
         for sign in (-1, 1):
             h = kernel.lam_home * math.exp(sign * d_eta_h)
             a = kernel.lam_away * math.exp(sign * d_eta_a)
-            rho, split = kernel.rho + sign * dr, kernel.alpha_ht + sign * ds
+            rho = kernel.rho + sign * dr
+            if kernel.alpha_ht_home == kernel.alpha_ht_away:
+                split: float | tuple[float, float] = kernel.alpha_ht + sign * ds
+                split_ok = 0 < split < 1
+            else:
+                sh = kernel.alpha_ht_home + sign * ds
+                sa = kernel.alpha_ht_away + sign * ds
+                split = (sh, sa)
+                split_ok = 0 < sh < 1 and 0 < sa < 1
             if (
                 not math.isfinite(h)
                 or not math.isfinite(a)
                 or min(h, a) <= 0
                 or max(h, a) > _MAX_PERTURBED_RATE
-                or not 0 < split < 1
+                or not split_ok
                 or min(1 - h * a * rho, 1 + h * rho, 1 + a * rho, 1 - rho) < 0
             ):
                 return None
-            grid = ScoreMatrix.from_lambdas(h, a, rho=rho)
+            grid = ScoreMatrix.from_overdispersed(
+                h, a, rho=rho, overdispersion=kernel.kappa
+            )
             ends.append(projection(grid, split, market, line)[code])
         variance += ((ends[1] - ends[0]) / 2) ** 2
     sigma = max(math.sqrt(variance), cell.floor)

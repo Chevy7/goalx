@@ -342,6 +342,47 @@ def embed_pending(
     return stats
 
 
+def connect_rag_in_memory(
+    conn: sqlite3.Connection, *, namespace: str = NAMESPACE_LESSON
+) -> duckdb.DuckDBPyConnection:
+    """
+    Materialize ``rag_embeddings`` for ``namespace`` into a pure ``:memory:`` DuckDB.
+
+    Eliminates DuckDB ``ATTACH ... (TYPE sqlite)`` when ``conn`` is already open in
+    the same process (preventing dual-``libsqlite3`` POSIX ``fcntl`` lock clearing).
+    """
+    con = duckdb.connect(":memory:")
+    try:
+        con.execute("CREATE SCHEMA IF NOT EXISTS goalx_catalog")
+        con.execute(
+            """
+            CREATE TABLE goalx_catalog.rag_embeddings (
+                namespace VARCHAR,
+                item_id VARCHAR,
+                model_id VARCHAR,
+                dim INTEGER,
+                vec VARCHAR
+            )
+            """
+        )
+        rows = conn.execute(
+            """
+            SELECT namespace, item_id, model_id, dim, vec
+            FROM rag_embeddings WHERE namespace = ?
+            """,
+            (namespace,),
+        ).fetchall()
+        if rows:
+            con.executemany(
+                "INSERT INTO goalx_catalog.rag_embeddings VALUES (?, ?, ?, ?, ?)",
+                [(str(r[0]), str(r[1]), str(r[2]), int(r[3]), str(r[4])) for r in rows],
+            )
+    except BaseException:
+        con.close()
+        raise
+    return con
+
+
 def connect_rag(db_path: str | Path) -> duckdb.DuckDBPyConnection:
     """
     RAG 检索侧 DuckDB 连接：内存 duck + 语料向量库只读 ATTACH。

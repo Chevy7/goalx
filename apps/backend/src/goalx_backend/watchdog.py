@@ -63,18 +63,36 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 
 from loguru import logger
+
+from goalx_backend.config import get_settings
+from goalx_backend.data import ops_alerts
+
+type WatchdogVerdict = Literal[
+    "healthy",
+    "dead",
+    "unresponsive_hang",
+    "foreign_or_held",
+]
 
 HEALTHY = "healthy"
 PARTIAL = "partial"
 DEAD = "dead"
+UNRESPONSIVE_HANG = "unresponsive_hang"
+FOREIGN_OR_HELD = "foreign_or_held"
+
+DEFAULT_READYZ_URL = "http://127.0.0.1:8000/readyz"
+DEFAULT_READYZ_TIMEOUT_SECONDS = 3.0
+DEFAULT_MAX_HEARTBEAT_STALENESS_SECONDS = 600.0
 
 SCHEDULES = "schedules"
 API = "api"
@@ -315,6 +333,27 @@ def _serve_up(health: StackHealth) -> bool:
     return all(component in health.alive for component in _SERVE_COMPONENTS)
 
 
+def _launchd_safe_env() -> dict[str, str]:
+    """Ensure Homebrew / user-local tool directories exist on PATH under launchd."""
+    env = dict(os.environ)
+    existing = [p for p in env.get("PATH", "").split(os.pathsep) if p]
+    seen = set(existing)
+    for extra in (
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        str(Path.home() / ".local" / "bin"),
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",
+        "/sbin",
+    ):
+        if extra not in seen:
+            existing.append(extra)
+            seen.add(extra)
+    env["PATH"] = os.pathsep.join(existing)
+    return env
+
+
 def pull_up_stack(
     *,
     repo_root: Path | None = None,
@@ -339,11 +378,13 @@ def pull_up_stack(
     root = repo_root if repo_root is not None else default_repo_root()
     serve_log = root / ".scratch" / "goalx-server.log"
     serve_log.parent.mkdir(parents=True, exist_ok=True)
+    spawn_env = _launchd_safe_env()
     with serve_log.open("a", encoding="utf-8") as sink:
         try:
             proc = popen(
                 ["task", "server"],
                 cwd=root,
+                env=spawn_env,
                 stdin=subprocess.DEVNULL,
                 stdout=sink,
                 stderr=sink,
@@ -417,10 +458,315 @@ def count_recent_pullups(path: Path, *, now: datetime, hours: float = 24.0) -> i
     return count
 
 
-def run_watchdog_cycle(
+def count_recent_unresponsive_hangs(
+    path: Path, *, now: datetime, hours: float = 24.0
+) -> int:
+    """Count ``event=unresponsive-hang`` ledger entries within the past ``hours``."""
+    if not path.is_file():
+        return 0
+    aware_now = now.replace(tzinfo=UTC) if now.tzinfo is None else now.astimezone(UTC)
+    cutoff = aware_now - timedelta(hours=hours)
+    count = 0
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        stamp, _, rest = line.partition(" ")
+        if not rest.startswith("event=unresponsive-hang "):
+            continue
+        try:
+            parsed = datetime.fromisoformat(stamp)
+        except ValueError:
+            continue
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        if parsed.astimezone(UTC) >= cutoff:
+            count += 1
+    return count
+
+
+def scheduler_heartbeat_path(corpus_root: Path | None = None) -> Path:
+    """Canonical on-disk heartbeat file written by ``EmbeddedScheduler``."""
+    root = corpus_root if corpus_root is not None else get_settings().corpus_root
+    return root / "runtime" / "scheduler_heartbeat.json"
+
+
+_HEARTBEAT_STOPPED_SENTINEL = "__scheduler_not_running__"
+
+
+def default_heartbeat_file_probe(
+    heartbeat_path: Path | None = None,
+) -> str | None:
+    """Read ``<corpus_root>/runtime/scheduler_heartbeat.json`` heartbeat timestamp."""
+    path = heartbeat_path if heartbeat_path is not None else scheduler_heartbeat_path()
+    if not path.is_file():
+        return None
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("scheduler_heartbeat.json must be a JSON object")
+    if raw.get("running") is not True:
+        return _HEARTBEAT_STOPPED_SENTINEL
+    hb = raw.get("heartbeat_at")
+    return hb if isinstance(hb, str) and hb.strip() else None
+
+
+def default_readyz_probe(
+    url: str = DEFAULT_READYZ_URL,
+    *,
+    timeout: float = DEFAULT_READYZ_TIMEOUT_SECONDS,
+) -> tuple[int, dict[str, object]]:
+    """Probe local ``/readyz`` endpoint over HTTP with bounded timeout."""
+    req = urllib.request.Request(url, method="GET")  # noqa: S310 local loopback probe
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+            status = int(resp.status)
+            raw = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        body_raw = exc.read().decode("utf-8", errors="replace")
+        try:
+            decoded = json.loads(body_raw)
+            parsed: dict[str, object] = decoded if isinstance(decoded, dict) else {}
+        except json.JSONDecodeError:
+            parsed = {"detail": body_raw[:200]}
+        return int(exc.code), parsed
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError("readyz response must be a JSON object")
+    return status, data
+
+
+def _parse_iso_utc(raw: object) -> datetime | None:
+    if isinstance(raw, datetime):
+        return raw.replace(tzinfo=UTC) if raw.tzinfo is None else raw.astimezone(UTC)
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (
+        parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+    )
+
+
+def _validate_heartbeat_value(
+    hb_raw: object,
+    *,
+    now: datetime,
+    max_heartbeat_staleness_seconds: float,
+) -> str | None:
+    if hb_raw is None:
+        return "heartbeat_missing"
+    if hb_raw == _HEARTBEAT_STOPPED_SENTINEL:
+        return "scheduler_not_running"
+    hb_dt = _parse_iso_utc(hb_raw)
+    if hb_dt is None:
+        return "heartbeat_invalid"
+    aware_now = now.replace(tzinfo=UTC) if now.tzinfo is None else now.astimezone(UTC)
+    age_seconds = (aware_now - hb_dt).total_seconds()
+    if age_seconds > max_heartbeat_staleness_seconds:
+        return f"heartbeat_stale:{int(age_seconds)}s"
+    return None
+
+
+def _check_external_heartbeat_freshness(
+    body: dict[str, object],
+    *,
+    heartbeat_probe: Callable[[], datetime | str | None] | None,
+    now: datetime,
+    max_heartbeat_staleness_seconds: float,
+) -> str | None:
+    running = body.get("scheduler_running")
+    if running not in (True, "true"):
+        return (
+            "heartbeat_missing"
+            if "heartbeat_at" not in body and "scheduler_running" not in body
+            else "scheduler_not_running"
+        )
+    http_err = _validate_heartbeat_value(
+        body.get("heartbeat_at"),
+        now=now,
+        max_heartbeat_staleness_seconds=max_heartbeat_staleness_seconds,
+    )
+    if http_err is not None:
+        return http_err
+    probe_fn = (
+        heartbeat_probe if heartbeat_probe is not None else default_heartbeat_file_probe
+    )
+    try:
+        file_hb: object = probe_fn()
+    except Exception as exc:
+        return f"heartbeat_probe_error:{type(exc).__name__}"
+    return _validate_heartbeat_value(
+        file_hb,
+        now=now,
+        max_heartbeat_staleness_seconds=max_heartbeat_staleness_seconds,
+    )
+
+
+def _check_heartbeat_freshness(
+    body: dict[str, object],
+    *,
+    heartbeat_probe: Callable[[], datetime | str | None] | None,
+    now: datetime,
+    max_heartbeat_staleness_seconds: float,
+    external: bool = False,
+) -> str | None:
+    if external:
+        return _check_external_heartbeat_freshness(
+            body,
+            heartbeat_probe=heartbeat_probe,
+            now=now,
+            max_heartbeat_staleness_seconds=max_heartbeat_staleness_seconds,
+        )
+    if heartbeat_probe is not None:
+        try:
+            hb_raw: object = heartbeat_probe()
+        except Exception as exc:
+            return f"heartbeat_probe_error:{type(exc).__name__}"
+        return _validate_heartbeat_value(
+            hb_raw,
+            now=now,
+            max_heartbeat_staleness_seconds=max_heartbeat_staleness_seconds,
+        )
+    hb_raw = body.get("heartbeat_at")
+    if hb_raw is None:
+        return (
+            "heartbeat_missing"
+            if body.get("scheduler_running") in (True, "true")
+            else None
+        )
+    return _validate_heartbeat_value(
+        hb_raw,
+        now=now,
+        max_heartbeat_staleness_seconds=max_heartbeat_staleness_seconds,
+    )
+
+
+def _evaluate_liveness_triad(
+    *,
+    readyz_probe: Callable[[], tuple[int, dict[str, object]]],
+    heartbeat_probe: Callable[[], datetime | str | None] | None,
+    now: datetime,
+    max_heartbeat_staleness_seconds: float,
+    external: bool = False,
+) -> str | None:
+    """Return hang reason string when ``/readyz`` or heartbeat fails; else None."""
+    try:
+        status_code, body = readyz_probe()
+    except (OSError, ValueError, urllib.error.URLError) as exc:
+        return f"readyz_error:{type(exc).__name__}"
+    if status_code != 200 or body.get("status") != "ready":  # noqa: PLR2004
+        return f"readyz_status:{status_code}"
+    return _check_heartbeat_freshness(
+        body,
+        heartbeat_probe=heartbeat_probe,
+        now=now,
+        max_heartbeat_staleness_seconds=max_heartbeat_staleness_seconds,
+        external=external,
+    )
+
+
+def _emit_hang_alert_safely(
+    alert_fn: Callable[[str, str], object] | None,
+    *,
+    reason: str,
+    alive: tuple[str, ...],
+) -> None:
+    if alert_fn is None:
+        return
+    title = "GoalX 服务假死告警 (unresponsive_hang)"
+    body = (
+        f"进程在役 ({list(alive)}) 但探活失败：{reason}。"
+        "看门狗仅告警留账，严禁盲目双启第二实例。"
+    )
+    try:
+        alert_fn(title, body)
+    except Exception as exc:
+        logger.error("watchdog alert dispatch failed: {}", exc)
+
+
+def _handle_healthy_triad(  # noqa: PLR0913
+    health: StackHealth,
+    *,
+    readyz_probe: Callable[[], tuple[int, dict[str, object]]] | None,
+    heartbeat_probe: Callable[[], datetime | str | None] | None,
+    alert_fn: Callable[[str, str], object] | None,
+    max_heartbeat_staleness_seconds: float,
+    log_path: Path,
+    now: datetime,
+    external: bool = False,
+) -> dict[str, object]:
+    probe_http = readyz_probe if readyz_probe is not None else default_readyz_probe
+    hang_reason = _evaluate_liveness_triad(
+        readyz_probe=probe_http,
+        heartbeat_probe=heartbeat_probe,
+        now=now,
+        max_heartbeat_staleness_seconds=max_heartbeat_staleness_seconds,
+        external=external,
+    )
+    if hang_reason is not None:
+        logger.error(
+            "watchdog: unresponsive_hang——进程在役 {} 但探活失败 ({})，仅告警不拉起",
+            list(health.alive),
+            hang_reason,
+        )
+        _append_ledger_safely(
+            log_path,
+            now=now,
+            event="unresponsive-hang",
+            detail=(
+                f"reason={hang_reason} outcome=alert_only alive={list(health.alive)}"
+            ),
+        )
+        _emit_hang_alert_safely(alert_fn, reason=hang_reason, alive=health.alive)
+        return {
+            "state": HEALTHY,
+            "verdict": UNRESPONSIVE_HANG,
+            "action": "alert_only",
+            "reason": hang_reason,
+            "alive": list(health.alive),
+        }
+    logger.debug("watchdog: 栈健康（{} 全在役）", "/".join(health.alive))
+    return {
+        "state": HEALTHY,
+        "verdict": HEALTHY,
+        "action": "noop",
+        "alive": list(health.alive),
+    }
+
+
+def _handle_foreign_stack(
+    health: StackHealth, *, log_path: Path, now: datetime
+) -> dict[str, object]:
+    logger.warning(
+        "watchdog: 异己 goalx 栈在场（任一 venv 实体）——拒绝拉起"
+        + "（防多栈/孤儿 Runner），清单：{}",
+        list(health.foreign),
+    )
+    _append_ledger_safely(
+        log_path,
+        now=now,
+        event="foreign-hold",
+        detail=(
+            f"reason=foreign-stack outcome=hold state_after={health.status}"
+            + f" foreign_n={len(health.foreign)} foreign="
+            + " ; ".join(health.foreign)[:_FOREIGN_LEDGER_MAX_CHARS]
+        ),
+    )
+    return {
+        "state": health.status,
+        "verdict": FOREIGN_OR_HELD,
+        "action": "hold",
+        "foreign": list(health.foreign),
+    }
+
+
+def run_watchdog_cycle(  # noqa: PLR0913 - explicit testable probes
     *,
     probe: Callable[[], StackHealth] = probe_stack,
     spawn: Callable[[], PullupResult] = pull_up_stack,
+    readyz_probe: Callable[[], tuple[int, dict[str, object]]] | None = None,
+    heartbeat_probe: Callable[[], datetime | str | None] | None = None,
+    alert_fn: Callable[[str, str], object] | None = None,
+    max_heartbeat_staleness_seconds: float = DEFAULT_MAX_HEARTBEAT_STALENESS_SECONDS,
     log_path: Path | None = None,
     lock_path: Path | None = None,
     now: datetime | None = None,
@@ -428,24 +774,14 @@ def run_watchdog_cycle(
     hold_path: Path | None = None,
 ) -> dict[str, object]:
     """
-    一个守护周期：探测 → 三态行动（deployment 定拍与手动触发共用入口）。
+    一个守护周期：进程签名 + ``/readyz`` + 调度心跳三联四态判定。
 
-    ``external`` 标记外部守护入口（launchd 每 30 分钟、``goalx watchdog``
-    演练），它比 serve 内定拍多两件事——serve 内定拍的宿主就是调度进程，
-    它不在时定拍也不在，且内部视角不许有拉起权：
-
-    - healthy：no-op（debug 一行——常态静默，serve 日志不涨）；
-    - partial：零动作 + WARNING（存活清单供人工；红线：不自动补）。
-      **唯一例外**（仅 ``external``）：恰好只缺调度进程（prefect server 与
-      API 在役）——走 dead 同一套锁内拉起，落账 ``reason=schedules-only``；
-    - dead：flock 拉起互斥（持锁跨 spawn+确认窗，并发周期串行化）→
-      锁内重探（见调度进程在役 / serve-schedules 进程树在途即 abort——他方
-      已拉起或在起，防双栈）→ 异己 goalx 栈（任一 venv 实体）在场即 hold
-      拒绝（多栈防线）→ 拉起 + 落账；
-    - 维护标记（仅 ``external``，``hold_path`` 缺省 ``hold_marker_path()``）：
-      在场则两条拉起面都不动作——计划内停栈的显式出口，崩溃与人为停机在
-      进程面上无法区分；
-    - 探测失败：零动作（fail-closed——枚举不可用不得盲拉起）。
+    四态 ``verdict``（与既有 ``state`` / ``action`` 兼容并行）：
+    - ``healthy``：本 venv 进程唯一在役 ∧ /readyz 200 ∧ 心跳新鲜 → no-op；
+    - ``dead``：无本栈进程且无维护标记/异己栈 → 锁内复核后安全拉起；
+    - ``unresponsive_hang``：进程在役但 /readyz 超时/异常或心跳陈旧 →
+      写入 ``event=unresponsive-hang`` 台账并调用 ``alert_fn``，**绝不拉起**；
+    - ``foreign_or_held``：维护标记（外部入口）或异己工作树进程在场 → 零动作。
     """
     resolved_now = now or datetime.now(UTC)
     resolved_log = log_path if log_path is not None else watchdog_log_path()
@@ -456,9 +792,27 @@ def run_watchdog_cycle(
     except ProbeError as exc:
         logger.error("watchdog 进程探测失败，零动作（fail-closed）：{}", exc)
         return {"state": "probe-error", "action": "none", "error": str(exc)}
+    if held:
+        return {
+            "state": health.status,
+            "verdict": FOREIGN_OR_HELD,
+            "action": "hold",
+            "reason": MAINTENANCE_HOLD,
+            **({"alive": list(health.alive)} if health.alive else {}),
+        }
+    if health.foreign:
+        return _handle_foreign_stack(health, log_path=resolved_log, now=resolved_now)
     if health.status == HEALTHY:
-        logger.debug("watchdog: 栈健康（{} 全在役）", "/".join(health.alive))
-        return {"state": HEALTHY, "action": "noop", "alive": list(health.alive)}
+        return _handle_healthy_triad(
+            health,
+            readyz_probe=readyz_probe,
+            heartbeat_probe=heartbeat_probe,
+            alert_fn=alert_fn,
+            max_heartbeat_staleness_seconds=max_heartbeat_staleness_seconds,
+            log_path=resolved_log,
+            now=resolved_now,
+            external=external,
+        )
     lock = lock_path if lock_path is not None else pullup_lock_path()
     schedules_only = health.missing == (SCHEDULES,)
     if health.status == PARTIAL and not (external and not held and schedules_only):
@@ -470,14 +824,12 @@ def run_watchdog_cycle(
         )
         return {
             "state": PARTIAL,
+            "verdict": FOREIGN_OR_HELD,
             "action": "hold",
-            **({"reason": MAINTENANCE_HOLD} if held else {}),
             "alive": list(health.alive),
             "missing": list(health.missing),
             "evidence": list(health.evidence),
         }
-    if health.status == DEAD and held:
-        return {"state": DEAD, "action": "hold", "reason": MAINTENANCE_HOLD}
     return _locked_pullup_action(
         probe=probe,
         spawn=spawn,
@@ -533,20 +885,35 @@ def _locked_pullup_action(
             return {"state": "probe-error", "action": "none", "error": str(exc)}
         if hold is not None and hold.exists():
             logger.warning("watchdog: 锁内复核见维护标记在场（{}）——不拉起", hold)
-            return {"state": state, "action": "hold", "reason": MAINTENANCE_HOLD}
+            return {
+                "state": state,
+                "verdict": FOREIGN_OR_HELD,
+                "action": "hold",
+                "reason": MAINTENANCE_HOLD,
+            }
         if API in recheck.alive:
             logger.warning(
                 "watchdog: 锁内重探见 API 进程在役（{}）——中止拉起"
                 + "（他方已拉起，防双栈）",
                 recheck.status,
             )
-            return {"state": state, "action": "abort", "recheck": recheck.status}
+            return {
+                "state": state,
+                "verdict": HEALTHY,
+                "action": "abort",
+                "recheck": recheck.status,
+            }
         if recheck.launching and not recheck.foreign:
             logger.warning(
                 "watchdog: 锁内重探见 task server 进程树在途"
                 + "（包装层在、python 不可见）——中止拉起，不重复拉"
             )
-            return {"state": state, "action": "abort", "recheck": recheck.status}
+            return {
+                "state": state,
+                "verdict": DEAD,
+                "action": "abort",
+                "recheck": recheck.status,
+            }
         if recheck.foreign:
             logger.warning(
                 "watchdog: 异己 goalx 栈在场（任一 venv 实体）——拒绝拉起"
@@ -565,6 +932,7 @@ def _locked_pullup_action(
             )
             return {
                 "state": state,
+                "verdict": FOREIGN_OR_HELD,
                 "action": "hold",
                 "foreign": list(recheck.foreign),
             }
@@ -596,6 +964,7 @@ def _locked_pullup_action(
     )
     return {
         "state": state,
+        "verdict": DEAD,
         "action": "pullup",
         "outcome": result.outcome,
         "pid": result.pid,
@@ -613,12 +982,22 @@ def _append_ledger_safely(
         logger.error("watchdog 落账失败（event={}，动作已定）：{}", event, exc)
 
 
+def _default_alert_fn(title: str, body: str) -> object:
+    return ops_alerts.emit_alert(
+        get_settings(),
+        fingerprint="watchdog_unresponsive_hang",
+        title=title,
+        body=body,
+        severity="critical",
+    )
+
+
 def main(probe_only: bool = False) -> int:
     """
     手动/演练入口（``python -m goalx_backend.watchdog`` / ``goalx watchdog``）。
 
-    rc：周期态 probe-error、拉起 spawn-error / confirm-error 返 1（演练
-    脚本/launchd 可判失败）；其余 0；probe-only 成功恒 0。
+    rc：周期态 probe-error / unresponsive_hang、拉起 spawn-error / confirm-error
+    返 1（演练脚本/launchd 可判失败）；其余 0；probe-only 成功恒 0。
     """
     if probe_only:
         health = probe_stack()
@@ -633,11 +1012,13 @@ def main(probe_only: bool = False) -> int:
         rc = 0
     else:
         # 外部入口（launchd 每 30 分钟/手动演练）：唯一打开「仅缺调度进程」
-        # 自愈与维护标记的地方——serve 内定拍走 flows 的无参调用，保持只告警
-        payload = run_watchdog_cycle(external=True)
+        # 自愈、维护标记与双通道假死告警的地方——serve 内定拍已移出默认集
+        payload = run_watchdog_cycle(external=True, alert_fn=_default_alert_fn)
         outcome = str(payload.get("outcome", ""))
-        failed = payload.get("state") == "probe-error" or outcome.startswith(
-            ("spawn-error", "confirm-error")
+        failed = (
+            payload.get("state") == "probe-error"
+            or payload.get("verdict") == UNRESPONSIVE_HANG
+            or outcome.startswith(("spawn-error", "confirm-error"))
         )
         rc = 1 if failed else 0
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")

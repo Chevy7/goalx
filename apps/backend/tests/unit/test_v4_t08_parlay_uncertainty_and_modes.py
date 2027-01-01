@@ -219,7 +219,21 @@ def test_four_entrypoints_bitwise_consistent(db) -> None:
     assert not q.reasons
     assert q.rule_version == "fixed-2yuan-v2"
 
-    # Parlay gate
+    # Parlay gate (carrying identical server correlation_meta)
+    from goalx_backend.betting.pricing_gate import ParlayLegCorrelationMeta
+
+    meta_a = ParlayLegCorrelationMeta(
+        fixture_id=1,
+        competition=a.face.competition,
+        business_date=a.face.listing.business_date,
+        calibration_cell_key=a.calibration_cell_key,
+    )
+    meta_b = ParlayLegCorrelationMeta(
+        fixture_id=2,
+        competition=b.face.competition,
+        business_date=b.face.listing.business_date,
+        calibration_cell_key=b.calibration_cell_key,
+    )
     pg = evaluate_two_leg_parlay(
         SelectionCandidate(
             fixture_id="1",
@@ -231,6 +245,7 @@ def test_four_entrypoints_bitwise_consistent(db) -> None:
             decision_clock=at,
             quote_observed_at=at,
             salestop_utc=a.face.stop("hhad"),
+            correlation_meta=meta_a,
         ),
         SelectionCandidate(
             fixture_id="2",
@@ -242,6 +257,7 @@ def test_four_entrypoints_bitwise_consistent(db) -> None:
             decision_clock=at,
             quote_observed_at=at,
             salestop_utc=b.face.stop("hhad"),
+            correlation_meta=meta_b,
         ),
         stake=100.0,
     )
@@ -262,6 +278,7 @@ def test_four_entrypoints_bitwise_consistent(db) -> None:
             p_hat=0.515,
             sigma_p=0.020,
             goal_line=-1.0,
+            correlation_meta=meta_a,
         ),
         [
             CompanionPoolOption(
@@ -278,6 +295,7 @@ def test_four_entrypoints_bitwise_consistent(db) -> None:
                 p_hat=0.515,
                 sigma_p=0.020,
                 goal_line=-1.0,
+                correlation_meta=meta_b,
             )
         ],
         stake=100.0,

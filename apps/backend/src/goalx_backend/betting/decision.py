@@ -194,7 +194,7 @@ def anchor_book_count_from_inputs(inputs: kernel_reads.KernelMarketInputs) -> in
     return len(families)
 
 
-def build_diagnostic_reference(
+def build_diagnostic_reference(  # noqa: PLR0913
     *,
     kernel: PricingKernelResult | None,
     market: Market,
@@ -203,13 +203,15 @@ def build_diagnostic_reference(
     goal_line: float | None,
     anchor_book_count: int,
     blocking_reason_code: str,
+    reference_source: str | None = None,
+    outage_alert: bool = False,
 ) -> DiagnosticMarketReference:
     """Derive a read-only grayscale diagnostic reference (never actionable)."""
     prob_point: float | None = None
     delta_pct: float | None = None
     if kernel is not None:
         raw_prob = calibrated.projection(
-            kernel.matrix, kernel.alpha_ht, market, goal_line
+            kernel.matrix, kernel.half_split, market, goal_line
         ).get(code)
         if raw_prob is not None and math.isfinite(raw_prob) and 0.0 < raw_prob < 1.0:
             prob_point = round(float(raw_prob), 6)
@@ -220,6 +222,8 @@ def build_diagnostic_reference(
         raw_price_delta_pct=delta_pct,
         anchor_book_count=max(0, int(anchor_book_count)),
         blocking_reason_code=blocking_reason_code or "unpriced",
+        reference_source=reference_source,
+        outage_alert=outage_alert,
     )
 
 
@@ -311,7 +315,7 @@ class Reference:
         if not old or old.line != play.line or code not in old.prices:
             return None
         p = [
-            calibrated.projection(k.matrix, k.alpha_ht, market, line).get(code)
+            calibrated.projection(k.matrix, k.half_split, market, line).get(code)
             for k in (self.previous, self.kernel)
         ]
         before, after = p
@@ -335,6 +339,7 @@ class Entry:
     face: OfficialFace
     proof: saleable.DecisionEvidence
     reference: Reference | None = None
+    calibration_cell_key: str | None = None
 
     def leg(self) -> saleable.LegRequest:
         """Freeze identity and line, never a client-selected price."""
@@ -445,7 +450,9 @@ class _Frame:
         )
         if not (single or parlay):
             reasons.append("permission_missing")
-        est, version, fail = self._estimate(market, code, price, part.goal_line)
+        est, version, fail, cell_key = self._estimate(
+            market, code, price, part.goal_line
+        )
         identifier = _hash(
             self.fid,
             quote,
@@ -522,6 +529,7 @@ class _Frame:
             face,
             proof,
             self.reference,
+            calibration_cell_key=cell_key,
         )
 
     def _estimate_from_loaded(
@@ -532,35 +540,36 @@ class _Frame:
         code: str,
         line: float | None,
         feasible_min: float,
-    ) -> tuple[calibrated.Estimate | None, str | None, str | None]:
+    ) -> tuple[calibrated.Estimate | None, str | None, str | None, str | None]:
         loaded = self.loaded_calibration
         if loaded is not None and loaded.status == "version_mismatch":
-            return None, None, "calibration_version_mismatch"
+            return None, None, "calibration_version_mismatch", None
         if loaded is None or loaded.status != "ok" or loaded.artifact is None:
-            return None, None, "calibration_missing"
+            return None, None, "calibration_missing", None
         artifact = loaded.artifact
         if (
             artifact.model_version != calibrated.MODEL
             or artifact.policy_version != verdict_policy
         ):
-            return None, None, "calibration_version_mismatch"
+            return None, None, "calibration_version_mismatch", None
         resolved, resolve_err = artifact.resolve(bucket, verdict_policy, self.cut)
         if resolved is None:
-            return None, None, resolve_err or "calibration_missing"
+            return None, None, resolve_err or "calibration_missing", None
         est = calibrated.estimate(k, resolved.cell, code, line, feasible_min)
         if est is None:
-            return None, None, "invalid_estimate"
-        return est, artifact.artifact_version, None
+            return None, None, "invalid_estimate", None
+        cell_key = f"{artifact.artifact_version}:{resolved.cell.bucket.canonical_key()}"
+        return est, artifact.artifact_version, None, cell_key
 
     def _estimate(
         self, market: Market, code: str, price: float, line: float | None
-    ) -> tuple[calibrated.Estimate | None, str | None, str | None]:
+    ) -> tuple[calibrated.Estimate | None, str | None, str | None, str | None]:
         k = self.reference.kernel
         if not k or not self.reference.anchor:
-            return None, None, "missing_reference"
+            return None, None, "missing_reference", None
         verdict = k.verdict(market, code, line)
         if not verdict.identifiable:
-            return None, None, verdict.reason
+            return None, None, verdict.reason, None
         bucket = calibrated.Bucket.of(
             market,
             price,
@@ -574,11 +583,16 @@ class _Frame:
             )
         cell = self.cells.get(bucket)
         if not cell or not cell.applicable(bucket, verdict.policy_version, self.cut):
-            return None, None, "calibration_missing"
+            return None, None, "calibration_missing", None
+        est = calibrated.estimate(k, cell, code, line, verdict.p_feasible_min)
+        cell_key = (
+            f"{cell.version}:{cell.bucket.canonical_key()}" if est is not None else None
+        )
         return (
-            calibrated.estimate(k, cell, code, line, verdict.p_feasible_min),
+            est,
             cell.version,
             None,
+            cell_key,
         )
 
 

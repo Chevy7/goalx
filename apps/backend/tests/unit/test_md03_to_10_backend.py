@@ -25,6 +25,7 @@ from goalx_backend.data.mapping import (
     materialize_controlled_shift_fixtures,
 )
 from goalx_backend.db import connect, migrate
+from goalx_backend.evaluation import polymarket_replay as pmr
 from goalx_backend.main import create_app
 from goalx_backend.modelling.pricing_kernel import (
     Book1X2Quote,
@@ -169,7 +170,7 @@ def test_ex4_polymarket_3way_synthesis_yes_no_savings_and_lag() -> None:
             "asks": (pm.OrderbookLevel(price=0.2460, size_usdc=800.0),),
         },
     ]
-    syn = pm.synthesize_90m_3way_group(
+    syn = pmr.synthesize_90m_3way_group(
         markets, fair_probs_90m={"h": 0.5600, "d": 0.2300, "a": 0.2100}
     )
     assert syn.comparable_to_90m_had is True
@@ -186,7 +187,7 @@ def test_ex4_polymarket_3way_synthesis_yes_no_savings_and_lag() -> None:
 
     # Lead-lag: Pinnacle jump +2.4pp at T-180s, PM follows >50% at T-45s => 135.0s
     as_of = datetime(2026, 12, 27, 12, 0, 0, tzinfo=UTC)
-    lag_s, status = pm.compute_sharp_lead_lag(
+    lag_s, status = pmr.compute_sharp_lead_lag(
         sharp_points=[
             (as_of - timedelta(seconds=300), 0.536),
             (as_of - timedelta(seconds=180), 0.560),
@@ -201,7 +202,7 @@ def test_ex4_polymarket_3way_synthesis_yes_no_savings_and_lag() -> None:
     assert lag_s == 135.0
 
     # Semantic hard lock: to_advance -> comparable=False, net_edge=None
-    locked = pm.synthesize_90m_3way_group(
+    locked = pmr.synthesize_90m_3way_group(
         [
             {
                 "market_id": "m-adv",
@@ -479,7 +480,7 @@ def test_review_regressions_pm_split_partial_and_companion_asof(
             "asks": (pm.OrderbookLevel(price=0.23, size_usdc=800.0),),
         },
     ]
-    syn = pm.synthesize_90m_3way_group(
+    syn = pmr.synthesize_90m_3way_group(
         markets, fair_probs_90m={"h": 0.60, "d": 0.20, "a": 0.20}
     )
     home_q = next(q for q in syn.outcomes if q.outcome == "h")

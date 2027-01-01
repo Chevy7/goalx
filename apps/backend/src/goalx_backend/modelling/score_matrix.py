@@ -19,7 +19,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from math import exp, factorial, isfinite, lgamma, log, log1p
+from math import exp, expm1, factorial, isfinite, lgamma, log, log1p, sqrt
 
 from goalx_backend.markets import CRS_EXACT_SCORES
 
@@ -92,30 +92,191 @@ def _log1p_over_x(x: float) -> float:
     return log1p(x) / x
 
 
+_GAMMA_LOG_TAIL_CUTOFF = -30.0
+_GAMMA_LOG_QUAD_NODES = 49
+_GAMMA_LOG_U_MIN = -25.0
+_GAMMA_LOG_U_MAX = 10.0
+
+
+def _u_minus_expm1(u: float) -> float:
+    """Numerically accurate ``u - (exp(u) - 1)`` for small ``|u|``."""
+    if abs(u) < 1e-4:  # noqa: PLR2004
+        return -(u * u) * (0.5 + u * (1.0 / 6.0 + u * (1.0 / 24.0 + u / 120.0)))
+    return u - expm1(u)
+
+
+def _gamma_log_quadrature(kappa_pace: float) -> tuple[tuple[float, float], ...]:
+    """Midpoint quadrature in ``u = log Z`` for ``Z ~ Gamma(1/kappa, kappa)``."""
+    if kappa_pace <= 1e-12:  # noqa: PLR2004
+        return ((1.0, 1.0),)
+    shape = 1.0 / kappa_pace
+
+    def log_kernel(u: float) -> float:
+        return shape * _u_minus_expm1(u)
+
+    # Upper bracket: u - expm1(u) <= -u^2 / 2 for u > 0.
+    hi_right = min(_GAMMA_LOG_U_MAX, sqrt(-2.0 * _GAMMA_LOG_TAIL_CUTOFF / shape))
+    hi_left = 0.0
+    for _ in range(56):
+        mid = 0.5 * (hi_left + hi_right)
+        if log_kernel(mid) <= _GAMMA_LOG_TAIL_CUTOFF:
+            hi_right = mid
+        else:
+            hi_left = mid
+    u_hi = hi_right
+
+    # Lower bracket: double until tail cutoff or floor.
+    lo_left = -sqrt(-2.0 * _GAMMA_LOG_TAIL_CUTOFF / shape)
+    while lo_left > _GAMMA_LOG_U_MIN and log_kernel(lo_left) > _GAMMA_LOG_TAIL_CUTOFF:
+        lo_left *= 2.0
+    lo_left = max(_GAMMA_LOG_U_MIN, lo_left)
+    lo_right = 0.0
+    if log_kernel(lo_left) <= _GAMMA_LOG_TAIL_CUTOFF:
+        for _ in range(56):
+            mid = 0.5 * (lo_left + lo_right)
+            if log_kernel(mid) <= _GAMMA_LOG_TAIL_CUTOFF:
+                lo_left = mid
+            else:
+                lo_right = mid
+    u_lo = lo_left
+
+    step = (u_hi - u_lo) / _GAMMA_LOG_QUAD_NODES
+    raw_nodes: list[tuple[float, float]] = []
+    w_sum = 0.0
+    for idx in range(_GAMMA_LOG_QUAD_NODES):
+        u = u_lo + (idx + 0.5) * step
+        w = exp(log_kernel(u))
+        raw_nodes.append((exp(u), w))
+        w_sum += w
+    return tuple((z, w / w_sum) for z, w in raw_nodes)
+
+
+def _nb_pmf_vector(
+    lam: float,
+    kappa: float,
+    log_rising: list[float],
+    log_fact: list[float],
+    size: int,
+) -> list[float]:
+    """Negative Binomial PMF vector ``NB(mean=lam, disp=kappa)`` for ``0..size-1``."""
+    log_lam = log(lam)
+    log_denom = log1p(kappa * lam)
+    log_base = -lam * _log1p_over_x(kappa * lam)
+    return [
+        exp(log_base + log_rising[k] - k * log_denom + k * log_lam - log_fact[k])
+        for k in range(size)
+    ]
+
+
+def _decoupled_nb_raw_grid(
+    lam_home: float,
+    lam_away: float,
+    *,
+    kappa_pace: float,
+    kappa_ind: float,
+    size: int,
+) -> list[list[float]]:
+    """Build unnormalized ``Gamma(kappa_pace)``-mixed independent ``NB(kappa_ind)``."""
+    log_fact = [lgamma(k + 1) for k in range(size)]
+    log_rising = [0.0] * size
+    for k in range(1, size):
+        log_rising[k] = log_rising[k - 1] + log1p((k - 1) * kappa_ind)
+    raw = [[0.0] * size for _ in range(size)]
+    nodes = ((1.0, 1.0),) if kappa_pace == 0.0 else _gamma_log_quadrature(kappa_pace)
+    for z, weight in nodes:
+        h_pmf = _nb_pmf_vector(z * lam_home, kappa_ind, log_rising, log_fact, size)
+        a_pmf = _nb_pmf_vector(z * lam_away, kappa_ind, log_rising, log_fact, size)
+        for h in range(size):
+            wh = weight * h_pmf[h]
+            row = raw[h]
+            for a in range(size):
+                row[a] += wh * a_pmf[a]
+    return raw
+
+
+def _normalize_raw_grid(
+    raw: list[list[float]],
+    lam_home: float,
+    lam_away: float,
+    *,
+    rho: float,
+    gamma_diag: float,
+    size: int,
+) -> Grid:
+    """Apply DC tau + high-draw diagonal multiplier and normalize a raw grid."""
+    grid: list[tuple[float, ...]] = []
+    total = 0.0
+    for h in range(size):
+        row: list[float] = []
+        for a in range(size):
+            diag_mult = (1.0 + gamma_diag) if (h == a and h >= 2) else 1.0  # noqa: PLR2004
+            cell = raw[h][a] * _dc_tau(h, a, lam_home, lam_away, rho) * diag_mult
+            if cell < 0.0:
+                raise ValueError(
+                    f"tau 修正产生负概率(rho={rho} 超出合理范围, 格 {h}:{a})"
+                )
+            row.append(cell)
+            total += cell
+        grid.append(tuple(row))
+    if total <= 0.0:
+        raise ValueError("矩阵全零, 无法归一化")
+    return tuple(tuple(cell / total for cell in row) for row in grid)
+
+
+def _validate_dispersion_params(
+    lam_home: float,
+    lam_away: float,
+    overdispersion: float,
+    independent_overdispersion: float,
+    gamma_diag: float,
+) -> None:
+    if lam_home <= 0.0 or lam_away <= 0.0:
+        raise ValueError(f"λ 必须为正: {lam_home}, {lam_away}")
+    if not isfinite(overdispersion) or overdispersion < 0.0:
+        raise ValueError(f"overdispersion 必须为非负有限数: {overdispersion}")
+    if not isfinite(independent_overdispersion) or independent_overdispersion < 0.0:
+        raise ValueError(
+            f"independent_overdispersion 必须为非负有限数: {independent_overdispersion}"
+        )
+    if not isfinite(gamma_diag) or gamma_diag < 0.0:
+        raise ValueError(f"gamma_diag 必须为非负有限数: {gamma_diag}")
+
+
 def overdispersed_matrix_from_lambdas(
     lam_home: float,
     lam_away: float,
     *,
     rho: float = 0.0,
     overdispersion: float = 0.0,
+    independent_overdispersion: float = 0.0,
     gamma_diag: float = 0.0,
     size: int = MATRIX_SIZE,
 ) -> Grid:
     """
-    Gamma 混合双变量负二项过离散比分矩阵 + 高平局对角膨胀扩展核。
+    Gamma 混合双变量负二项过离散比分矩阵 + 解耦独立过离散 + 高平局对角膨胀扩展核。
 
-    - ``overdispersion == 0`` 且 ``gamma_diag == 0`` 时严格退化为
-      :func:`matrix_from_lambdas`；
-    - ``overdispersion = kappa >= 0`` 为共享 Gamma 潜变量方差（``r = 1 / kappa``），
-      ``gamma_diag >= 0`` 仅对 ``h == a >= 2`` 的高比分平局格乘以 ``1 + gamma_diag``；
-    - 采用 ``sum_{j<k} log1p(j * kappa)`` 避免 ``kappa -> 0+`` 时的伽玛函数相消误差。
+    - ``overdispersion == 0``、``independent_overdispersion == 0`` 且
+      ``gamma_diag == 0`` 时严格退化为 :func:`matrix_from_lambdas`；
+    - ``overdispersion = kappa_pace >= 0`` 为共享 Gamma 潜变量方差（``r=1/kappa``）；
+    - ``independent_overdispersion = kappa_ind >= 0`` 为主客单边独立负二项过离散
+      （``0.0`` 时与现行共享 Gamma 核逐位一致；``> 0`` 时增厚强弱悬殊单边大胜尾部
+      而不强制捆绑抬升高比分平局协方差）；
+    - ``gamma_diag >= 0`` 仅对 ``h == a >= 2`` 的高比分平局格乘以 ``1 + gamma_diag``。
     """
-    if lam_home <= 0.0 or lam_away <= 0.0:
-        raise ValueError(f"λ 必须为正: {lam_home}, {lam_away}")
-    if not isfinite(overdispersion) or overdispersion < 0.0:
-        raise ValueError(f"overdispersion 必须为非负有限数: {overdispersion}")
-    if not isfinite(gamma_diag) or gamma_diag < 0.0:
-        raise ValueError(f"gamma_diag 必须为非负有限数: {gamma_diag}")
+    _validate_dispersion_params(
+        lam_home, lam_away, overdispersion, independent_overdispersion, gamma_diag
+    )
+    if independent_overdispersion > 0.0:
+        raw = _decoupled_nb_raw_grid(
+            lam_home,
+            lam_away,
+            kappa_pace=overdispersion,
+            kappa_ind=independent_overdispersion,
+            size=size,
+        )
+        return _normalize_raw_grid(
+            raw, lam_home, lam_away, rho=rho, gamma_diag=gamma_diag, size=size
+        )
     if overdispersion == 0.0 and gamma_diag == 0.0:
         return matrix_from_lambdas(lam_home, lam_away, rho=rho, size=size)
 
@@ -168,6 +329,50 @@ def _outcome_sign(h: int, a: int) -> str:
     return "d"
 
 
+def _resolve_half_split(half_split: float | tuple[float, float]) -> tuple[float, float]:
+    """Validate scalar or asymmetric ``(alpha_home, alpha_away)`` half split."""
+    if isinstance(half_split, tuple):
+        if len(half_split) != 2:  # noqa: PLR2004
+            raise ValueError(f"half_split 元组长度必须为 2: {half_split}")
+        alpha_h, alpha_a = float(half_split[0]), float(half_split[1])
+    else:
+        alpha_h = alpha_a = float(half_split)
+    if (
+        not isfinite(alpha_h)
+        or not isfinite(alpha_a)
+        or not (0.0 < alpha_h < 1.0)
+        or not (0.0 < alpha_a < 1.0)
+    ):
+        raise ValueError(f"half_split 必须严格位于 (0, 1): {half_split}")
+    return alpha_h, alpha_a
+
+
+def _project_hafu_ft_marginals(
+    probs: dict[str, float],
+    target_ft: Mapping[str, float],
+) -> dict[str, float]:
+    """Align 3×3 ``hafu`` FT column marginals onto ``target_ft`` via IPF scaling."""
+    projected: dict[str, float] = {}
+    for ft in _WDL_CODES:
+        target = max(0.0, float(target_ft.get(ft, 0.0)))
+        if target == 0.0:
+            for ht in _WDL_CODES:
+                projected[f"{ht}{ft}"] = 0.0
+            continue
+        col_sum = sum(probs[f"{ht}{ft}"] for ht in _WDL_CODES)
+        if col_sum > 0.0:
+            scale = target / col_sum
+            for ht in _WDL_CODES:
+                projected[f"{ht}{ft}"] = probs[f"{ht}{ft}"] * scale
+        else:
+            for ht in _WDL_CODES:
+                projected[f"{ht}{ft}"] = target if ht == ft else 0.0
+    total = sum(projected.values())
+    if total > 0.0 and total != 1.0:
+        projected = {k: v / total for k, v in projected.items()}
+    return projected
+
+
 class ScoreMatrix:
     """一场比赛的 canonical 10×10 比分概率矩阵与全玩法推导视图。"""
 
@@ -202,16 +407,18 @@ class ScoreMatrix:
         *,
         rho: float = 0.0,
         overdispersion: float = 0.0,
+        independent_overdispersion: float = 0.0,
         gamma_diag: float = 0.0,
         size: int = MATRIX_SIZE,
     ) -> ScoreMatrix:
-        """Construct from Gamma-mixed bivariate NB + high-draw diagonal inflation."""
+        """Construct from decoupled Gamma-pace / independent-NB + diagonal inflation."""
         return cls(
             overdispersed_matrix_from_lambdas(
                 lam_home,
                 lam_away,
                 rho=rho,
                 overdispersion=overdispersion,
+                independent_overdispersion=independent_overdispersion,
                 gamma_diag=gamma_diag,
                 size=size,
             ),
@@ -284,20 +491,23 @@ class ScoreMatrix:
                 probs[str(min(h + a, 7))] += self.grid[h][a]
         return probs
 
-    def hafu(self, *, half_split: float = HALF_SPLIT) -> dict[str, float]:
+    def hafu(
+        self, *, half_split: float | tuple[float, float] = HALF_SPLIT
+    ) -> dict[str, float]:
         """
-        半全场九格视图（半场结果×全场结果）。
+        半全场九格视图（半场结果×全场结果），对全场边缘精确闭合。
 
-        上/下半场按 λ 拆分比例各自独立 Poisson（附属近似视图，ADR 0006）：
-        P(HT=X, FT=Y) = Σ P_half(h1,a1)·P_second(h2,a2)，其中 sign(h1,a1)=X
-        且 sign(h1+h2, a1+a2)=Y。
+        上/下半场按标量或主客非对称 ``(alpha_home, alpha_away)`` 拆分构造初始
+        3×3 联合分布，随后以当前 ``ScoreMatrix.had()`` 为目标列边缘执行确定性
+        IPF / Sinkhorn 比例缩放（ADR 0006 边际一致性）。
         """
+        alpha_h, alpha_a = _resolve_half_split(half_split)
         half = matrix_from_lambdas(
-            self.lam_home * half_split, self.lam_away * half_split, size=self._size
+            self.lam_home * alpha_h, self.lam_away * alpha_a, size=self._size
         )
         second = matrix_from_lambdas(
-            self.lam_home * (1.0 - half_split),
-            self.lam_away * (1.0 - half_split),
+            self.lam_home * (1.0 - alpha_h),
+            self.lam_away * (1.0 - alpha_a),
             size=self._size,
         )
         probs: dict[str, float] = {
@@ -313,7 +523,7 @@ class ScoreMatrix:
                         probs[f"{half_code}{full_code}"] += (
                             half[h1][a1] * second[h2][a2]
                         )
-        return probs
+        return _project_hafu_ft_marginals(probs, self.had())
 
     # --- 池票边际（票 24：ttt14/pick9 三值；goals4 档位；htft6 复用 hafu）---
 
@@ -355,20 +565,25 @@ class ScoreMatrix:
         return joint
 
     def pool_margin(
-        self, market_code: str, *, goal_line: float = 0.0
+        self,
+        market_code: str,
+        *,
+        goal_line: float = 0.0,
+        half_split: float | tuple[float, float] = HALF_SPLIT,
     ) -> dict[str, float]:
         """
         池票玩法的单场边际分布。
 
         goals4=档位边际（票 10：原 crs 精确比分形状与"档位边际"语义不符，
-        对齐 goals4_bands；crs 视图本身不动，另按需取用）。
+        对齐 goals4_bands；crs 视图本身不动，另按需取用）；htft6 透传标量或
+        主客非对称 ``half_split``。
         """
         if market_code in ("ttt14", "pick9"):
             return self.pool_wdl()
         if market_code == "goals4":
             return self.goals4_bands()
         if market_code == "htft6":
-            return self.hafu()
+            return self.hafu(half_split=half_split)
         if market_code == "hhad":
             return self.hhad(goal_line)
         raise ValueError(f"未知池票/玩法边际: {market_code}")

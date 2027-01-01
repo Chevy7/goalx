@@ -100,12 +100,14 @@ class ScheduledJob:
     entrypoint: str
     heavy: bool = False
     catchup: bool = True
+    catchup_after: tuple[str, ...] = ()
 
 
 _HEAVY_DATASETS: frozenset[str] = frozenset(
     {
         "srct-remat",
         "srct-deep-silver",
+        "player-impact-remat",
         "gold-rebuild",
         "jc-silver-rebuild",
         "identity-reconcile",
@@ -124,6 +126,7 @@ _NO_CATCHUP_DATASETS: frozenset[str] = frozenset(
         "track2-snapshots",
         "anchor-sentinel-capture",
         "srct-shift",
+        "srct-pre-salestop-fastlane",
         "polymarket-shadow",
         "fotmob-sync",
         "weather-sync",
@@ -148,6 +151,7 @@ class DatasetSpec:
     resume: bool = True  # False = 默认停用，可显式 --only 注册
     heavy: bool = False  # True = 隔离到有界 spawn 子进程池执行
     catchup: bool = True  # True = 启动/唤醒对比水位补跑
+    catchup_after: tuple[str, ...] = ()  # 拓扑补跑前置作业键
 
     @property
     def command(self) -> str:
@@ -205,6 +209,15 @@ _SRCT_NIGHT = DatasetSpec(
         ),
         CliArg("--list", help="只读查最近夜班摘要(不发请求)", action="store_true"),
         CliArg("--limit", help="--list 行数(默认 20)", type=int, default=20),
+        CliArg(
+            "--apac-lookback-days",
+            help=(
+                "亚太五赛事赛后两页滚动回看天数"
+                f"(默认 {srct.APAC_POSTMATCH_LOOKBACK_DAYS}，0=关闭)"
+            ),
+            type=int,
+            default=srct.APAC_POSTMATCH_LOOKBACK_DAYS,
+        ),
     ),
     cli_renames=(("list", "list_mode"),),
     checkpoint_tables=("srct_night_summaries",),
@@ -415,13 +428,31 @@ _SRCT_SHIFT = DatasetSpec(
     checkpoint_tables=("srct_shift_matches",),
 )
 
+_SRCT_PRE_SALESTOP_FASTLANE = DatasetSpec(
+    name="srct-pre-salestop-fastlane",
+    cron="5,10,20,25,35,40,50,55 * * * *",
+    task=tasks.srct_pre_salestop_fastlane,
+    cli_help="临 SaleStop 60 分钟快车道尖锐盘 5 分钟错峰微批采样（零候选零请求）",
+    flow_help=(
+        "临 SaleStop 60 分钟快车道（非整刻 5 分钟错峰拍，避开 srct-shift 整刻双抓）："
+        "仅筛选距有效 SaleStop (0, 60]m ∧ on_sale ∧ confirmed ∧ 核心三市场 "
+        "(1x2/ah/ou) 未全齐或最老收件 ≥4m 的在售场，经共享 PRIORITY_LIVE "
+        "令牌桶刷新 1X2 与 AH/OU 决策页。"
+    ),
+    cli=False,
+    resume=True,
+    heavy=False,
+    catchup=False,
+)
+
 _SRCT_REMAT = DatasetSpec(
     name="srct-remat",
-    cron="10 8 * * *",
+    cron="5 8 * * *",
     task=tasks.srct_remat_run,
+    resume=False,  # 已并入 08:05 morning-materialize 六段顺序流（保留 CLI/--only）
     cli_help="源T silver增量物化(票11;水位+触及分区重写,零新工件秒级返回)",
     flow_help=(
-        "源T silver 增量物化（票 11）：夜班收口后 08:10 定拍，A 线参考链"
+        "源T silver 增量物化（票 11）：夜班收口后 08:05 定拍，A 线参考链"
         "（fixture_universe + odds_change_event）保鲜。\n\n"
         "odds 水位增量（触及分区重写，字节级=全量切片）；fixture/xg 门控"
         "全量；护栏命中（首跑/计数不平/版本漂移/夜班回补）自动全量兜底。"
@@ -439,14 +470,21 @@ _SRCT_REMAT = DatasetSpec(
 
 _GOLD_REBUILD = DatasetSpec(
     name="gold-rebuild",
-    cron="40 8 * * *",
+    cron="5 8 * * *",
     task=tasks.gold_rebuild,
+    resume=False,  # 已并入 08:05 morning-materialize 六段顺序流（保留 --only）
+    catchup_after=(
+        "morning-materialize",
+        "srct-remat",
+        "srct-deep-silver",
+        "player-impact-remat",
+        "identity-reconcile",
+    ),
     cli_help="gold日频重算(misprice票03;market_quote保鲜+gold全量,晨检面兜底)",
     flow_help=(
         "gold 日频重算（misprice 票 03①）：market_quote 保鲜 + gold 全量。\n\n"
-        "remat 08:10 只物化 odds/fixture/xg——market_quote 曾停摆月余无红面"
-        "（ou_line_drift 对 10 月全缺，票 03④）。银段先重物化 market_quote"
-        "再重建 gold，08:40 定拍赶在 09:05 晨检 gold 新鲜度面前。"
+        "已并入 08:05 morning-materialize 六段顺序流：银段先重物化 market_quote "
+        "再重建 gold，赶在 09:05 晨检 gold 新鲜度面前。"
     ),
     cli=False,  # 手动路径走既有 gold-build/srct-market 命令（分步可控）
 )
@@ -469,14 +507,15 @@ _JC_SILVER_REBUILD = DatasetSpec(
 
 _IDENTITY_RECONCILE = DatasetSpec(
     name="identity-reconcile",
-    cron="15 8,13 * * *",
+    cron="15 13 * * *",
     task=tasks.identity_reconcile_run,
+    catchup_after=("morning-materialize", "srct-remat", "srct-deep-silver"),
     cli_help="日页目录+身份面定拍(批4;在售发现进待核队列,指纹noop零写入)",
     flow_help=(
         "身份面定拍（srct-identity-repair 批 4 在售发现接线，spec story 6）：\n"
         "day_catalog 重建 → 目录身份面物化 → 运行侧佐证核。新销售比赛当日\n"
         "进待核队列（在售 league_day_empty → 完赛日页到达自然收编）；\n"
-        "08:15 收昨夜页（remat 08:10 后），13:15 收午间开售波。silver 构建\n"
+        "早间拍已并入 08:05 morning-materialize，13:15 保留午间开售波。silver 构建\n"
         "互斥共用 silver_build_lock，被占=deferred 让位（指纹面下次收敛）。"
     ),
     cli=False,  # 手动全量口径走既有 srct-day-catalog + srct-identity-reconcile
@@ -486,6 +525,15 @@ _IDENTITY_OBSERVE = DatasetSpec(
     name="identity-observe",
     cron="50 8 * * *",
     task=tasks.identity_observe_run,
+    resume=False,  # 已并入 08:05 morning-materialize 六段顺序流（保留 CLI/--only）
+    catchup_after=(
+        "morning-materialize",
+        "srct-remat",
+        "srct-deep-silver",
+        "player-impact-remat",
+        "identity-reconcile",
+        "gold-rebuild",
+    ),
     cli_help="批5观测面:三道日门+队列账证据件(gold 08:40后晨检09:05前)",
     flow_help=(
         "批 5 观测面（结案门）：每日证据件写语料树 reports/batch5-observe/。\n"
@@ -516,6 +564,7 @@ _ANCHOR_SENTINEL_WEEKLY = DatasetSpec(
     name="anchor-sentinel-weekly",
     cron="50 8 * * 1",
     task=tasks.anchor_sentinel_weekly,
+    catchup_after=("morning-materialize",),
     cli_command="anchor-sentinel",
     cli_help="断点哨兵周对账重算(票34;缺省=最近完整ISO周,幂等追加留痕)",
     flow_help=(
@@ -534,6 +583,7 @@ _H8_DRIFT_WEEKLY = DatasetSpec(
     name="h8-drift-weekly",
     cron="10 9 * * 1",
     task=tasks.h8_drift_weekly,
+    catchup_after=("morning-materialize",),
     cli_command="h8-drift",
     cli_help="H8漂移监测周读(edge-frontier票01;缺省=最近完整ISO周,三读数位移+RW/BH,幂等)",
     flow_help=(
@@ -673,7 +723,7 @@ _CORE_BACKUP = DatasetSpec(
 
 _SRCT_DEEP_SILVER = DatasetSpec(
     name="srct-deep-silver",
-    cron="55 8 * * *",
+    cron="5 8 * * *",
     task=tasks.srct_deep_silver_run,
     cli_help="源T深层8表Silver零网络重物化（半场npxG/红牌分钟/首发身价/伤停等）",
     flow_help="源T 深层 8 张 Silver Parquet 零网络重物化（水位门控，子进程隔离）。",
@@ -685,8 +735,32 @@ _SRCT_DEEP_SILVER = DatasetSpec(
         ),
     ),
     heavy=True,
-    resume=True,
+    resume=False,  # 已并入 08:05 morning-materialize 六段顺序流（保留 CLI/--only）
     catchup=True,
+    catchup_after=("morning-materialize", "srct-remat"),
+)
+
+_PLAYER_IMPACT_REMAT = DatasetSpec(
+    name="player-impact-remat",
+    cron="5 8 * * *",
+    task=tasks.player_impact_remat_run,
+    cli_help="对手强度校正球员在场冲击物化（catalog.srct_player_impact，写锁极小化）",
+    flow_help=(
+        "源T 对手强度校正球员在场冲击表物化（DuckDB 读取与残差计算在写事务外完成）。"
+    ),
+    cli_args=(
+        CliArg(
+            "--lookback-days",
+            help="滚动窗口天数(默认 90)",
+            type=int,
+            default=90,
+        ),
+    ),
+    cli=True,
+    heavy=True,
+    resume=False,  # 已并入 08:05 morning-materialize 六段顺序流（保留 CLI/--only）
+    catchup=True,
+    catchup_after=("morning-materialize", "srct-deep-silver"),
 )
 
 _POLYMARKET_SHADOW = DatasetSpec(
@@ -744,6 +818,7 @@ DATASETS: tuple[DatasetSpec, ...] = (
     _INTEL,
     _SCOUT,
     _SRCT_SHIFT,
+    _SRCT_PRE_SALESTOP_FASTLANE,
     _SRCT_REMAT,
     _IDENTITY_RECONCILE,
     _IDENTITY_OBSERVE,
@@ -760,6 +835,7 @@ DATASETS: tuple[DatasetSpec, ...] = (
     _SHADOW_RETRAIN,
     _CORE_BACKUP,
     _SRCT_DEEP_SILVER,
+    _PLAYER_IMPACT_REMAT,
     _POLYMARKET_SHADOW,
     _FOTMOB_SYNC,
     _WEATHER_SYNC,
@@ -821,6 +897,7 @@ def build_scheduled_jobs() -> dict[str, ScheduledJob]:
             entrypoint=f"goalx_backend.datasets:{_job_attr(spec.name)}",
             heavy=spec.heavy or spec.name in _HEAVY_DATASETS,
             catchup=spec.catchup and spec.name not in _NO_CATCHUP_DATASETS,
+            catchup_after=spec.catchup_after,
         )
         for spec in DATASETS
     }

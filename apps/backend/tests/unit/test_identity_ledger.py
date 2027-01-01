@@ -303,8 +303,8 @@ def test_runs_of_day_judges_by_outcome_not_mere_evidence() -> None:
 
 
 def test_runs_of_day_requires_the_last_planned_tick() -> None:
-    """quant-data-repair 票 06：08:15 与 13:15 是两个计划实例——早拍跑成而末拍
-    没跑/只让位=少一拍，不绿；末拍跑成（不论早拍如何）才算跑过。"""
+    """identity-reconcile 保留 13:15 午间单拍（早间已并入 08:05 morning-materialize）：
+    早间跑完而 13:15 末拍没跑/只让位=不绿；末拍建成才算跑过；更晚补跑算可核恢复。"""
     early, final = "2026-11-25T00:18:00+00:00", "2026-11-25T05:18:00+00:00"
     deferred_late = "2026-11-25T05:20:00+00:00"
 
@@ -322,7 +322,7 @@ def test_runs_of_day_requires_the_last_planned_tick() -> None:
 
     only_early = reconcile([(early, "built")])
     assert (only_early["outcome"], only_early["succeeded"]) == ("missed", False)
-    assert [t["outcome"] for t in only_early["ticks"]] == ["built", "missed"]
+    assert [t["outcome"] for t in only_early["ticks"]] == ["missed"]
     let_go = reconcile([(early, "built"), (deferred_late, "deferred")])
     assert (let_go["outcome"], let_go["succeeded"]) == ("deferred", False)
     both = reconcile([(early, "built"), (final, "built")])
@@ -1090,7 +1090,9 @@ def test_recompute_audit_blocks_closure_until_production_is_healed(
     运行面含确认时刻）。对平=结案门照常；生产被改坏的已确认链=不一致→门
     不开；--isolate 把该链降回候选；下一拍全量同步修正后对平、门重开。"""
     settings = _settings(tmp_path)
-    monkeypatch.setattr(tasks.corpus_duckdb, "connect", lambda _s: _catalog_duck())
+    monkeypatch.setattr(
+        tasks.corpus_duckdb, "connect_lockfree", lambda _s, **_kw: _catalog_duck()
+    )
     fid = _publish(settings)
     published = _published(settings, fid)
     assert (published.sid, published.state, published.confirmed_at) == (
@@ -1272,7 +1274,9 @@ def test_isolate_skips_links_production_healed_after_the_snapshot(
     """隔离只动「当前行仍等于快照读到的已发布结果」的链：快照之后生产的下一拍
     已按当前证据把这条链修好——复算落后于生产，不得拿旧快照去隔离正确的事实行。"""
     settings = _settings(tmp_path)
-    monkeypatch.setattr(tasks.corpus_duckdb, "connect", lambda _s: _catalog_duck())
+    monkeypatch.setattr(
+        tasks.corpus_duckdb, "connect_lockfree", lambda _s, **_kw: _catalog_duck()
+    )
     fid = _publish(settings)
     conn = connect(settings.db_path)
     conn.execute(
@@ -1355,7 +1359,9 @@ def test_degraded_recompute_is_not_consistent_and_cannot_open_closure(
             con.execute("DELETE FROM fixture_universe")  # universe 读得出但为空
         return con
 
-    monkeypatch.setattr(tasks.corpus_duckdb, "connect", lambda _s: bridge())
+    monkeypatch.setattr(
+        tasks.corpus_duckdb, "connect_lockfree", lambda _s, **_kw: bridge()
+    )
     if which == "catalog":
         monkeypatch.setattr(
             tasks.jc_srct_identity,
@@ -1480,7 +1486,9 @@ def test_read_only_recompute_treats_absent_checkpoint_as_unknown_live_rows(
     没走只读档：把库建出来、空表读成「已知空」，复算据此撤掉快照里的在售链，
     把生产上正确的链报成差异（``--isolate`` 会把它降回候选），``degraded`` 却为空。"""
     settings = _settings(tmp_path)
-    monkeypatch.setattr(tasks.corpus_duckdb, "connect", lambda _s: _catalog_duck())
+    monkeypatch.setattr(
+        tasks.corpus_duckdb, "connect_lockfree", lambda _s, **_kw: _catalog_duck()
+    )
     _pin_business_date(monkeypatch)
     _publish(settings)
     fid = _link_on_sale_fixture(settings)
@@ -1508,7 +1516,9 @@ def test_read_only_recompute_is_not_degraded_without_on_sale_zero_hit_fixtures(
     ``run_face: live_rows unavailable``。快照里的场全集命中的，当期班读不读得到
     与它无关：不降级、照常对账（链也不动）。"""
     settings = _settings(tmp_path)
-    monkeypatch.setattr(tasks.corpus_duckdb, "connect", lambda _s: _catalog_duck())
+    monkeypatch.setattr(
+        tasks.corpus_duckdb, "connect_lockfree", lambda _s, **_kw: _catalog_duck()
+    )
     _pin_business_date(monkeypatch)
     fid = _publish(settings)  # 快照里只有一场，且全集字面命中（业务日 DAY 在窗内）
     (settings.corpus_root / "checkpoint.db").unlink()
@@ -1530,7 +1540,9 @@ def test_read_only_recompute_leaves_an_absent_corpus_root_without_a_checkpoint(
     """语料根整个缺席：复算同样不建 checkpoint——语料树里只多出它自己的报告
     （``reports/`` 是复算的产物，落盘位置不在本票范围）。"""
     settings = _settings(tmp_path)
-    monkeypatch.setattr(tasks.corpus_duckdb, "connect", lambda _s: _catalog_duck())
+    monkeypatch.setattr(
+        tasks.corpus_duckdb, "connect_lockfree", lambda _s, **_kw: _catalog_duck()
+    )
     _pin_business_date(monkeypatch)
     _publish(settings)
     _link_on_sale_fixture(settings)
@@ -1589,10 +1601,7 @@ def test_success_zero_new_requires_a_positive_read_count() -> None:
         0,
         False,
     )
-    assert [t["category"] for t in reconcile["ticks"]] == [
-        "success_zero_new",
-        "success_zero_new",
-    ]
+    assert [t["category"] for t in reconcile["ticks"]] == ["success_zero_new"]
     assert reconcile["attempts"] == [
         {"ran_at": IDENTITY_EARLY, "status": "built", "reads": 74_207, "new": 0},
         {"ran_at": IDENTITY_FINAL, "status": "built", "reads": 74_207, "new": 0},
@@ -1663,15 +1672,6 @@ def test_each_tick_lists_plan_actual_time_category_and_counts() -> None:
     reconcile = _run_row(runs, "identity-reconcile")
     assert reconcile["ticks"] == [
         {
-            "at": "2026-11-25T00:15:00+00:00",
-            "ran_at": "2026-11-25T00:18:00+00:00",  # 建成的那次（让位的不算）
-            "outcome": "built",
-            "category": "built_with_new",
-            "reads": 10,
-            "new": 3,
-            "reads_unknown": False,
-        },
-        {
             "at": "2026-11-25T05:15:00+00:00",
             "ran_at": IDENTITY_FINAL,
             "outcome": "built",
@@ -1682,14 +1682,14 @@ def test_each_tick_lists_plan_actual_time_category_and_counts() -> None:
         },
     ]
     assert (reconcile["category"], reconcile["reads"], reconcile["new"]) == (
-        "built_with_new",  # 两拍合计新增 3
+        "built_with_new",  # 全天 attempts 合计新增 3
         20,
         3,
     )
     gold = _run_row(runs, "gold-rebuild")
     (tick,) = gold["ticks"]
     assert tick == {
-        "at": "2026-11-25T00:40:00+00:00",
+        "at": "2026-11-25T00:05:00+00:00",
         "ran_at": "2026-11-25T00:47:00+00:00",  # 最后一次尝试
         "outcome": "failed",  # 同拍先失败后让位：失败优先（既有判据）
         "category": "failed",
@@ -1704,7 +1704,7 @@ def test_each_tick_lists_plan_actual_time_category_and_counts() -> None:
     )
     (missed,) = _run_row(runs, "srct-remat")["ticks"]
     assert missed == {
-        "at": "2026-11-25T00:10:00+00:00",
+        "at": "2026-11-25T00:05:00+00:00",
         "ran_at": None,
         "outcome": "missed",
         "category": "missed",
@@ -1717,7 +1717,7 @@ def test_each_tick_lists_plan_actual_time_category_and_counts() -> None:
 
 
 def test_recovered_run_keeps_its_category_and_names_the_recovering_tick() -> None:
-    """可核恢复：早拍失败、末拍建成——定拍类别仍是 recovered；末拍自己带读/新增。"""
+    """可核恢复：午间 13:15 拍先失败、后补跑建成——定拍类别仍是 recovered。"""
     runs = identity_ledger.runs_of_day(
         evidence={},
         day=DAY,
@@ -1725,7 +1725,7 @@ def test_recovered_run_keeps_its_category_and_names_the_recovering_tick() -> Non
         end=END,
         attempts={
             "identity-reconcile": [
-                ("2026-11-25T00:16:00+00:00", "failed"),
+                ("2026-11-25T05:16:00+00:00", "failed"),
                 (IDENTITY_FINAL, "built", 5, 0),
             ]
         },
@@ -1736,7 +1736,7 @@ def test_recovered_run_keeps_its_category_and_names_the_recovering_tick() -> Non
         "recovered",
         True,
     )
-    assert [t["category"] for t in row["ticks"]] == ["failed", "success_zero_new"]
+    assert [t["category"] for t in row["ticks"]] == ["success_zero_new"]
     assert (row["reads"], row["new"]) == (5, 0)
 
 
@@ -1775,10 +1775,40 @@ def test_ledger_evidence_writes_per_tick_counts(tmp_path: Path) -> None:
     )
     (tick,) = remat["ticks"]
     assert (tick["at"], tick["ran_at"], tick["category"]) == (
-        "2026-11-25T00:10:00+00:00",
+        "2026-11-25T00:05:00+00:00",
         "2026-11-25T00:11:00+00:00",
         "success_zero_new",
     )
+
+
+def test_morning_0805_publications_at_080504_and_081320_succeed_in_runs_of_day() -> (
+    None
+):
+    """Ex-R1 Seam 1: 08:05 早间流在 08:05:04 与 08:13:20 建成落账必须归槽为 success。"""
+    runs = identity_ledger.runs_of_day(
+        evidence={
+            "srct-night": "2026-11-24T17:00:05+00:00",
+            "srct-remat": "2026-11-25T00:05:04+00:00",
+            "identity-reconcile": IDENTITY_FINAL,
+            "gold-rebuild": "2026-11-25T00:13:20+00:00",
+            "draw-results-sync": "2026-11-25T10:00:00+00:00",
+        },
+        day=DAY,
+        start=START,
+        end=END,
+        attempts={
+            "srct-remat": [("2026-11-25T00:05:04+00:00", "built", 15, 2)],
+            "identity-reconcile": [(IDENTITY_FINAL, "built", 10, 0)],
+            "gold-rebuild": [("2026-11-25T00:13:20+00:00", "built", 100, 2)],
+        },
+    )
+    assert runs["missed"] == []
+    for task_name in ("srct-remat", "gold-rebuild"):
+        row = _run_row(runs, task_name)
+        assert row["outcome"] == "success"
+        assert row["succeeded"] is True
+        assert row["ticks"][0]["at"] == "2026-11-25T00:05:00+00:00"
+        assert row["ticks"][0]["outcome"] == "built"
 
 
 def test_v3_ledger_reads_back_without_crashing(tmp_path: Path) -> None:

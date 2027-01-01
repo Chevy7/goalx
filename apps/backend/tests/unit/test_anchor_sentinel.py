@@ -542,7 +542,7 @@ def test_capture_face_requests_pinnacle_filter_and_stores(
     assert stats.requests_used == 1
     assert requests == [
         "https://api.prop-line.com/v1/sports/soccer_epl/odds"
-        "?markets=h2h&bookmakers=pinnacle"
+        "?markets=h2h%2Cspreads%2Ctotals&bookmakers=pinnacle"
     ]
     assert stats.ingest.snapshots == 3  # 仅 pinnacle 一书三向
     sources = {
@@ -654,13 +654,15 @@ def _write_lock_held_elsewhere(path: Path, seconds: float) -> Iterator[None]:
 _SHORT_WAIT_MS = 200  # 「缺省等待」按比例缩短后的等锁上限（见 _short_wait_connect）
 
 
-def _short_wait_connect(path: Path, *, readonly: bool = False) -> sqlite3.Connection:
+def _short_wait_connect(
+    path: Path, *, readonly: bool = False, writable_peers: bool = False
+) -> sqlite3.Connection:
     """``db.connect`` 的连接，只把缺省等锁等待压到 ``_SHORT_WAIT_MS``。
 
     只给被测那一拍自己开的连接用（它经 ``tasks.connect`` 取连接）——不动
     标准库 ``sqlite3.connect``，测试里的建库连接与持锁连接照常。
     """
-    conn = connect(path, readonly=readonly)
+    conn = connect(path, readonly=readonly, writable_peers=writable_peers)
     conn.execute(f"PRAGMA busy_timeout = {_SHORT_WAIT_MS}")
     return conn
 
@@ -937,7 +939,9 @@ def test_weekly_task_production_path_resolves_srct_leg(
     from goalx_backend.data import corpus_duckdb
 
     settings, bridge = _bridge_backed_db(tmp_path, with_view=True)
-    monkeypatch.setattr(corpus_duckdb, "connect", lambda _settings: bridge)
+    monkeypatch.setattr(
+        corpus_duckdb, "connect_lockfree", lambda _settings, **_kwargs: bridge
+    )
     payload = tasks.anchor_sentinel_weekly(
         iso_year=2026,
         iso_week=45,
@@ -959,7 +963,9 @@ def test_weekly_task_defers_when_view_missing(
     from goalx_backend.data import corpus_duckdb
 
     settings, bridge = _bridge_backed_db(tmp_path, with_view=False)
-    monkeypatch.setattr(corpus_duckdb, "connect", lambda _settings: bridge)
+    monkeypatch.setattr(
+        corpus_duckdb, "connect_lockfree", lambda _settings, **_kwargs: bridge
+    )
     payload = tasks.anchor_sentinel_weekly(
         iso_year=2026,
         iso_week=45,
