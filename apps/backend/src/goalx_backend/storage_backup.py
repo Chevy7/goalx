@@ -555,7 +555,8 @@ def _sync_immutable_artifacts(
     cal_path = layout.calibration_artifact_path
     if cal_path is not None and cal_path.is_file():
         cal_src = cal_path.resolve()
-        rel = cal_src.name
+        cal_sha = _sha256_file(cal_src)
+        rel = f"{cal_sha.removeprefix('sha256:')[:16]}-{cal_src.name}"
         dst = resolved_dir / "artifacts" / "calibration" / rel
         entry, was_copied = _sync_one_artifact(
             cal_src, dst, kind="calibration", rel_path=rel
@@ -1191,7 +1192,12 @@ def _restore_artifacts(
         expected_sha = str(item.get("file_sha256", ""))
         src_art = (archive_path.parent / str(item.get("backup_path", ""))).resolve()
         if kind == "observations" and layout.observations_dir is not None:
-            dst_art = layout.observations_dir / rel_path
+            obs_root = layout.observations_dir.resolve()
+            dst_art = (obs_root / rel_path).resolve()
+            if not dst_art.is_relative_to(obs_root):
+                raise RestoreIntegrityError(
+                    f"Observation artifact path escapes target root: {rel_path}"
+                )
         elif kind == "calibration" and layout.calibration_artifact_path is not None:
             dst_art = layout.calibration_artifact_path
         else:

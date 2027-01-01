@@ -1528,7 +1528,7 @@ def record_deposit(
     occurred_at: str | None = None,
 ) -> sqlite3.Row:
     """Record a deposit (kind=deposit)；返回新事件行。"""
-    if not amount_cny > 0:
+    if not amount_cny > 0 or yuan_to_cents(amount_cny) <= 0:
         raise ValueError("入金金额必须大于 0")
     with atomic(conn):
         event_id = record_bankroll_event(
@@ -1555,7 +1555,7 @@ def record_withdrawal(
     在写锁内核验可用余额：``amount_cny > balance`` 抛 ``InsufficientBankrollError``
     （HTTP 422）；绝不触碰任何投注盈亏列。
     """
-    if not amount_cny > 0:
+    if not amount_cny > 0 or yuan_to_cents(amount_cny) <= 0:
         raise ValueError("出金金额必须大于 0")
     with atomic(conn):
         current_cents = bankroll_balance_cents(conn) or 0

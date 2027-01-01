@@ -73,4 +73,38 @@ test("streamAskAnalyst throws on HTTP error and SSE error frame", async () => {
 	await expect(streamAskAnalyst({ fixtureId: 1, question: "q", onDelta: () => undefined })).rejects.toThrow(
 		"GLM 不可达",
 	);
+
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(() => Promise.resolve(new Response("not-json", { status: 502 }))),
+	);
+	await expect(streamAskAnalyst({ fixtureId: 1, question: "q", onDelta: () => undefined })).rejects.toThrow("HTTP 502");
+
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(() => Promise.resolve(new Response(null, { status: 200 }))),
+	);
+	await expect(streamAskAnalyst({ fixtureId: 1, question: "q", onDelta: () => undefined })).rejects.toThrow(
+		"可读事件流",
+	);
+
+	let trailing = "";
+	const trailingStream = new ReadableStream<Uint8Array>({
+		start(controller) {
+			controller.enqueue(new TextEncoder().encode('data: {"type":"delta","delta":"尾帧"}'));
+			controller.close();
+		},
+	});
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(() => Promise.resolve(new Response(trailingStream, { headers: { "content-type": "text/event-stream" } }))),
+	);
+	await streamAskAnalyst({
+		fixtureId: 1,
+		question: "q",
+		onDelta: (d) => {
+			trailing += d;
+		},
+	});
+	expect(trailing).toBe("尾帧");
 });

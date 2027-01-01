@@ -34,7 +34,7 @@ def test_c6_compacts_yesterday_only_dedupes_and_is_idempotent(tmp_path: Path) ->
         for shard in range(48):
             rows = [
                 {
-                    "token_id": f"t-{shard * 25 + j}",
+                    "market_id": f"m-{shard * 25 + j}",
                     "observed_at": f"2026-12-31T{shard % 24:02d}:{j:02d}:00+00:00",
                     "mid_prob": round(0.1 + ((shard + j) % 80) * 0.01, 4),
                 }
@@ -44,7 +44,7 @@ def test_c6_compacts_yesterday_only_dedupes_and_is_idempotent(tmp_path: Path) ->
                 # Replace last 5 rows with duplicates of shard 0 rows 0..4.
                 for j in range(5):
                     rows[20 + j] = {
-                        "token_id": f"t-{j}",
+                        "market_id": f"m-{j}",
                         "observed_at": f"2026-12-31T00:{j:02d}:00+00:00",
                         "mid_prob": 0.9999,
                     }
@@ -59,7 +59,7 @@ def test_c6_compacts_yesterday_only_dedupes_and_is_idempotent(tmp_path: Path) ->
                 shard,
                 [
                     {
-                        "token_id": f"today-{shard}",
+                        "market_id": f"today-{shard}",
                         "observed_at": f"2027-01-01T0{shard}:00:00+00:00",
                         "mid_prob": 0.5,
                     }
@@ -88,7 +88,7 @@ def test_c6_compacts_yesterday_only_dedupes_and_is_idempotent(tmp_path: Path) ->
         con = duckdb.connect(":memory:")
         try:
             duck_rows = con.execute(
-                f"SELECT token_id, observed_at, mid_prob "
+                f"SELECT market_id, observed_at, mid_prob "
                 f"FROM read_parquet('{compact_pq}')"
             ).fetchall()
         finally:
@@ -124,7 +124,7 @@ def test_c6_compaction_error_preserves_original_shards(
             0,
             [
                 {
-                    "token_id": "a",
+                    "market_id": "a",
                     "observed_at": "2026-12-31T00:00:00+00:00",
                     "mid_prob": 0.4,
                 }
@@ -135,7 +135,7 @@ def test_c6_compaction_error_preserves_original_shards(
             1,
             [
                 {
-                    "token_id": "b",
+                    "market_id": "b",
                     "observed_at": "2026-12-31T00:15:00+00:00",
                     "mid_prob": 0.6,
                 }

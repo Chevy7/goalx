@@ -1403,15 +1403,33 @@ def _upgrade_workstation_v1_to_v2(
     _workstation_v1_money_rebuilds(conn)
     _workstation_v1_json_rebuilds(conn)
 
-    # Relocate 4 high-churn derived tables to catalog (copy if layout present).
-    if layout is not None and layout.catalog_db_path.is_file():
+    # Relocate 4 high-churn derived tables to catalog (fail closed if rows exist
+    # and catalog is absent or not yet upgraded to v2).
+    non_empty_relocated: list[str] = []
+    for tbl in RELOCATED_TO_CATALOG_TABLES:
+        if _table_exists_main(conn, tbl):
+            has_row = conn.execute(f'SELECT 1 FROM "{tbl}" LIMIT 1').fetchone()  # noqa: S608
+            if has_row is not None:
+                non_empty_relocated.append(tbl)
+    if non_empty_relocated:
+        if layout is None or not layout.catalog_db_path.is_file():
+            raise RuntimeError(
+                f"Cannot relocate non-empty tables {non_empty_relocated} without "
+                "an initialized catalog.sqlite"
+            )
         cat_conn = connect_domain("catalog", layout.catalog_db_path, readonly=False)
         try:
-            for tbl in RELOCATED_TO_CATALOG_TABLES:
-                if not _table_exists_main(conn, tbl):
-                    continue
-                if not _table_exists_main(cat_conn, tbl):
-                    continue
+            missing_in_cat = [
+                tbl
+                for tbl in non_empty_relocated
+                if not _table_exists_main(cat_conn, tbl)
+            ]
+            if missing_in_cat:
+                raise RuntimeError(
+                    f"catalog.sqlite must be migrated to v2 before relocating "
+                    f"{missing_in_cat}"
+                )
+            for tbl in non_empty_relocated:
                 cur = conn.execute(f'SELECT * FROM "{tbl}"')  # noqa: S608
                 rows = cur.fetchall()
                 if rows:

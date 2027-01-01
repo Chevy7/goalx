@@ -34,16 +34,16 @@ _DATA_PAGE_SIZE = 65_536
 #: (provider, dataset, candidate_dedupe_keys)
 COMPACTION_TARGETS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("polymarket", "polymarket_markets", ("market_id", "observed_at")),
-    ("polymarket", "polymarket_orderbooks", ("token_id", "observed_at")),
-    ("polymarket", "polymarket_trades", ("trade_id", "token_id", "timestamp")),
+    ("polymarket", "polymarket_orderbooks", ("market_id", "observed_at")),
+    ("polymarket", "polymarket_trades", ("market_id", "trade_id", "traded_at")),
     (
         "weather",
         "prematch_weather_forecast",
-        ("fixture_id", "forecast_time", "observed_at"),
+        ("fixture_key", "forecast_hour_utc", "forecast_issued_at"),
     ),
     ("fotmob", "fotmob_expected_lineups", ("match_id", "player_id", "observed_at")),
     ("fotmob", "fotmob_injuries", ("match_id", "player_id", "observed_at")),
-    ("fotmob", "fotmob_xg", ("match_id", "team_id", "observed_at")),
+    ("fotmob", "fotmob_xg", ("match_id", "observed_at")),
 )
 
 
@@ -92,6 +92,24 @@ def _find_obs_date_partitions(dataset_root: Path) -> list[tuple[date, Path]]:
     return found
 
 
+def _dedupe_and_sort(
+    combined: pl.DataFrame, part_dir: Path, candidate_keys: tuple[str, ...]
+) -> pl.DataFrame:
+    missing_keys = [col for col in candidate_keys if col not in combined.columns]
+    if candidate_keys and missing_keys:
+        raise RuntimeError(
+            f"compaction schema missing required keys {missing_keys} in {part_dir}; "
+            f"available={list(combined.columns)}"
+        )
+    if candidate_keys:
+        key_cols = list(candidate_keys)
+        return combined.unique(subset=key_cols, keep="last", maintain_order=True).sort(
+            key_cols
+        )
+    deduped = combined.unique(keep="last", maintain_order=True)
+    return deduped.sort(deduped.columns) if deduped.columns else deduped
+
+
 def _compact_one_partition(
     part_dir: Path,
     candidate_keys: tuple[str, ...],
@@ -118,16 +136,7 @@ def _compact_one_partition(
         pl.concat(frames, how="diagonal_relaxed") if len(frames) > 1 else frames[0]
     )
     rows_before = combined.height
-
-    present_keys = [col for col in candidate_keys if col in combined.columns]
-    if present_keys:
-        combined = combined.unique(
-            subset=present_keys, keep="last", maintain_order=True
-        ).sort(present_keys)
-    else:
-        combined = combined.unique(keep="last", maintain_order=True)
-        if combined.columns:
-            combined = combined.sort(combined.columns)
+    combined = _dedupe_and_sort(combined, part_dir, candidate_keys)
     expected_rows = combined.height
 
     tmp_path = part_dir / _TMP_NAME

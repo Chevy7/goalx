@@ -1091,6 +1091,48 @@ def _morning_stage_spawn_worker(
         )
 
 
+def _terminate_spawn_process(proc: Any) -> None:  # noqa: ANN401 - mp Process
+    proc.terminate()
+    proc.join(timeout=5.0)
+    if proc.is_alive():
+        proc.kill()
+        proc.join(timeout=5.0)
+
+
+def _drain_spawn_queue(
+    result_queue: Any,  # noqa: ANN401 - mp Queue
+    proc: Any,  # noqa: ANN401 - mp Process
+    *,
+    stage_name: str,
+    timeout_seconds: float,
+) -> tuple[str, dict[str, object]]:
+    import queue as queue_mod  # noqa: PLC0415
+
+    deadline = time.monotonic() + timeout_seconds
+    result_item: tuple[str, dict[str, object]] | None = None
+    while result_item is None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            _terminate_spawn_process(proc)
+            raise TimeoutError(f"morning stage {stage_name} timed out")
+        try:
+            result_item = result_queue.get(timeout=min(remaining, 0.2))
+        except queue_mod.Empty:
+            if not proc.is_alive():
+                try:
+                    result_item = result_queue.get_nowait()
+                except queue_mod.Empty:
+                    break
+    proc.join(timeout=5.0)
+    if proc.is_alive():
+        _terminate_spawn_process(proc)
+    if result_item is None:
+        raise RuntimeError(
+            f"morning stage {stage_name} exited with code {proc.exitcode}"
+        )
+    return result_item
+
+
 def _run_stage_in_spawn_process(
     stage_name: str,
     resolved: Settings,
@@ -1104,7 +1146,7 @@ def _run_stage_in_spawn_process(
     import multiprocessing  # noqa: PLC0415
 
     ctx = multiprocessing.get_context("spawn")
-    queue = ctx.Queue(maxsize=1)
+    result_queue = ctx.Queue(maxsize=1)
     proc = ctx.Process(
         target=_morning_stage_spawn_worker,
         args=(
@@ -1113,23 +1155,20 @@ def _run_stage_in_spawn_process(
             spawn_segments,
             force_deep,
             full_remat,
-            queue,
+            result_queue,
         ),
     )
     proc.start()
-    proc.join(timeout=timeout_seconds)
-    if proc.is_alive():
-        proc.terminate()
-        proc.join(timeout=5.0)
-        raise TimeoutError(f"morning stage {stage_name} timed out")
-    if queue.empty():
-        raise RuntimeError(
-            f"morning stage {stage_name} exited with code {proc.exitcode}"
+    try:
+        status, payload = _drain_spawn_queue(
+            result_queue, proc, stage_name=stage_name, timeout_seconds=timeout_seconds
         )
-    status, payload = queue.get_nowait()
-    if status != "ok":
-        raise RuntimeError(f"{payload['type']}: {payload['message']}")
-    return dict(payload)
+        if status != "ok":
+            raise RuntimeError(f"{payload['type']}: {payload['message']}")
+        return dict(payload)
+    finally:
+        result_queue.close()
+        result_queue.join_thread()
 
 
 def morning_materialize_run(  # noqa: PLR0915 - sequential 6-stage DAG orchestrator

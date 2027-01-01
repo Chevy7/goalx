@@ -8,6 +8,7 @@ import subprocess
 from datetime import UTC, date, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import patch
 
 import polars as pl
@@ -454,7 +455,7 @@ def test_silver_compaction_lifecycle_and_edge_cases(tmp_path: Path) -> None:
     bad_dir.mkdir()
     (bad_dir / "part-000.parquet").write_bytes(b"not a parquet")
 
-    # Fallback unique/sort when candidate keys absent
+    # Fallback unique/sort when explicit empty candidate_keys passed
     fallback_dir = ds_root / "obs_date=2027-01-05"
     fallback_dir.mkdir()
     pl.DataFrame({"foo": ["b", "a", "a"]}).write_parquet(
@@ -467,13 +468,22 @@ def test_silver_compaction_lifecycle_and_edge_cases(tmp_path: Path) -> None:
         targets=(("polymarket", "polymarket_markets", ("market_id", "observed_at")),),
     )
     as_dict = report.as_dict()
-    assert as_dict["partitions_compacted"] == 2
+    assert as_dict["partitions_compacted"] == 1
     assert as_dict["partitions_skipped_clean"] == 2
     assert as_dict["partitions_skipped_active"] == 1
-    assert as_dict["shards_removed"] == 3
-    assert len(report.errors) == 1
+    assert as_dict["shards_removed"] == 2
+    # Corrupt shard + missing-key schema both fail closed and record errors
+    assert len(report.errors) == 2
+    assert any("missing required keys" in err for err in report.errors)
     assert (old_dir / "compact.parquet").is_file()
     assert pl.read_parquet(old_dir / "compact.parquet").height == 2
+    # Explicit empty keys still falls back to full-row dedupe & sort
+    fallback_report = sc.compact_silver_partitions(
+        store,
+        today_utc=date(2027, 1, 10),
+        targets=(("polymarket", "polymarket_markets", ()),),
+    )
+    assert fallback_report.partitions_compacted == 1
     assert pl.read_parquet(fallback_dir / "compact.parquet").height == 2
     store.close()
 
@@ -621,3 +631,142 @@ def test_subprocess_pool_helpers_and_validation(
     sp._terminate_pool_processes(SimpleNamespace(_processes={1: _FakeProc()}))
     assert "terminate" in events
     assert "kill" in events
+
+
+def test_correctness_review_regressions(tmp_path: Path) -> None:
+    """Regressions for compaction schemas, backup rotation, and v2 fail-closed."""
+    import sqlite3
+
+    from goalx_backend import storage_backup, storage_layout, storage_schemas
+    from goalx_backend.data.ingest import fotmob, weather
+
+    # 1. COMPACTION_TARGETS match every real PyArrow Silver schema
+    schema_map = {
+        ("polymarket", "polymarket_markets"): set(pm._MARKETS_SCHEMA.names),
+        ("polymarket", "polymarket_orderbooks"): set(pm._ORDERBOOK_SCHEMA.names),
+        ("polymarket", "polymarket_trades"): set(pm._TRADES_SCHEMA.names),
+        ("weather", "prematch_weather_forecast"): set(weather._FORECAST_SCHEMA.names),
+        ("fotmob", "fotmob_expected_lineups"): set(
+            fotmob._EXPECTED_LINEUPS_SCHEMA.names
+        ),
+        ("fotmob", "fotmob_injuries"): set(fotmob._INJURIES_SCHEMA.names),
+        ("fotmob", "fotmob_xg"): set(fotmob._XG_SCHEMA.names),
+    }
+    for provider, dataset, keys in sc.COMPACTION_TARGETS:
+        real_cols = schema_map[(provider, dataset)]
+        missing = [k for k in keys if k not in real_cols]
+        assert not missing, f"{provider}/{dataset} missing keys {missing}"
+
+    # 2. Content-addressed calibration backup survives rotation & rejects path escape
+    state_root = tmp_path / "state"
+    obs_dir = tmp_path / "obs"
+    obs_dir.mkdir()
+    cal_file = tmp_path / "calibration.json"
+    cal_file.write_text('{"v": 1}', encoding="utf-8")
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    layout = storage_layout.StorageLayout(
+        state_root=state_root,
+        lake_root=tmp_path / "lake",
+        backup_dir=backup_dir,
+        observations_dir=obs_dir,
+        calibration_artifact_path=cal_file,
+    )
+    entries1, c1, _, sha1 = storage_backup._sync_immutable_artifacts(layout, backup_dir)
+    assert c1 == 1
+    cal_file.write_text('{"v": 2}', encoding="utf-8")
+    entries2, c2, _, _sha2 = storage_backup._sync_immutable_artifacts(
+        layout, backup_dir
+    )
+    assert c2 == 1
+    assert entries1[0]["relative_path"] != entries2[0]["relative_path"]
+    manifest1 = {"artifacts": entries1, "artifacts_sha256": sha1}
+    assert (
+        storage_backup._verify_manifest_artifacts(backup_dir / "a1.tar.zst", manifest1)
+        == sha1
+    )
+    bad_manifest = {
+        "artifacts": [
+            {
+                "kind": "observations",
+                "relative_path": "../escape.txt",
+                "backup_path": str(entries1[0]["backup_path"]),
+                "file_sha256": str(entries1[0]["file_sha256"]),
+            }
+        ]
+    }
+    with pytest.raises(storage_backup.RestoreIntegrityError, match="escapes"):
+        storage_backup._restore_artifacts(
+            backup_dir / "a1.tar.zst", bad_manifest, layout
+        )
+
+    # 3. Standalone migrate_workstation fails closed if catalog missing for live rows
+    ws_path = tmp_path / "ws_v1.sqlite"
+    c = sqlite3.connect(ws_path)
+    c.execute("PRAGMA user_version = 1")
+    c.execute("CREATE TABLE edge_observations (id INTEGER PRIMARY KEY)")
+    c.execute("INSERT INTO edge_observations (id) VALUES (1)")
+    c.commit()
+    with pytest.raises(RuntimeError, match=r"catalog\.sqlite"):
+        storage_schemas._upgrade_workstation_v1_to_v2(c, layout=None)
+    c.close()
+
+
+def test_correctness_review_math_and_spawn_regressions(tmp_path: Path) -> None:
+    """Regressions for walk_away_floor ceil, zero carryover, sub-cent, and queue."""
+    import math
+    import multiprocessing
+    import queue as queue_mod
+
+    from goalx_backend.betting import store as betting_store
+    from goalx_backend.data.ingest import zucai_official
+
+    # 4. walk_away_floor uses ceil so floor * p_lower >= 1.0
+    p_lower = 0.478
+    assert math.ceil((1.0 / p_lower) * 100.0) / 100.0 == 2.10
+    assert (math.ceil((1.0 / p_lower) * 100.0) / 100.0) * p_lower >= 1.0
+
+    # 5. zucai carryover preserves numeric 0 instead of collapsing to None
+    assert (
+        zucai_official._carryover_from_face(
+            {"lastPoolDraw": {"poolBalanceAfterDraw": 0}}
+        )
+        == 0.0
+    )
+
+    # 6. Sub-cent deposit/withdrawal rejected instead of inserting 0-cent rows
+    ledger_conn = db.connect(tmp_path / "ledger.db")
+    db.migrate(ledger_conn)
+    with pytest.raises(ValueError, match="大于 0"):
+        betting_store.record_deposit(ledger_conn, 0.001)
+    with pytest.raises(ValueError, match="大于 0"):
+        betting_store.record_withdrawal(ledger_conn, 0.001)
+    ledger_conn.close()
+
+    # 7. spawn Queue >128 KiB payload drains before join without pipe deadlock
+    ctx = multiprocessing.get_context("spawn")
+    q = ctx.Queue(maxsize=1)
+    p = ctx.Process(target=_big_spawn_worker, args=("x", "{}", False, False, False, q))
+    p.start()
+    try:
+        status, payload = q.get(timeout=10.0)
+        p.join(timeout=5.0)
+        assert status == "ok"
+        assert len(str(payload["blob"])) == 200_000
+    except queue_mod.Empty as exc:
+        p.terminate()
+        raise AssertionError("spawn queue timed out") from exc
+    finally:
+        q.close()
+        q.join_thread()
+
+
+def _big_spawn_worker(
+    _s: str,
+    _c: str,
+    _ss: bool,
+    _fd: bool,
+    _fr: bool,
+    result_queue: Any,
+) -> None:
+    result_queue.put(("ok", {"blob": "x" * 200_000}))

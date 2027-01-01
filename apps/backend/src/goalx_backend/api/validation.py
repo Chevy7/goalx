@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from goalx_backend.api.deps import (
@@ -364,9 +364,9 @@ def get_m3_protocol(db: DbDep) -> M3ProtocolReport:
     summary="现役 PricingKernel (canonical) 四维体检面",
     response_model=PricingKernelHealthView,
 )
-def get_pricing_kernel_health(db: DbDep) -> PricingKernelHealthView:
+def get_pricing_kernel_health(request: Request, db: DbDep) -> PricingKernelHealthView:
     """五玩法校准曲线/ECE、EV_lower 覆盖、CLV 分布与校准工件到期倒计时。"""
-    settings = get_settings()
+    settings = getattr(request.app.state, "settings", None) or get_settings()
     return kernel_health.build_pricing_kernel_health(
         db,
         calibration_artifact_path=settings.calibration_artifact_path,

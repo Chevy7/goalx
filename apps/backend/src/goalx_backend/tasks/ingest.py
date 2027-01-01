@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import resource
 import sqlite3
 import time
@@ -630,7 +631,7 @@ def _collect_fastlane_admitted_candidates(
                 and val.ev_lower > 0.0
                 and val.p_lower > 0.0
             ):
-                floor = round(1.0 / val.p_lower, 2)
+                floor = math.ceil((1.0 / val.p_lower) * 100.0) / 100.0
                 ttl_s = max(0, int((val.effective_salestop_utc - now).total_seconds()))
                 out.append(
                     ops_alerts.FastlaneAdmittedCandidate(

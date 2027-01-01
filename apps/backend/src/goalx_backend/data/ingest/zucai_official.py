@@ -374,7 +374,10 @@ def parse_match_list(match_list: object) -> list[pool_store.PoolMatchInput]:
 def _carryover_from_face(game: dict[str, Any]) -> float | None:
     """Extract ``lastPoolDraw.poolBalanceAfterDraw`` carryover for on-sale periods."""
     last = cast("dict[str, Any]", game.get("lastPoolDraw") or {})
-    return _money(last.get("poolBalanceAfterDraw") or last.get("poolBalanceAfterdraw"))
+    raw = last.get("poolBalanceAfterDraw")
+    if raw is None:
+        raw = last.get("poolBalanceAfterdraw")
+    return _money(raw)
 
 
 def parse_current(value: dict[str, Any]) -> list[OfficialPeriod]:
