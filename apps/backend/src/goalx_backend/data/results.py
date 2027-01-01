@@ -9,7 +9,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from goalx_backend.db import atomic, table_exists, utc_now_iso
+from goalx_backend.db import (
+    atomic,
+    enrich_inferred_layout,
+    table_exists,
+    utc_now_iso,
+)
 from goalx_backend.models import DrawResultInput
 from goalx_backend.money import cents_to_yuan, yuan_to_cents
 from goalx_backend.storage_layout import infer_domain_layout
@@ -129,7 +134,7 @@ def hist_matches_parquet_path(conn: sqlite3.Connection) -> Path | None:
     inferred = infer_domain_layout(main_file)
     if inferred is not None:
         return (
-            inferred[1].lake_dir
+            enrich_inferred_layout(inferred[1]).lake_dir
             / "silver"
             / "fdhist"
             / "hist_matches"

@@ -26,9 +26,11 @@ os.environ["GOALX_STORAGE_MODE"] = "auto"
 # （goals4 测试污染真实库前科；env 优先于 .env，构造时即生效）
 _ISOLATION_ROOT = Path(tempfile.mkdtemp(prefix="goalx-test-defaults-"))
 for _key, _sub in (
+    ("GOALX_STATE_ROOT", "state"),
     ("GOALX_DB_PATH", "goalx.db"),
     ("GOALX_RESEARCH_DB_PATH", "research.db"),
     ("GOALX_OBSERVATIONS_DIR", "observations"),
+    ("GOALX_BACKUP_DIR", "backups"),
     ("GOALX_MODELS_DIR", "models"),
     ("GOALX_SHADOW_MODELS_DIR", "models-shadow"),
     ("GOALX_CORPUS_ROOT", "corpus"),
@@ -36,6 +38,7 @@ for _key, _sub in (
     # 硬赋值（同票 37 先例）：shell 已导出的同名 env 也钉死在隔离目录，
     # 不静默穿透到真实库/语料树
     os.environ[_key] = str(_ISOLATION_ROOT / _sub)
+os.environ.pop("GOALX_CALIBRATION_ARTIFACT_PATH", None)
 atexit.register(shutil.rmtree, _ISOLATION_ROOT, ignore_errors=True)
 
 from goalx_backend.config import Settings

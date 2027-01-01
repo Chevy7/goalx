@@ -45,6 +45,7 @@ __all__ = [
     "connect_research",
     "connect_workstation",
     "current_version",
+    "enrich_inferred_layout",
     "is_v2_domain_db_path",
     "migrate",
     "migrate_research",
@@ -116,6 +117,45 @@ def _peer_domains(primary: StorageDomain) -> tuple[StorageDomain, ...]:
     return ()
 
 
+def enrich_inferred_layout(
+    layout: StorageLayout, settings: Settings | None = None
+) -> StorageLayout:
+    """Attach configured corpus/backup paths when ``layout`` matches settings."""
+    active = settings if settings is not None else get_settings()
+    target_root = layout.state_root.expanduser().resolve(strict=False)
+    configured_roots: set[Path] = set()
+    if (inf_db := infer_domain_layout(active.db_path)) is not None:
+        configured_roots.add(inf_db[1].state_root.expanduser().resolve(strict=False))
+    if (inf_res := infer_domain_layout(active.research_db_path)) is not None:
+        configured_roots.add(inf_res[1].state_root.expanduser().resolve(strict=False))
+    # Only fall back to active.state_root when neither db_path nor research_db_path
+    # already resolves to a canonical v2 root (ops_deploy omits GOALX_STATE_ROOT).
+    if not configured_roots and active.storage_mode == "v2":
+        configured_roots.add(active.state_root.expanduser().resolve(strict=False))
+    if target_root in configured_roots:
+        return StorageLayout(
+            state_root=layout.state_root,
+            lake_root=active.corpus_root,
+            backup_dir=active.backup_dir,
+            observations_dir=active.observations_dir,
+            calibration_artifact_path=active.calibration_artifact_path,
+        )
+    return layout
+
+
+def _connection_v2_layout(conn: sqlite3.Connection) -> StorageLayout | None:
+    """Resolve enriched ``StorageLayout`` for the ``main`` DB of a v2 connection."""
+    for row in conn.execute("PRAGMA database_list").fetchall():
+        if str(row[1]) == "main":
+            main_file = str(row[2] or "")
+            if main_file:
+                inferred = infer_domain_layout(main_file)
+                if inferred is not None:
+                    return enrich_inferred_layout(inferred[1])
+            break
+    return None
+
+
 def _ensure_v2_domain_migrated(
     domain: StorageDomain,
     db_path: Path,
@@ -133,7 +173,7 @@ def _ensure_v2_domain_migrated(
         if resolved_layout is None:
             inferred = infer_domain_layout(resolved)
             if inferred is not None:
-                resolved_layout = inferred[1]
+                resolved_layout = enrich_inferred_layout(inferred[1])
         c = open_domain_sqlite(domain, resolved, readonly=False)
         try:
             if domain == "workstation":
@@ -270,7 +310,7 @@ def connect(
         primary_domain, layout = inferred
         return _connect_v2_attached(
             primary_domain,
-            layout,
+            enrich_inferred_layout(layout),
             readonly=readonly,
             writable_peers=writable_peers,
         )
@@ -368,9 +408,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     """Apply pure STRICT Schema v2 baseline/upgrade; return the resulting version."""
     v2_domain = _v2_connection_domain(conn)
     if v2_domain == "workstation":
-        return migrate_workstation(conn)
+        return migrate_workstation(conn, layout=_connection_v2_layout(conn))
     if v2_domain == "reference":
-        return migrate_reference(conn)
+        return migrate_reference(conn, layout=_connection_v2_layout(conn))
     if v2_domain == "catalog":
         raise RuntimeError(
             "db.migrate() cannot run on v2 catalog.sqlite; use migrate_research()"
@@ -382,7 +422,7 @@ def migrate_research(conn: sqlite3.Connection) -> int:
     """Initialize pure STRICT v2 catalog/combined schema on a connection."""
     v2_domain = _v2_connection_domain(conn)
     if v2_domain == "catalog":
-        return migrate_catalog(conn)
+        return migrate_catalog(conn, layout=_connection_v2_layout(conn))
     if v2_domain is not None:
         raise RuntimeError(f"db.migrate_research() cannot run on v2 {v2_domain}.sqlite")
     return migrate_combined_v2_test_db(conn)
@@ -411,7 +451,9 @@ def connect_research(
             )
     if inferred is not None:
         primary_domain, layout = inferred
-        return _connect_v2_attached(primary_domain, layout, readonly=readonly)
+        return _connect_v2_attached(
+            primary_domain, enrich_inferred_layout(layout), readonly=readonly
+        )
     if readonly:
         conn = sqlite3.connect(
             readonly_sqlite_uri(resolved), uri=True, check_same_thread=False
@@ -592,7 +634,7 @@ def open_checkpoint_sqlite(checkpoint_path: Path) -> tuple[sqlite3.Connection, b
     if inferred is not None and inferred[0] == "catalog":
         conn = connect_catalog(checkpoint_path, readonly=False)
         try:
-            migrate_catalog(conn)
+            migrate_catalog(conn, layout=enrich_inferred_layout(inferred[1]))
         except BaseException:
             conn.close()
             raise

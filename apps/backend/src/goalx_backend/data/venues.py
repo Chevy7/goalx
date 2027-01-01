@@ -1374,7 +1374,13 @@ def extract_venues_from_srct_archive(
         payload = env.get("payload")
         if not isinstance(payload, dict):
             continue
-        raw_venue = payload.get("venue")
+        meta = payload.get("meta")
+        meta_venue = meta.get("venue") if isinstance(meta, dict) else None
+        raw_venue = (
+            meta_venue
+            if isinstance(meta_venue, str) and meta_venue.strip()
+            else payload.get("venue")
+        )
         if not isinstance(raw_venue, str) or not raw_venue.strip():
             continue
         label = raw_venue.strip()

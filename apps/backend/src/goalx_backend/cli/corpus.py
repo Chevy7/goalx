@@ -48,6 +48,7 @@ from goalx_backend.db import (
     connect,
     connect_catalog,
     connect_research,
+    enrich_inferred_layout,
     migrate,
     migrate_catalog,
     table_exists,
@@ -225,12 +226,14 @@ def _cmd_rag_embed(args: argparse.Namespace) -> None:
     inferred = storage_layout.infer_domain_layout(settings.db_path)
     if inferred is not None:
         _dom, layout = inferred
+        layout = enrich_inferred_layout(layout)
         conn = connect_catalog(layout.catalog_db_path)
     else:
+        layout = None
         conn = connect(settings.db_path)
     try:
-        if inferred is not None:
-            migrate_catalog(conn)
+        if layout is not None:
+            migrate_catalog(conn, layout=layout)
         else:
             migrate(conn)
         if args.namespace == "lessons":
