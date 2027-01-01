@@ -1006,3 +1006,145 @@ def test_backup_artifacts_incremental_and_volume_isolation(
     )
     assert diff_vol["status"] == "ok"
     assert diff_vol["reason"] is None
+
+
+def _seed_minimal_v1_layout(
+    state_root: Path,
+    *,
+    with_hist: bool = False,
+    retired_domain: str = "catalog",
+    retired_table: str = "tm_snap_players",
+) -> StorageLayout:
+    layout = StorageLayout(state_root=state_root)
+    for dom in ("workstation", "reference", "catalog"):
+        db_file = layout.db_path(dom)
+        db_file.parent.mkdir(parents=True, exist_ok=True)
+        c = sqlite3.connect(db_file)
+        c.execute(
+            "CREATE TABLE schema_migrations "
+            "(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL) STRICT"
+        )
+        c.execute(
+            "INSERT INTO schema_migrations VALUES (1, '2026-12-25T00:00:00+00:00')"
+        )
+        if with_hist and dom == "reference":
+            c.execute(
+                "CREATE TABLE hist_matches (id INTEGER PRIMARY KEY, "
+                "competition TEXT NOT NULL, season TEXT NOT NULL, "
+                "match_date TEXT NOT NULL, home_team TEXT NOT NULL, "
+                "away_team TEXT NOT NULL, fthg INTEGER NOT NULL, "
+                "ftag INTEGER NOT NULL, ftr TEXT NOT NULL) STRICT"
+            )
+            c.execute(
+                "INSERT INTO hist_matches VALUES "
+                "(1, 'E0', '2025-26', '2026-01-10', 'Arsenal', 'Chelsea', 2, 1, 'H')"
+            )
+        if dom == retired_domain:
+            c.execute(
+                f"CREATE TABLE {retired_table} "
+                "(player_id INTEGER PRIMARY KEY, name TEXT NOT NULL) STRICT"
+            )
+            c.execute(f"INSERT INTO {retired_table} VALUES (42, 'Sample Player')")
+        c.execute("PRAGMA user_version = 1")
+        c.commit()
+        c.close()
+    return layout
+
+
+def test_connect_and_migrate_v2_honor_configured_corpus_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state_root = tmp_path / "state"
+    external_lake = tmp_path / "external-lake"
+    backup_dir = tmp_path / "backups"
+    layout = _seed_minimal_v1_layout(
+        state_root,
+        with_hist=True,
+        retired_domain="catalog",
+        retired_table="tm_snap_players",
+    )
+
+    monkeypatch.setenv("GOALX_STATE_ROOT", str(state_root))
+    monkeypatch.setenv("GOALX_DB_PATH", str(layout.workstation_db_path))
+    monkeypatch.setenv("GOALX_RESEARCH_DB_PATH", str(layout.catalog_db_path))
+    monkeypatch.setenv("GOALX_STORAGE_MODE", "v2")
+    monkeypatch.setenv("GOALX_CORPUS_ROOT", str(external_lake))
+    monkeypatch.setenv("GOALX_BACKUP_DIR", str(backup_dir))
+
+    # Exercise _connection_v2_layout() directly via connect_reference/catalog.
+    ref_conn = db.connect_reference(layout.reference_db_path)
+    try:
+        assert db.migrate(ref_conn) == 2
+    finally:
+        ref_conn.close()
+    cat_conn = db.connect_catalog(layout.catalog_db_path)
+    try:
+        assert db.migrate_research(cat_conn) == 2
+    finally:
+        cat_conn.close()
+    ws_conn = db.connect(writable_peers=True)
+    try:
+        assert db.migrate(ws_conn) == 2
+        from goalx_backend.data import results as rs_store
+
+        assert (
+            rs_store.hist_matches_parquet_path(ws_conn)
+            == external_lake / "silver" / "fdhist" / "hist_matches" / "compact.parquet"
+        )
+        assert len(rs_store.hist_all_dicts(ws_conn)) == 1
+    finally:
+        ws_conn.close()
+
+    hist_pq = external_lake / "silver" / "fdhist" / "hist_matches" / "compact.parquet"
+    archived_pq = external_lake / "archive" / "tm_snap_players.parquet"
+    assert hist_pq.is_file()
+    assert archived_pq.is_file()
+    assert not (state_root / "lake").exists()
+
+    # Unconfigured v2 root (and default relative state_root when db_path is already
+    # canonical v2) must stay strictly isolated from external_lake.
+    monkeypatch.delenv("GOALX_STATE_ROOT", raising=False)
+    monkeypatch.chdir(tmp_path)
+    other_root = tmp_path / "data"
+    other_layout = _seed_minimal_v1_layout(
+        other_root,
+        retired_domain="reference",
+        retired_table="understat_matches",
+    )
+    other_conn = db.connect(other_layout.workstation_db_path, writable_peers=True)
+    try:
+        assert db.migrate(other_conn) == 2
+    finally:
+        other_conn.close()
+
+    assert (other_root / "lake" / "archive" / "understat_matches.parquet").is_file()
+    assert not (external_lake / "archive" / "understat_matches.parquet").exists()
+
+
+def test_extract_venues_from_srct_archive_reads_meta_venue(tmp_path: Path) -> None:
+    from goalx_backend.data import venues as venues_mod
+
+    class _FakeBronze:
+        def iter_bronze_lines(
+            self, provider: str, dataset: str, *, limit_bytes: int | None = None
+        ):
+            del provider, dataset, limit_bytes
+            return iter(
+                [
+                    json.dumps(
+                        {"payload": {"meta": {"venue": "Emirates Stadium"}}},
+                        ensure_ascii=False,
+                    )
+                ]
+            )
+
+    ref_conn = db.connect_reference(tmp_path / "reference" / "reference.sqlite")
+    try:
+        db.migrate(ref_conn)
+        assert venues_mod.extract_venues_from_srct_archive(_FakeBronze(), ref_conn) == {
+            "unique_labels": 1,
+            "matched": 1,
+            "unmatched": 0,
+        }
+    finally:
+        ref_conn.close()
