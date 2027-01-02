@@ -6,7 +6,7 @@ import argparse
 import json
 import sqlite3
 import sys
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -197,7 +197,8 @@ def _cmd_ops_deploy_macos(args: argparse.Namespace) -> None:
 def _cmd_migrate_storage_v2(args: argparse.Namespace) -> None:
     """D-6：停服迁移旧三库至五域三纯净 STRICT SQLite 基线。"""
     settings = resolve_settings()
-    state_root = Path(args.state_root) if args.state_root else settings.state_root
+    base_layout = storage_layout.StorageLayout.from_settings(settings)
+    state_root = Path(args.state_root) if args.state_root else base_layout.state_root
     ops_db = Path(args.db_path) if args.db_path else settings.db_path
     research_db = (
         Path(args.research_db_path)
@@ -206,10 +207,10 @@ def _cmd_migrate_storage_v2(args: argparse.Namespace) -> None:
     )
     corpus_root = Path(args.corpus_root) if args.corpus_root else settings.corpus_root
     checkpoint_db = corpus_root / "checkpoint.db"
-    layout = storage_layout.StorageLayout(
+    layout = replace(
+        base_layout,
         state_root=state_root,
         lake_root=corpus_root,
-        backup_dir=settings.backup_dir,
     )
     sources = storage_cutover.LegacySources(
         ops_db_path=ops_db,
@@ -247,11 +248,11 @@ def _cmd_migrate_storage_v2(args: argparse.Namespace) -> None:
 def _cmd_ops_backup_core(args: argparse.Namespace) -> None:
     """D-6：执行 SQLite Online Backup API + SHA-256 + GFS 热备。"""
     settings = resolve_settings()
-    state_root = Path(args.state_root) if args.state_root else settings.state_root
-    layout = storage_layout.StorageLayout(
-        state_root=state_root,
-        lake_root=settings.corpus_root,
-        backup_dir=Path(args.dest) if args.dest else settings.backup_dir,
+    base_layout = storage_layout.StorageLayout.from_settings(settings)
+    layout = replace(
+        base_layout,
+        state_root=Path(args.state_root) if args.state_root else base_layout.state_root,
+        backup_dir=Path(args.dest) if args.dest else base_layout.backup_dir,
     )
     policy = storage_backup.BackupPolicy(
         max_dir_bytes=(
@@ -294,12 +295,9 @@ def _cmd_ops_backup_core(args: argparse.Namespace) -> None:
 def _cmd_ops_restore_core(args: argparse.Namespace) -> None:
     """D-6：校验并安全恢复热备归档（活跃写锁 fail-closed 拒写）。"""
     settings = resolve_settings()
-    state_root = Path(args.state_root) if args.state_root else settings.state_root
-    layout = storage_layout.StorageLayout(
-        state_root=state_root,
-        lake_root=settings.corpus_root,
-        backup_dir=settings.backup_dir,
-    )
+    base_layout = storage_layout.StorageLayout.from_settings(settings)
+    state_root = Path(args.state_root) if args.state_root else base_layout.state_root
+    layout = replace(base_layout, state_root=state_root)
     repo_root = Path(__file__).resolve().parents[4]
     try:
         dbs = [args.dbs] if args.dbs is not None else None
@@ -358,12 +356,9 @@ def _cmd_ops_verify_backup(args: argparse.Namespace) -> None:
 def _cmd_ops_relocate_rag_embeddings(args: argparse.Namespace) -> None:
     """Stop-service low-peak spool relocation of rag_embeddings to catalog.sqlite."""
     settings = resolve_settings()
-    state_root = Path(args.state_root) if args.state_root else settings.state_root
-    layout = storage_layout.StorageLayout(
-        state_root=state_root,
-        lake_root=settings.corpus_root,
-        backup_dir=settings.backup_dir,
-    )
+    base_layout = storage_layout.StorageLayout.from_settings(settings)
+    state_root = Path(args.state_root) if args.state_root else base_layout.state_root
+    layout = replace(base_layout, state_root=state_root)
     repo_root = Path(__file__).resolve().parents[4]
     dry_run = not bool(args.yes)
     try:
