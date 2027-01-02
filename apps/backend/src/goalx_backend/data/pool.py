@@ -36,7 +36,7 @@ from pydantic import BaseModel
 from goalx_backend import odds_math as om
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.db import table_exists, utc_now_iso
-from goalx_backend.markets import SELECTIONS
+from goalx_backend.markets import GOALS4_CODES, HAFU_SELECTIONS, SELECTIONS
 
 if TYPE_CHECKING:  # 仅类型标注（本模块与 modelling 有局部导入环）
     from goalx_backend.modelling.score_matrix import ScoreMatrix
@@ -45,6 +45,11 @@ CST = timezone(timedelta(hours=8))  # 传统足彩业务时区：北京时间
 
 # 官方池码（胜/平/负）——与 selections 种子及 settlement 判定同口径
 POOL_WDL_CODES: tuple[str, str, str] = ("3", "1", "0")
+_ALLOWED_PUBLIC_SHARE_CODES: tuple[str, ...] = (
+    *POOL_WDL_CODES,
+    *sorted(GOALS4_CODES),
+    *HAFU_SELECTIONS,
+)
 _WDL_TO_HAD = {"3": "h", "1": "d", "0": "a"}
 _HAD_TO_WDL = {v: k for k, v in _WDL_TO_HAD.items()}
 # 传统足彩规则返奖率（研究 03 §0：64% 当期 + 1% 调节基金）
@@ -239,7 +244,7 @@ def _build_measured_share_params(
         if progress_val is not None:
             meta_obj["sales_progress_yuan"] = progress_val
         meta_json = json.dumps(meta_obj, ensure_ascii=False)
-        for code in POOL_WDL_CODES:
+        for code in _ALLOWED_PUBLIC_SHARE_CODES:
             if code not in row.shares:
                 continue
             share_val = row.shares[code]
@@ -341,7 +346,7 @@ def insert_public_shares(
     """追加一版三向份额快照（append-only 语义，读取取最新 captured_at）。"""
     params: list[tuple[object, ...]] = []
     for row in rows:
-        for code in POOL_WDL_CODES:
+        for code in _ALLOWED_PUBLIC_SHARE_CODES:
             if code not in row.shares:
                 continue
             meta = (
@@ -1314,6 +1319,18 @@ def model_prob_for_fixture(
 _POOL_TRIPLE = (("3", "胜", "h"), ("1", "平", "d"), ("0", "负", "a"))
 # goals4（四场进球）档位：每场主/客各选 0/1/2/3+ 档，3+ 聚尾
 _GOALS4_BAND_LABELS = {0: "0球", 1: "1球", 2: "2球", 3: "3+球"}
+# htft6（六场半全场）标准九态顺序与中文标签（storage_schemas.py 同序）
+_HTFT6_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("hh", "胜胜"),
+    ("hd", "胜平"),
+    ("ha", "胜负"),
+    ("dh", "平胜"),
+    ("dd", "平平"),
+    ("da", "平负"),
+    ("ah", "负胜"),
+    ("ad", "负平"),
+    ("aa", "负负"),
+)
 
 
 def market_code_for_period(conn: sqlite3.Connection, pool_period_id: int) -> str:
@@ -1348,6 +1365,33 @@ def model_goals4_joint_for_fixture(
     """
     matrix = _ml_matrix_for_fixture(conn, fixture_id, as_of)
     return matrix.goals4_joint() if matrix is not None else None
+
+
+def model_hafu_for_fixture(
+    conn: sqlite3.Connection, fixture_id: int, as_of: str
+) -> dict[str, float] | None:
+    """映射成功时取 as_of 前最新 ML Forecast 的半全场九态边际（htft6 面）。"""
+    matrix = _ml_matrix_for_fixture(conn, fixture_id, as_of)
+    return matrix.hafu() if matrix is not None else None
+
+
+def _round_simplex_4dp(probs: Sequence[float]) -> list[float]:
+    """将概率单纯形按最大余数法四舍五入至 4 位小数，严格保证和 == 1.0。"""
+    total = sum(probs)
+    if total <= 0.0:
+        return [round(p, 4) for p in probs]
+    scaled = [(max(0.0, p) / total) * 10_000.0 for p in probs]
+    units = [math.floor(x) for x in scaled]
+    remainder = 10_000 - sum(units)
+    if remainder > 0:
+        order = sorted(
+            range(len(probs)),
+            key=lambda idx: (scaled[idx] - units[idx], probs[idx]),
+            reverse=True,
+        )
+        for idx in order[:remainder]:
+            units[idx] += 1
+    return [u / 10_000.0 for u in units]
 
 
 def _ml_matrix_for_fixture(
@@ -1564,6 +1608,50 @@ def _goals4_selection_views(
     return selection_views
 
 
+def _htft6_selection_views(
+    conn: sqlite3.Connection,
+    fixture_id: int | None,
+    shares_seq: dict[str, float],
+    now: str,
+) -> list[PoolSelectionView]:
+    """htft6 六场半全场（9 态/场 hh..aa）：赛前比分矩阵 hafu() 边际（总和恒为 1.0）。"""
+    hafu = (
+        model_hafu_for_fixture(conn, fixture_id, now)
+        if fixture_id is not None
+        else None
+    )
+    rounded_probs = (
+        _round_simplex_4dp([float(hafu[code]) for code, _ in _HTFT6_OPTIONS])
+        if hafu is not None
+        else None
+    )
+    selection_views: list[PoolSelectionView] = []
+    for idx, (code, label) in enumerate(_HTFT6_OPTIONS):
+        raw_prob = float(hafu[code]) if hafu is not None else None
+        prob = rounded_probs[idx] if rounded_probs is not None else None
+        source = "model" if prob is not None else "none"
+        share = shares_seq.get(code)
+        implied = parimutuel_odds(share) if share else None
+        ev = (
+            parimutuel_ev(raw_prob, share)
+            if raw_prob is not None and share is not None
+            else None
+        )
+        selection_views.append(
+            PoolSelectionView(
+                code=code,
+                label=label,
+                prob=prob,
+                prob_source=source,
+                share=round(share, 4) if share is not None else None,
+                share_source="measured" if code in shares_seq else "none",
+                implied_odds=round(implied, 2) if implied else None,
+                ev=round(ev, 4) if ev is not None else None,
+            )
+        )
+    return selection_views
+
+
 def effective_presale_cutoff(now_iso: str, sales_deadline: str | None) -> str:
     """售前观测截止时刻 = min(now, sales_deadline)（无法解析时保守保留 now）。"""
     if sales_deadline is None:
@@ -1599,6 +1687,10 @@ def match_views(
                         h: {a: round(p, 6) for a, p in row.items()}
                         for h, row in joint.items()
                     }
+        elif market_code == "htft6":
+            selection_views = _htft6_selection_views(
+                conn, fixture_id, shares_seq, cutoff_utc
+            )
         else:
             selection_views = _wdl_selection_views(
                 conn, row, fixture_id, shares_seq, cutoff_utc

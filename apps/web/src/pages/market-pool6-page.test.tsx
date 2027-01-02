@@ -112,3 +112,85 @@ test("MarketPool6Page renders error states for periods and detail queries", asyn
 	renderPool6();
 	expect(await screen.findByText("期次详情加载失败。")).toBeInTheDocument();
 });
+
+test("MarketPool6Page renders rollover state summary and 9-way htft6 probabilities without wheel builder", async () => {
+	server.use(
+		http.get("*/api/v1/pool-sync/status", () => HttpResponse.json({ last_run: null })),
+		http.get("*/api/v1/pool/periods", () =>
+			HttpResponse.json([{ period_no: "27302", market_code: "htft6", status: "on_sale" }]),
+		),
+		http.get("*/api/v1/pool/periods/:periodNo", () =>
+			HttpResponse.json({
+				period_no: "27302",
+				pool_period_id: 9801,
+				sales_deadline: "2027-01-09T14:00:00+00:00",
+				caliber: "六场半全场每场对半场×全场九态（hh..aa）择一；9 项概率总和恒为 1.0。",
+				pool_regime: "active",
+				effective_return_ratio: 0.872,
+				state: {
+					sales_amount: 3_500_000,
+					rollover_in: 1_250_000,
+					prize_tiers: null,
+					published_at: "2027-01-08T10:00:00+00:00",
+					source: "sporttery-carryover",
+				},
+				matches: [
+					{
+						match_seq: 1,
+						league: "英超",
+						home_team: "阿森纳",
+						away_team: "切尔西",
+						kickoff_utc: "2027-01-09T15:00:00+00:00",
+						fixture_id: 101,
+						selections: [
+							{ code: "hh", label: "胜胜", prob: 0.281, prob_source: "model" },
+							{ code: "hd", label: "胜平", prob: 0.062, prob_source: "model" },
+							{ code: "ha", label: "胜负", prob: 0.025, prob_source: "model" },
+							{ code: "dh", label: "平胜", prob: 0.214, prob_source: "model" },
+							{ code: "dd", label: "平平", prob: 0.168, prob_source: "model" },
+							{ code: "da", label: "平负", prob: 0.089, prob_source: "model" },
+							{ code: "ah", label: "负胜", prob: 0.031, prob_source: "model" },
+							{ code: "ad", label: "负平", prob: 0.045, prob_source: "model" },
+							{ code: "aa", label: "负负", prob: 0.085, prob_source: "model" },
+						],
+					},
+					{
+						match_seq: 2,
+						league: "意甲",
+						home_team: "AC米兰",
+						away_team: "国际米兰",
+						kickoff_utc: "2027-01-09T19:45:00+00:00",
+						fixture_id: null,
+						selections: [
+							{ code: "hh", label: "胜胜", prob: null, prob_source: "none" },
+							{ code: "hd", label: "胜平", prob: null, prob_source: "none" },
+							{ code: "ha", label: "胜负", prob: null, prob_source: "none" },
+							{ code: "dh", label: "平胜", prob: null, prob_source: "none" },
+							{ code: "dd", label: "平平", prob: null, prob_source: "none" },
+							{ code: "da", label: "平负", prob: null, prob_source: "none" },
+							{ code: "ah", label: "负胜", prob: null, prob_source: "none" },
+							{ code: "ad", label: "负平", prob: null, prob_source: "none" },
+							{ code: "aa", label: "负负", prob: null, prob_source: "none" },
+						],
+					},
+				],
+			}),
+		),
+	);
+
+	renderPool6();
+	const stateSummary = await screen.findByTestId("pool6-state-summary");
+	expect(stateSummary).toHaveTextContent("滚存 ¥125.0 万");
+	expect(stateSummary).toHaveTextContent("销量 ¥350.0 万");
+	expect(stateSummary).toHaveTextContent("87.2%");
+
+	const summaries = await screen.findAllByTestId("pool6-hafu-summary");
+	expect(summaries).toHaveLength(2);
+	expect(summaries[0]).toHaveTextContent("首选 胜胜 28.1%");
+	expect(summaries[0]).toHaveTextContent("平胜 21%");
+	expect(summaries[0]).toHaveTextContent("负负 9%");
+	expect(summaries[1]).toHaveTextContent("暂无模型概率");
+
+	// Anti-overengineering invariant: keep lightweight inspection only (no slip submit button).
+	expect(screen.queryByRole("button", { name: /建纸面池票|生成复式|缩水优化/ })).not.toBeInTheDocument();
+});

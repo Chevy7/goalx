@@ -583,7 +583,7 @@ def _collect_fastlane_admitted_candidates(
     now: datetime,
 ) -> list[Any]:
     """Read-only scan of upcoming on-sale fixtures for newly admitted +EV picks."""
-    from goalx_backend.data import ops_alerts, today  # noqa: PLC0415
+    from goalx_backend.data import ops_alerts, sale_clock, today  # noqa: PLC0415
     from goalx_backend.data.selection import (  # noqa: PLC0415
         CanonicalSelectionValuation,
     )
@@ -596,14 +596,18 @@ def _collect_fastlane_admitted_candidates(
     )
     if cal.diagnostic_only:
         return []
-    bdate = fx_store.beijing_business_date(now)
+    bdate = fx_store.beijing_business_date(
+        now - timedelta(days=1)
+        if now.astimezone(sale_clock.BEIJING).hour < 6  # noqa: PLR2004
+        else now
+    )
     with corpus_duckdb.reader(settings) as duck_con:
         if duck_con is None:
             return []
         rows = today.build_today_view(
             conn,
             bdate,
-            days=1,
+            days=2,
             as_of=now.isoformat(timespec="seconds"),
             duck_con=duck_con,
             sporttery_only=True,
@@ -625,27 +629,32 @@ def _collect_fastlane_admitted_candidates(
     out: list[ops_alerts.FastlaneAdmittedCandidate] = []
     for row in rows:
         for val in row.valuations or ():
-            if (
+            if not (
                 isinstance(val, CanonicalSelectionValuation)
                 and (val.single_eligible or val.parlay_eligible)
+                and not val.reasons
                 and val.ev_lower > 0.0
                 and val.p_lower > 0.0
             ):
-                floor = math.ceil((1.0 / val.p_lower) * 100.0) / 100.0
-                ttl_s = max(0, int((val.effective_salestop_utc - now).total_seconds()))
-                out.append(
-                    ops_alerts.FastlaneAdmittedCandidate(
-                        fixture_id=row.fixture_id,
-                        match_label=f"{row.home_team} vs {row.away_team}",
-                        market=val.market_code,
-                        selection=val.selection_code,
-                        odds=val.quoted_odds,
-                        walk_away_floor=floor,
-                        ev_lower=val.ev_lower,
-                        ttl_seconds=ttl_s,
-                        goal_line=val.goal_line,
-                    )
+                continue
+            rem_s = (val.effective_salestop_utc - now).total_seconds()
+            if not (0.0 < rem_s <= 3600.0):  # noqa: PLR2004
+                continue
+            floor = math.ceil((1.0 / val.p_lower) * 100.0) / 100.0
+            ttl_s = max(1, int(rem_s))
+            out.append(
+                ops_alerts.FastlaneAdmittedCandidate(
+                    fixture_id=row.fixture_id,
+                    match_label=f"{row.home_team} vs {row.away_team}",
+                    market=val.market_code,
+                    selection=val.selection_code,
+                    odds=val.quoted_odds,
+                    walk_away_floor=floor,
+                    ev_lower=val.ev_lower,
+                    ttl_seconds=ttl_s,
+                    goal_line=val.goal_line,
                 )
+            )
     return out
 
 
