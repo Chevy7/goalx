@@ -23,6 +23,7 @@ from goalx_backend.cli.runtime import (
     _replay_progress,
     _research_conn,
     _write_json,
+    require_v1_table_or_exit,
     resolve_settings,
 )
 from goalx_backend.config import Settings
@@ -290,15 +291,25 @@ def _cmd_book_close_align(args: argparse.Namespace) -> None:
     全量重建；``--coverage-only`` 跳物化只出覆盖率账。报告 JSON 落 stdout。
     """
     settings = resolve_settings()
+    rconn = connect_research(args.db)
+    require_v1_table_or_exit(
+        rconn,
+        "book_close_alignment",
+        command="book-close-align",
+        table_desc="旧表 book_close_alignment",
+        replacement="收盘共识直接经银层/金层 DuckDB 视图读取",
+        close_on_exit=True,
+    )
     bridge = corpus_duckdb.corpus_duckdb_path(settings.corpus_root)
     if not bridge.exists():
+        rconn.close()
         raise SystemExit(f"corpus.duckdb 不存在（先建桥）: {bridge}")
     try:
         duck_con = duckdb.connect(str(bridge), read_only=True)
     except duckdb.Error as exc:
+        rconn.close()
         raise SystemExit(f"corpus.duckdb 打不开（写方持锁等）: {exc}") from exc
     apply_resource_limits(duck_con, settings.corpus_root / "tmp")
-    rconn = connect_research(args.db)
     try:
         report: dict[str, object] = {}
         if not args.coverage_only:
@@ -542,7 +553,7 @@ def _cmd_edge_scan(
         raise FileNotFoundError(f"运行面库不存在: {resolved.db_path}")
     if args.mark:
         scanner, segment, status = (p.strip() for p in args.mark.split(","))
-        conn = connect(resolved.db_path)
+        conn = connect(resolved.db_path, writable_peers=True)
         try:
             migrate(conn)
             updated = edge_scan.mark_finding_status(
@@ -560,7 +571,7 @@ def _cmd_edge_scan(
         except (duckdb.Error, OSError) as exc:
             sys.stderr.write(f"corpus.duckdb 不可用（S4 drift 将记零）: {exc}\n")
     try:
-        conn = connect(resolved.db_path)
+        conn = connect(resolved.db_path, writable_peers=True)
         try:
             migrate(conn)  # 写台账前确保 schema 在位（task_conn 同款）
             payload = _edge_scan_payload(conn, args, duck_con, resolved)

@@ -44,7 +44,7 @@ from loguru import logger
 
 from goalx_backend.data.ingest.tm_snapshot import require_validated_bronze
 from goalx_backend.data.leagues import LEAGUE_TO_FD, TM_LEAGUES
-from goalx_backend.db import utc_now_iso
+from goalx_backend.db import table_exists, utc_now_iso
 
 PARSE_VERSION = "tm_player_bridge_v1"
 
@@ -1171,7 +1171,7 @@ def verified_starters(
     conn: sqlite3.Connection, pids: list[str], at: str
 ) -> dict[str, str]:
     """Use only unambiguous date-of-birth links already known at roster capture."""
-    if not pids:
+    if not pids or not table_exists(conn, "tm_player_links"):
         return {}
     rows = conn.execute(
         """

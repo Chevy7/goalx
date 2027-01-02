@@ -138,18 +138,30 @@ def _safe_tax_free_stake_cap(
     return max(0.0, cap)
 
 
-def _compute_walk_away_floor(
+def walk_away_odds_floor(
     conservative_prob: float | None,
-    zone: TaxZone,
+    zone: TaxZone = "tax_free",
 ) -> float | None:
-    """最低可买赔率红线（向上取整到 2 位小数）。"""
-    if conservative_prob is None or conservative_prob <= 0.0:
+    """最低可买赔率红线（向上取整到 2 位小数，含 ``_EPS`` 浮点容差）。"""
+    if (
+        conservative_prob is None
+        or not math.isfinite(conservative_prob)
+        or conservative_prob <= 0.0
+    ):
         return None
     if zone == "tax_free":
         raw_floor = 1.0 / conservative_prob
     else:
         raw_floor = 1.0 / (conservative_prob * (1.0 - INCIDENTAL_TAX_RATE))
     return _ceil_two_decimals(raw_floor)
+
+
+def _compute_walk_away_floor(
+    conservative_prob: float | None,
+    zone: TaxZone,
+) -> float | None:
+    """最低可买赔率红线（向上取整到 2 位小数）。"""
+    return walk_away_odds_floor(conservative_prob, zone)
 
 
 def _cliff_warning_message(

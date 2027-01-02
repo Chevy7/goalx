@@ -36,7 +36,7 @@ from goalx_backend.config import Settings
 from goalx_backend.data.reconcile import upsert_source_coverage
 from goalx_backend.data.results import UNDERSTAT_DEFAULT_LEAGUES as DEFAULT_LEAGUES
 from goalx_backend.data.team_aliases import NameIndex
-from goalx_backend.db import utc_now_iso
+from goalx_backend.db import table_exists, utc_now_iso
 from goalx_backend.errors import GoalxError
 
 SOURCE = "understat"
@@ -429,6 +429,10 @@ def sync_understat(
     now_dt = now or datetime.now(UTC)
     observed_at = now_dt.isoformat(timespec="seconds")
     stats = UnderstatSyncStats(observed_at=observed_at)
+    if not table_exists(conn, "understat_matches") or not table_exists(
+        conn, "understat_sync_runs"
+    ):
+        return stats
     resolved_seasons = seasons or (season_start_year(now_dt.date()),)
     warm_session(client, settings)
     for season in resolved_seasons:

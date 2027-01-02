@@ -367,8 +367,14 @@ def main(argv: list[str] | None = None) -> int:
     }
     # 注册数据集命令（票 02 起）：dispatch 与手写面向同一 tasks 函数；
     # cli=False 记录不派生（official-reconcile 手写 handler 带 pending_manual 走查）
+    from goalx_backend.cli.runtime import guard_retired_dataset_cli  # noqa: PLC0415
+
+    def _run_dataset_spec(s: datasets.DatasetSpec) -> None:
+        guard_retired_dataset_cli(s.command)
+        datasets.run_cli(s, args)
+
     for spec in datasets.cli_specs():
-        handlers[spec.command] = partial(datasets.run_cli, spec, args)
+        handlers[spec.command] = partial(_run_dataset_spec, spec)
     handlers[args.command]()
     return 0
 

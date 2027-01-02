@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 import resource
 import sqlite3
 import time
@@ -75,10 +74,19 @@ from goalx_backend.data.ingest.shell import browser_ssl_context, polite_client
 from goalx_backend.data.quote_evidence import (
     bind_quote_reads,
 )
+from goalx_backend.data.team_aliases import (
+    alias_index,
+    clubelo_alias_for_team,
+    sync_tm_club_aliases,
+)
+from goalx_backend.data.team_aliases import (
+    trusted_alias_sets as team_align_trusted_sets,
+)
 from goalx_backend.db import (
     connect,
     current_version,
     migrate,
+    table_exists,
     utc_now_iso,
 )
 from goalx_backend.evaluation import (
@@ -88,14 +96,6 @@ from goalx_backend.llm.collect import collect_pool_intel
 from goalx_backend.llm.collect import stats_dict as intel_stats_dict
 from goalx_backend.llm.okooo_formation import collect_injury_intel, injury_stats_dict
 from goalx_backend.llm.sina_intel import collect_sina_injury_intel, sina_stats_dict
-from goalx_backend.modelling.team_align import (
-    alias_index,
-    clubelo_alias_for_team,
-    sync_tm_club_aliases,
-)
-from goalx_backend.modelling.team_align import (
-    trusted_alias_sets as team_align_trusted_sets,
-)
 from goalx_backend.tasks._shared import (
     _SENTINEL_BUSY_TIMEOUT_MS,
     _diff_temp_dir,
@@ -583,7 +583,7 @@ def _collect_fastlane_admitted_candidates(
     now: datetime,
 ) -> list[Any]:
     """Read-only scan of upcoming on-sale fixtures for newly admitted +EV picks."""
-    from goalx_backend.data import ops_alerts, today  # noqa: PLC0415
+    from goalx_backend.data import ops_alerts, sale_clock, today  # noqa: PLC0415
     from goalx_backend.data.selection import (  # noqa: PLC0415
         CanonicalSelectionValuation,
     )
@@ -596,14 +596,18 @@ def _collect_fastlane_admitted_candidates(
     )
     if cal.diagnostic_only:
         return []
-    bdate = fx_store.beijing_business_date(now)
+    bdate = fx_store.beijing_business_date(
+        now - timedelta(days=1)
+        if now.astimezone(sale_clock.BEIJING).hour < 6  # noqa: PLR2004
+        else now
+    )
     with corpus_duckdb.reader(settings) as duck_con:
         if duck_con is None:
             return []
         rows = today.build_today_view(
             conn,
             bdate,
-            days=1,
+            days=2,
             as_of=now.isoformat(timespec="seconds"),
             duck_con=duck_con,
             sporttery_only=True,
@@ -625,27 +629,36 @@ def _collect_fastlane_admitted_candidates(
     out: list[ops_alerts.FastlaneAdmittedCandidate] = []
     for row in rows:
         for val in row.valuations or ():
-            if (
+            if not (
                 isinstance(val, CanonicalSelectionValuation)
                 and (val.single_eligible or val.parlay_eligible)
+                and not val.reasons
                 and val.ev_lower > 0.0
                 and val.p_lower > 0.0
             ):
-                floor = math.ceil((1.0 / val.p_lower) * 100.0) / 100.0
-                ttl_s = max(0, int((val.effective_salestop_utc - now).total_seconds()))
-                out.append(
-                    ops_alerts.FastlaneAdmittedCandidate(
-                        fixture_id=row.fixture_id,
-                        match_label=f"{row.home_team} vs {row.away_team}",
-                        market=val.market_code,
-                        selection=val.selection_code,
-                        odds=val.quoted_odds,
-                        walk_away_floor=floor,
-                        ev_lower=val.ev_lower,
-                        ttl_seconds=ttl_s,
-                        goal_line=val.goal_line,
-                    )
+                continue
+            rem_s = (val.effective_salestop_utc - now).total_seconds()
+            if not (0.0 < rem_s <= 3600.0):  # noqa: PLR2004
+                continue
+            from goalx_backend.betting import tax_cliff  # noqa: PLC0415
+
+            floor = tax_cliff.walk_away_odds_floor(val.p_lower)
+            if floor is None:
+                continue
+            ttl_s = max(1, int(rem_s))
+            out.append(
+                ops_alerts.FastlaneAdmittedCandidate(
+                    fixture_id=row.fixture_id,
+                    match_label=f"{row.home_team} vs {row.away_team}",
+                    market=val.market_code,
+                    selection=val.selection_code,
+                    odds=val.quoted_odds,
+                    walk_away_floor=floor,
+                    ev_lower=val.ev_lower,
+                    ttl_seconds=ttl_s,
+                    goal_line=val.goal_line,
                 )
+            )
     return out
 
 
@@ -995,18 +1008,25 @@ def understat_sync(
     赛季（一次性，不进调度）；leagues 缺省五大（俄超 rfpl 按需）。
     """
     settings = pkg_attr("get_settings", get_settings)()
-    with (
-        pkg_attr("task_conn", task_conn)() as conn,
-        pkg_attr("polite_client", polite_client)() as client,
-    ):
-        stats = understat.sync_understat(
-            conn,
-            settings,
-            client,
-            alias=alias_index(conn),
-            seasons=seasons,
-            leagues=leagues or rs.UNDERSTAT_DEFAULT_LEAGUES,
-        )
+    with pkg_attr("task_conn", task_conn)() as conn:
+        if not table_exists(conn, "understat_matches") or not table_exists(
+            conn, "understat_sync_runs"
+        ):
+            return {
+                **understat.stats_dict(
+                    understat.UnderstatSyncStats(observed_at=utc_now_iso())
+                ),
+                "status": "retired_v2",
+            }
+        with pkg_attr("polite_client", polite_client)() as client:
+            stats = understat.sync_understat(
+                conn,
+                settings,
+                client,
+                alias=alias_index(conn),
+                seasons=seasons,
+                leagues=leagues or rs.UNDERSTAT_DEFAULT_LEAGUES,
+            )
     return understat.stats_dict(stats)
 
 
@@ -1087,14 +1107,17 @@ def clubelo_sync(*, backfill: bool = False) -> dict[str, object]:
     拉全历史区间（一次性，不进调度）。站点不可达时抛出由调用方处置。
     """
     settings = pkg_attr("get_settings", get_settings)()
-    with (
-        pkg_attr("task_conn", task_conn)() as conn,
-        pkg_attr("polite_client", polite_client)() as client,
-    ):
-        if backfill:
-            stats = clubelo.backfill_history(conn, settings, client, date.today())
-        else:
-            stats = clubelo.sync_snapshot(conn, settings, client, date.today())
+    with pkg_attr("task_conn", task_conn)() as conn:
+        if not table_exists(conn, "elo_ratings"):
+            return {
+                **clubelo.stats_dict(clubelo.EloSyncStats()),
+                "status": "retired_v2",
+            }
+        with pkg_attr("polite_client", polite_client)() as client:
+            if backfill:
+                stats = clubelo.backfill_history(conn, settings, client, date.today())
+            else:
+                stats = clubelo.sync_snapshot(conn, settings, client, date.today())
     return clubelo.stats_dict(stats)
 
 

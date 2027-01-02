@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 import numpy as np
@@ -38,6 +38,7 @@ class Observation:
     probability: float
     hit: bool
     delta: Delta
+    micro_sigma: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -88,6 +89,9 @@ def measure(rows: Sequence[Observation], window: Window) -> Reliability:
         or not 0 < r.probability < 1
         or not r.fitted_until < r.trial.key.cut
         or not all(map(math.isfinite, r.delta))
+        or isinstance(r.micro_sigma, bool)
+        or not math.isfinite(r.micro_sigma)
+        or r.micro_sigma < 0.0
         for r in rows
     ):
         raise ValueError("invalid or in-sample calibration observation")
@@ -123,10 +127,17 @@ def measure(rows: Sequence[Observation], window: Window) -> Reliability:
         floor,
         _shocks(rows),
         validated=False,
+        baseline_micro_sigma=_rms_micro_sigma(rows),
     )
     return Reliability(
         len(rows), len(dates), obs, mean, (float(lo), float(hi)), slope, candidate
     )
+
+
+def _rms_micro_sigma(rows: Sequence[Observation]) -> float:
+    if not rows:
+        return 0.0
+    return float(np.sqrt(np.mean(np.square([r.micro_sigma for r in rows]))))
 
 
 def _shocks(rows: Sequence[Observation]) -> tuple[Delta, ...]:
@@ -193,6 +204,7 @@ def _fit_cell_for_pool(  # noqa: PLR0913 - explicit hierarchical fit spec
         insufficient_support=False,
         calibration_slope=slope,
         calibration_intercept=gap,
+        baseline_micro_sigma=_rms_micro_sigma(rows),
     )
 
 
@@ -229,6 +241,9 @@ def fit_hierarchical_cells(  # noqa: C901, PLR0912, PLR0913
             or not (0.0 < row.probability < 1.0)
             or not (row.fitted_until < row.trial.key.cut)
             or not all(map(math.isfinite, row.delta))
+            or isinstance(row.micro_sigma, bool)
+            or not math.isfinite(row.micro_sigma)
+            or row.micro_sigma < 0.0
         ):
             raise ValueError("invalid or in-sample calibration observation")
         observed_leaves.add(row.group)
@@ -264,23 +279,11 @@ def fit_hierarchical_cells(  # noqa: C901, PLR0912, PLR0913
                 )
             base_cell = parent_cache[cand]
             if base_cell is not None:
-                resolved = Cell(
-                    version=base_cell.version,
-                    model=base_cell.model,
-                    policy=base_cell.policy,
+                resolved = replace(
+                    base_cell,
                     bucket=leaf,
-                    available=base_cell.available,
-                    expires=base_cell.expires,
-                    floor=base_cell.floor,
-                    shocks=base_cell.shocks,
-                    validated=base_cell.validated,
                     shrinkage_level=level,
                     source_bucket=cand,
-                    support_matches=base_cell.support_matches,
-                    support_weeks=base_cell.support_weeks,
-                    insufficient_support=False,
-                    calibration_slope=base_cell.calibration_slope,
-                    calibration_intercept=base_cell.calibration_intercept,
                 )
                 break
         if resolved is not None:

@@ -21,11 +21,15 @@ from goalx_backend.api.deps import (
     WritablePeersDbDep,
 )
 from goalx_backend.config import Settings, get_settings
-from goalx_backend.data import jc_srct_identity, ops_sentinel
+from goalx_backend.data import (
+    anchor_sentinel_store,
+    jc_srct_identity,
+    ops_sentinel,
+    today,
+)
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.db import connect as db_connect
 from goalx_backend.db import connect_research, utc_now_iso
-from goalx_backend.evaluation import anchor_sentinel
 
 router = APIRouter(tags=["ops"])
 
@@ -445,7 +449,7 @@ def get_ops_anchors(
     days: int = Query(default=3, ge=1, le=14),
 ) -> AnchorMatrixView:
     """Return weekly anchor sentinel verdicts and per-competition coverage matrix."""
-    face = anchor_sentinel.latest_week_face(db)
+    face = anchor_sentinel_store.latest_week_face(db)
     weekly_axes = [{"axis": axis, **entry} for axis, entry in sorted(face.items())]
     payload = ops_sentinel.anchor_coverage_matrix(
         db, weekly_axes=weekly_axes, days=days
@@ -538,6 +542,7 @@ def create_ops_adjudication(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
         ) from exc
+    today.invalidate_today_watermarks()
     row = jc_srct_identity.adjudication_row(rdb, adj_id)
     if not row:
         raise HTTPException(

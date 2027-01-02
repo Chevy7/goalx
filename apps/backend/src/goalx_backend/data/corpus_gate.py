@@ -507,15 +507,18 @@ def match_fixtures(
 def _fetch_fixtures(con: duckdb.DuckDBPyConnection) -> list[FixtureRow]:
     leagues = ",".join("'" + n + "'" for n in LEAGUE_TO_FD)
     window_start = _WINDOW_START.isoformat()
-    rows = con.execute(
-        f"""
-        SELECT sid, league, strftime(kickoff, '%Y-%m-%d') AS day,
-               home_goals, away_goals, home, away, season
-        FROM fixture_universe
-        WHERE league IN ({leagues})
-          AND kickoff >= TIMESTAMP '{window_start}'
-        """  # noqa: S608 联赛码/窗口=模块常量
-    ).fetchall()
+    try:
+        rows = con.execute(
+            f"""
+            SELECT sid, league, strftime(kickoff, '%Y-%m-%d') AS day,
+                   home_goals, away_goals, home, away, season
+            FROM fixture_universe
+            WHERE league IN ({leagues})
+              AND kickoff >= TIMESTAMP '{window_start}'
+            """  # noqa: S608 联赛码/窗口=模块常量
+        ).fetchall()
+    except duckdb.CatalogException:
+        return []
     return [
         FixtureRow(
             str(r[0]),
@@ -698,29 +701,33 @@ def _anchor_last_pre_kickoff(
     quoted = _sql_in(sids)
     anchor = ANCHOR_BOOK
     pre = f"published_at < kickoff AND NOT {far_rows.FAR_EVENT_SQL}"
-    rows = con.execute(
-        f"""
-        SELECT sid,
-               last(odds_home ORDER BY published_at, source_order)
-                   FILTER (WHERE {pre}),
-               last(odds_draw ORDER BY published_at, source_order)
-                   FILTER (WHERE {pre}),
-               last(odds_away ORDER BY published_at, source_order)
-                   FILTER (WHERE {pre})
-        FROM odds_change_event
-        WHERE market = '1x2' AND bookmaker_id = '{anchor}'
-          AND sid IN ({quoted})
-        GROUP BY sid
-        """  # noqa: S608 锚书商=常量；sid=语料内值
-    ).fetchall()
-    isolated = con.execute(
-        f"""
-        SELECT sid, count(*) FROM odds_change_event
-        WHERE market = '1x2' AND bookmaker_id = '{anchor}'
-          AND sid IN ({quoted}) AND published_at < kickoff AND {far_rows.FAR_EVENT_SQL}
-        GROUP BY sid
-        """  # noqa: S608 同上
-    ).fetchall()
+    try:
+        rows = con.execute(
+            f"""
+            SELECT sid,
+                   last(odds_home ORDER BY published_at, source_order)
+                       FILTER (WHERE {pre}),
+                   last(odds_draw ORDER BY published_at, source_order)
+                       FILTER (WHERE {pre}),
+                   last(odds_away ORDER BY published_at, source_order)
+                       FILTER (WHERE {pre})
+            FROM odds_change_event
+            WHERE market = '1x2' AND bookmaker_id = '{anchor}'
+              AND sid IN ({quoted})
+            GROUP BY sid
+            """  # noqa: S608 锚书商=常量；sid=语料内值
+        ).fetchall()
+        isolated = con.execute(
+            f"""
+            SELECT sid, count(*) FROM odds_change_event
+            WHERE market = '1x2' AND bookmaker_id = '{anchor}'
+              AND sid IN ({quoted}) AND published_at < kickoff
+              AND {far_rows.FAR_EVENT_SQL}
+            GROUP BY sid
+            """  # noqa: S608 同上
+        ).fetchall()
+    except duckdb.CatalogException:
+        return {}
     for sid, count in isolated:
         far_rows.note_isolated(str(sid), int(count), where="corpus gate anchor")
     return {
@@ -845,16 +852,19 @@ def gate2_psc_anchor(
 def gate3_xg_understat(con: duckdb.DuckDBPyConnection) -> dict[str, Any]:
     """门③：understat×源T xG 对账（五大 2025+；日期±1+比分锚定）。"""
     leagues = ",".join("'" + n + "'" for n in LEAGUE_TO_FD)
-    corpus_rows = con.execute(
-        f"""
-        SELECT f.sid, f.league, strftime(f.kickoff, '%Y-%m-%d') AS day,
-               f.home_goals, f.away_goals, x.xg_home, x.xg_away
-        FROM fixture_universe f
-        JOIN xg_observation x ON x.sid = f.sid
-        WHERE f.league IN ({leagues}) AND x.has_xg
-          AND x.xg_home IS NOT NULL AND x.xg_away IS NOT NULL
-        """  # noqa: S608 联赛码=模块常量
-    ).fetchall()
+    try:
+        corpus_rows = con.execute(
+            f"""
+            SELECT f.sid, f.league, strftime(f.kickoff, '%Y-%m-%d') AS day,
+                   f.home_goals, f.away_goals, x.xg_home, x.xg_away
+            FROM fixture_universe f
+            JOIN xg_observation x ON x.sid = f.sid
+            WHERE f.league IN ({leagues}) AND x.has_xg
+              AND x.xg_home IS NOT NULL AND x.xg_away IS NOT NULL
+            """  # noqa: S608 联赛码=模块常量
+        ).fetchall()
+    except duckdb.CatalogException:
+        corpus_rows = []
     corpus = [
         FixtureRow(str(r[0]), str(r[1]), str(r[2]), int(r[3]), int(r[4]))
         for r in corpus_rows
@@ -862,17 +872,37 @@ def gate3_xg_understat(con: duckdb.DuckDBPyConnection) -> dict[str, Any]:
     xg_by_sid = {str(r[0]): (float(r[5]), float(r[6])) for r in corpus_rows}
     understat_codes = _sql_in(UNDERSTAT_LEAGUES.values())
     season_min = _XG_SEASON_MIN
-    u_rows = con.execute(
+    u_rows = []
+    understat_queries = (
         f"""
-        SELECT league, strftime(CAST(datetime_utc AS TIMESTAMP), '%Y-%m-%d') AS d,
+        SELECT league,
+               strftime(CAST(datetime_utc AS TIMESTAMP), '%Y-%m-%d') AS d,
                goals_home, goals_away, npxg_home, npxg_away
         FROM goalx_catalog.understat_matches
-        WHERE league IN ({understat_codes}) AND CAST(season AS INTEGER) >= {season_min}
+        WHERE league IN ({understat_codes})
+          AND CAST(season AS INTEGER) >= {season_min}
           AND npxg_home IS NOT NULL AND npxg_away IS NOT NULL
           AND goals_home IS NOT NULL AND goals_away IS NOT NULL
         ORDER BY league, d, goals_home, goals_away
-        """  # noqa: S608 联盟码/赛季下界=模块常量
-    ).fetchall()
+        """,  # noqa: S608 联盟码/赛季下界=模块常量
+        f"""
+        SELECT league,
+               strftime(CAST(datetime_utc AS TIMESTAMP), '%Y-%m-%d') AS d,
+               goals_home, goals_away, npxg_home, npxg_away
+        FROM goalx.understat_matches
+        WHERE league IN ({understat_codes})
+          AND CAST(season AS INTEGER) >= {season_min}
+          AND npxg_home IS NOT NULL AND npxg_away IS NOT NULL
+          AND goals_home IS NOT NULL AND goals_away IS NOT NULL
+        ORDER BY league, d, goals_home, goals_away
+        """,  # noqa: S608 联盟码/赛季下界=模块常量
+    )
+    for sql in understat_queries:
+        try:
+            u_rows = con.execute(sql).fetchall()
+            break
+        except duckdb.CatalogException:
+            continue
     u_league_by_code = {
         code: FD_TO_LEAGUE[fd] for fd, code in UNDERSTAT_LEAGUES.items()
     }
@@ -1171,22 +1201,25 @@ def gate5_pipeline_health(
 
 def coverage_matrix(con: duckdb.DuckDBPyConnection) -> dict[str, Any]:
     """逐赛事×书商报价存在矩阵（design-15 §七 裁决：门报告物化）。"""
-    rows = con.execute(
-        """
-        SELECT f.league AS competition, e.bookmaker_id,
-               count(DISTINCT e.sid) AS matches,
-               count(DISTINCT e.sid) FILTER (
-                   WHERE e.published_at < e.kickoff
-               ) AS pre_matches
-        FROM odds_change_event e
-        JOIN fixture_universe f ON f.sid = e.sid
-        GROUP BY f.league, e.bookmaker_id
-        """
-    ).fetchall()
+    try:
+        rows = con.execute(
+            """
+            SELECT f.league AS competition, e.bookmaker_id,
+                   count(DISTINCT e.sid) AS matches,
+                   count(DISTINCT e.sid) FILTER (
+                       WHERE e.published_at < e.kickoff
+                   ) AS pre_matches
+            FROM odds_change_event e
+            JOIN fixture_universe f ON f.sid = e.sid
+            GROUP BY f.league, e.bookmaker_id
+            """
+        ).fetchall()
+        totals = con.execute(
+            "SELECT league, count(*) FROM fixture_universe GROUP BY league"
+        ).fetchall()
+    except duckdb.CatalogException:
+        return {"competitions": 0, "matrix": {}}
     matrix: dict[str, dict[str, dict[str, int | float]]] = {}
-    totals = con.execute(
-        "SELECT league, count(*) FROM fixture_universe GROUP BY league"
-    ).fetchall()
     comp_matches = {str(r[0]): int(r[1]) for r in totals}
     for competition, book_id, matches, pre_matches in rows:
         entry = matrix.setdefault(str(competition), {})

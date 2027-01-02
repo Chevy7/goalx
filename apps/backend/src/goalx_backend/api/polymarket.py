@@ -21,7 +21,6 @@ from goalx_backend.config import Settings, get_settings
 from goalx_backend.data import corpus_duckdb
 from goalx_backend.data import polymarket_replay as pmr
 from goalx_backend.data.ingest import polymarket as pm
-from goalx_backend.evaluation import polymarket_markout as pmm
 from goalx_backend.modelling import polymarket_derivatives as pmd
 from goalx_backend.modelling.score_matrix import ScoreMatrix
 from goalx_backend.models import IsoTimestamp
@@ -595,7 +594,7 @@ def get_polymarket_markout_lab(
             if as_of is not None
             else datetime.now(UTC).isoformat(timespec="microseconds")
         )
-        cfg = pmm.MakerTakerReplayConfig(
+        cfg = pmr.MakerTakerReplayConfig(
             cancel_latency_seconds=cancel_latency_seconds,
             reaction_delay_seconds=reaction_delay_seconds,
             order_size_usdc=order_size_usdc,

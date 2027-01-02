@@ -449,7 +449,6 @@ def test_optimize_wheel_api_route_and_validation(
     from fastapi.testclient import TestClient
 
     from goalx_backend.api import deps
-    from goalx_backend.api import pool as pool_api
     from goalx_backend.data import pool as pool_store
     from goalx_backend.main import create_app
 
@@ -457,7 +456,7 @@ def test_optimize_wheel_api_route_and_validation(
     monkeypatch.setattr(pool_store, "pool_period_id", lambda _c, _m, _no: 77)
     monkeypatch.setattr(pool_store, "pool_period_deadline", lambda _c, _pid: None)
     monkeypatch.setattr(pool_store, "pool_state_for_period", lambda *_a, **_kw: None)
-    monkeypatch.setattr(pool_api, "market_views", lambda _c, _pid, _now: views)
+    monkeypatch.setattr(ps, "market_views", lambda _c, _pid, _now: views)
 
     app = create_app()
     app.dependency_overrides[deps.get_db] = lambda: db

@@ -353,11 +353,25 @@ def _scan_dataset_generation(
     return has_parquet, sig
 
 
+_view_gen_lock = threading.Lock()
+_manual_view_generation = 0
+
+
+def bump_view_generation() -> int:
+    """Increment monotonic view generation after atomic Silver compaction swaps."""
+    global _manual_view_generation  # noqa: PLW0603
+    with _view_gen_lock:
+        _manual_view_generation += 1
+        return _manual_view_generation
+
+
 def _inspect_corpus_views(
     root: Path,
 ) -> tuple[tuple[object, ...], list[tuple[str, str]]]:
     """Compute generation fingerprint and available `(view_name, glob)` pairs."""
-    fp_parts: list[object] = []
+    with _view_gen_lock:
+        manual_gen = _manual_view_generation
+    fp_parts: list[object] = [("manual_gen", manual_gen)]
     available: list[tuple[str, str]] = []
     for view, provider, dataset in _ALL_VIEWS:
         dataset_dir = (

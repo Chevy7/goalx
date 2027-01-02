@@ -64,13 +64,6 @@ class OddsSnapshotView(BaseModel):
     captured_at: str
 
 
-class ManualJoinPayload(BaseModel):
-    """人工映射输入（时间窗 join 残余补齐，票 20）。"""
-
-    event_id: str = Field(min_length=1)
-    sport_key: str = Field(min_length=1)
-
-
 class HadQuoteVerdictView(BaseModel):
     """某 as-of 时点的 had 报价判定（票 35 交接契约；票 08 五时钟）。"""
 

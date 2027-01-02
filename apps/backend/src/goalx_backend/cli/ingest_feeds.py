@@ -22,6 +22,7 @@ from goalx_backend.cli.runtime import (
     _corpus_handles,
     _research_conn,
     _write_json,
+    require_v1_table_or_exit,
     resolve_corpus_anchor,
     resolve_settings,
     resolve_task_conn,
@@ -82,7 +83,7 @@ def _cmd_venues_extract() -> None:
     from goalx_backend.data.corpus_store import CorpusStore  # noqa: PLC0415
 
     settings = resolve_settings()
-    conn = connect(settings.db_path)
+    conn = connect(settings.db_path, writable_peers=True)
     store = CorpusStore(settings.corpus_root)
     try:
         report = venues_mod.extract_venues_from_srct_archive(store, conn)
@@ -693,6 +694,15 @@ def _cmd_tm_snapshot_sync(args: argparse.Namespace) -> None:
     settings = resolve_settings()
     conn = connect_research(args.db or settings.research_db_path)
     try:
+        require_v1_table_or_exit(
+            conn,
+            "tm_snap_runs",
+            command="tm-snapshot-sync",
+            table_desc="旧快照表 tm_snap_*",
+            replacement=(
+                "现役任期身份请改用 srct-tenure-silver / srct-tenure-reconcile"
+            ),
+        )
         summary = tm_snapshot.sync_snapshot(
             conn,
             downloads_dir=Path(args.downloads_dir),
@@ -712,6 +722,13 @@ def _cmd_tm_player_bridge(args: argparse.Namespace) -> None:
     settings = resolve_settings()
     conn = connect_research(args.db or settings.research_db_path)
     try:
+        require_v1_table_or_exit(
+            conn,
+            "tm_player_links",
+            command="tm-player-bridge",
+            table_desc="旧桥表 tm_player_links",
+            replacement="现役任期身份请改用 srct-tenure-reconcile",
+        )
         result, run_id = tpi.run_bridge(
             conn, corpus_root=Path(args.corpus_root or settings.corpus_root)
         )

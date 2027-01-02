@@ -27,15 +27,16 @@ from typing import Any
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import kernel_reads
 from goalx_backend.data import results as rs_store
+from goalx_backend.data import team_aliases as team_align
+from goalx_backend.data.team_aliases import NameIndex, match_model_team
 from goalx_backend.db import utc_now_iso
-from goalx_backend.modelling import process_form, team_align
+from goalx_backend.modelling import process_form
 from goalx_backend.modelling.dc_model import (
     DCArtifact,
     TrainingRun,
     load_latest_run,
 )
 from goalx_backend.modelling.score_matrix import ScoreMatrix
-from goalx_backend.modelling.team_align import NameIndex, match_model_team
 from goalx_backend.modelling.xg_dc import XGRow, fit_xg_dc
 
 CANONICAL_TRACK = "canonical"

@@ -40,10 +40,22 @@ from typing import Any
 
 import duckdb
 
-from goalx_backend import db as db_mod
 from goalx_backend import odds_math as om
+from goalx_backend.data import anchor_sentinel_store, mapping, quote_evidence
 from goalx_backend.data import fixtures as fx_store
-from goalx_backend.data import mapping, quote_evidence
+from goalx_backend.data.anchor_sentinel_store import (
+    AXES,
+    AXIS_COVERAGE_ANCHOR,
+    AXIS_COVERAGE_SECOND,
+    AXIS_COVERAGE_SECOND_AH,
+    AXIS_COVERAGE_SECOND_OU,
+    AXIS_DEV_ODDS,
+    AXIS_DEV_PROB,
+    AXIS_DEV_PROB_AH,
+    AXIS_DEV_PROB_OU,
+    LINE_AXES,  # noqa: F401
+    latest_week_face,  # noqa: F401
+)
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.data.leagues import LEAGUE_TO_FD
 
@@ -53,27 +65,6 @@ DEV_ODDS_WARN = 0.01  # 轴 2：周级 median 相对偏差 >1%
 DEV_PROB_WARN = 0.005  # 轴 3：周级 mean |Δp| >0.5pp（概率单位）
 DEV_PROB_ALERT = 0.010  # 轴 3：>1.0pp
 MIN_N_FIXTURES = 10  # 周=ISO 周，n<10 场该轴 insufficient
-
-AXIS_COVERAGE_SECOND = "coverage_second"
-AXIS_COVERAGE_ANCHOR = "coverage_anchor"
-AXIS_DEV_ODDS = "dev_odds"
-AXIS_DEV_PROB = "dev_prob"
-AXES: tuple[str, ...] = (
-    AXIS_COVERAGE_SECOND,
-    AXIS_COVERAGE_ANCHOR,
-    AXIS_DEV_ODDS,
-    AXIS_DEV_PROB,
-)
-AXIS_COVERAGE_SECOND_AH = "coverage_second_ah"
-AXIS_COVERAGE_SECOND_OU = "coverage_second_ou"
-AXIS_DEV_PROB_AH = "dev_prob_ah"
-AXIS_DEV_PROB_OU = "dev_prob_ou"
-LINE_AXES: tuple[str, ...] = (
-    AXIS_COVERAGE_SECOND_AH,
-    AXIS_COVERAGE_SECOND_OU,
-    AXIS_DEV_PROB_AH,
-    AXIS_DEV_PROB_OU,
-)
 
 #: 第二源腿的快照源标签（单一事实源在 quote_evidence 读侧；采集面
 #: anchor-sentinel-capture 的 pinnacle-only 写入与之对齐）
@@ -240,18 +231,7 @@ def _prev_week_odds_median(
 ) -> float | None:
     """上一 ISO 周 dev_odds 已留痕的 median（无行/insufficient=None）。"""
     prev_year, prev_week = previous_iso_week(iso_year, iso_week)
-    row = conn.execute(
-        """
-        SELECT status, metrics_json FROM anchor_sentinel_weekly
-        WHERE iso_year = ? AND iso_week = ? AND axis = ?
-        ORDER BY id DESC LIMIT 1
-        """,
-        (prev_year, prev_week, AXIS_DEV_ODDS),
-    ).fetchone()
-    if row is None:
-        return None
-    median_value = json.loads(str(row["metrics_json"])).get("median")
-    return float(median_value) if median_value is not None else None
+    return anchor_sentinel_store.prev_week_odds_median(conn, prev_year, prev_week)
 
 
 def _deviation_verdicts(
@@ -468,17 +448,10 @@ def compute_week(
                 for row in fixtures
             }
             verdicts.extend(_line_verdicts(market, fixtures, srct_q_map, pl_q_map))
-    with db_mod.atomic(conn):
-        for verdict in verdicts:
-            conn.execute(
-                """
-                INSERT INTO anchor_sentinel_weekly
-                    (iso_year, iso_week, axis, status, n_fixtures,
-                     metrics_json, note, computed_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                verdict.as_row(iso_year, iso_week, computed_at),
-            )
+    anchor_sentinel_store.insert_week_verdict_rows(
+        conn,
+        [verdict.as_row(iso_year, iso_week, computed_at) for verdict in verdicts],
+    )
     return {
         "iso_year": iso_year,
         "iso_week": iso_week,
@@ -493,41 +466,6 @@ def compute_week(
             for verdict in verdicts
         },
     }
-
-
-def latest_week_face(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
-    """
-    读取面：每轴最新周留痕行（dict：status/n/metrics/周键/computed_at）。
-
-    「最新周」按周键（iso_year, iso_week）排序、id 平局——手动回填旧周
-    （--iso-week 指定历史周重算）不把晨检面滚回旧周（correctness：最新
-    行≠最新周，id 序会被回填行顶替）。
-    """
-    if not db_mod.table_exists(conn, "anchor_sentinel_weekly"):
-        return {}
-    face: dict[str, dict[str, Any]] = {}
-    for axis in (*AXES, *LINE_AXES):
-        row = conn.execute(
-            """
-            SELECT iso_year, iso_week, status, n_fixtures, metrics_json,
-                   computed_at
-            FROM anchor_sentinel_weekly
-            WHERE axis = ?
-            ORDER BY iso_year DESC, iso_week DESC, id DESC LIMIT 1
-            """,
-            (axis,),
-        ).fetchone()
-        if row is None:
-            continue
-        face[axis] = {
-            "iso_year": int(row["iso_year"]),
-            "iso_week": int(row["iso_week"]),
-            "status": str(row["status"]),
-            "n_fixtures": int(row["n_fixtures"]),
-            "metrics": json.loads(str(row["metrics_json"])),
-            "computed_at": str(row["computed_at"]),
-        }
-    return face
 
 
 REPORTS_DIR = "anchor-sentinel"

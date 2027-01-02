@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
+import math
 import sqlite3
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Literal, cast
 
 from fastapi import Request
+from pydantic import ValidationError
 
 from goalx_backend.api.bet_schemas import (
     BetCreate,
@@ -34,7 +37,15 @@ from goalx_backend.betting.bets import (
     resolve_paper_price,
     validate_selections,
 )
+from goalx_backend.betting.pricing_gate import (
+    ParlayLegCorrelationMeta,
+    joint_parlay_uncertainty,
+    resolve_max_pairwise_rho_stress,
+)
 from goalx_backend.betting.tax_cliff import (
+    OpenLiveTaxBet,
+    TaxLegRef,
+    compute_conditional_tax_group_prize,
     evaluate_tax_cliff,
 )
 from goalx_backend.config import Settings, get_settings
@@ -43,6 +54,7 @@ from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import today as today_mod
 from goalx_backend.data.quote_evidence import bind_quote_reads
 from goalx_backend.data.selection import CanonicalSelectionValuation as Priced
+from goalx_backend.data.selection import Market as FixedMarket
 from goalx_backend.db import atomic
 from goalx_backend.markets import (
     BASE_TICKET_YUAN,
@@ -189,10 +201,157 @@ def _leg_views(
                     "home_team": brief.home_team if brief is not None else None,
                     "away_team": brief.away_team if brief is not None else None,
                     "competition": brief.competition if brief is not None else None,
+                    "business_date": brief.business_date if brief is not None else None,
+                    "kickoff_utc": brief.kickoff_utc if brief is not None else None,
                 }
             )
         )
     return out
+
+
+_FIXED_ODDS_MARKETS: frozenset[str] = frozenset({"had", "hhad", "ttg", "crs", "hafu"})
+_OPEN_LIVE_STATUSES: frozenset[str] = frozenset({"open", "pending", "purchased"})
+
+
+def _parse_leg_valuation_receipt(raw_receipt: object) -> Priced | None:
+    if raw_receipt is None:
+        return None
+    try:
+        if isinstance(raw_receipt, str):
+            return Priced.model_validate_json(raw_receipt)
+        if isinstance(raw_receipt, Mapping):
+            return Priced.model_validate(raw_receipt)
+    except (ValidationError, ValueError):
+        return None
+    return None
+
+
+def _derive_bet_tax_group(
+    market_kind: str,
+    leg_views: list[BetLegView],
+) -> str | None:
+    if market_kind != "fixed" or not leg_views:
+        return None
+    dates: list[str] = []
+    for leg in leg_views:
+        if leg.business_date:
+            dates.append(leg.business_date)
+        elif leg.kickoff_utc:
+            dates.append(fx_store.beijing_day(leg.kickoff_utc))
+    return max(dates) if dates else None
+
+
+def _leg_correlation_metas(
+    raw_legs: list[dict[str, object]],
+    leg_views: list[BetLegView],
+) -> list[ParlayLegCorrelationMeta | None]:
+    metas: list[ParlayLegCorrelationMeta | None] = []
+    for raw_leg, lv in zip(raw_legs, leg_views, strict=True):
+        bdate = lv.business_date or (
+            fx_store.beijing_day(lv.kickoff_utc) if lv.kickoff_utc else ""
+        )
+        comp = lv.competition or ""
+        raw_cell = raw_leg.get("calibration_cell_key")
+        cell_key = (
+            raw_cell.strip() if isinstance(raw_cell, str) and raw_cell.strip() else None
+        )
+        metas.append(
+            ParlayLegCorrelationMeta(
+                fixture_id=lv.fixture_id,
+                competition=comp,
+                business_date=bdate,
+                calibration_cell_key=cell_key,
+            )
+            if (comp or bdate or cell_key)
+            else None
+        )
+    return metas
+
+
+def _derive_conservative_prob_and_floor(
+    row: sqlite3.Row,
+    raw_legs: list[dict[str, object]],
+    leg_views: list[BetLegView],
+    *,
+    status_str: str,
+    tax_group: str | None,
+    open_live_bets: list[OpenLiveTaxBet] | None = None,
+) -> tuple[float | None, float | None]:
+    if str(row["market_kind"]) != "fixed" or not raw_legs:
+        return None, None
+    valuations: list[Priced] = []
+    leg_odds: list[float] = []
+    for leg in raw_legs:
+        val = _parse_leg_valuation_receipt(leg.get("valuation_receipt"))
+        if val is None:
+            return None, None
+        odds_raw = leg.get("locked_odds")
+        if not isinstance(odds_raw, (int, float, str)) or isinstance(odds_raw, bool):
+            return None, None
+        odds = float(odds_raw)
+        if not math.isfinite(odds) or odds <= 1.0:
+            return None, None
+        valuations.append(val)
+        leg_odds.append(odds)
+
+    if len(valuations) == 1:
+        p_cons = float(valuations[0].p_lower)
+    else:
+        eff_rho_stress = resolve_max_pairwise_rho_stress(
+            _leg_correlation_metas(raw_legs, leg_views)
+        )
+        est = joint_parlay_uncertainty(
+            [v.p_hat for v in valuations],
+            [v.sigma_p for v in valuations],
+            rho_stress=eff_rho_stress,
+        )
+        p_cons = float(est.p_joint_lower)
+
+    if not math.isfinite(p_cons) or p_cons < 0.0:
+        return None, None
+
+    eff_stake_raw = (
+        row["actual_stake"] if row["actual_stake"] is not None else row["stake"]
+    )
+    eff_stake = float(eff_stake_raw) if eff_stake_raw is not None else 0.0
+    valid_stake = (
+        eff_stake
+        if (
+            math.isfinite(eff_stake)
+            and eff_stake >= BASE_TICKET_YUAN
+            and float(eff_stake).is_integer()
+            and int(eff_stake) % BASE_TICKET_YUAN == 0
+        )
+        else 0.0
+    )
+    existing_prize = 0.0
+    if (
+        str(row["mode"]) == "live"
+        and status_str in _OPEN_LIVE_STATUSES
+        and tax_group is not None
+        and open_live_bets
+    ):
+        existing_prize = compute_conditional_tax_group_prize(
+            open_live_bets,
+            target_tax_group=tax_group,
+            draft_legs=[
+                TaxLegRef(
+                    fixture_id=lv.fixture_id,
+                    market_code=lv.market_code,
+                    selection_code=lv.selection_code,
+                    goal_line=lv.goal_line,
+                )
+                for lv in leg_views
+            ],
+            exclude_bet_id=int(row["id"]),
+        )
+    floor = evaluate_tax_cliff(
+        leg_odds,
+        valid_stake,
+        same_group_existing_prize=existing_prize,
+        conservative_prob=p_cons,
+    ).walk_away_odds_floor
+    return round(p_cons, 6), floor
 
 
 def _briefs_for_rows(
@@ -207,11 +366,27 @@ def _briefs_for_rows(
     return fx_store.fixture_briefs_by_ids(db, fids)
 
 
+def _open_live_bets_for_rows(
+    db: sqlite3.Connection, rows: list[sqlite3.Row]
+) -> list[OpenLiveTaxBet] | None:
+    has_open_live = any(
+        str(row["mode"]) == "live"
+        and str(row["market_kind"]) == "fixed"
+        and dict(row).get("cancelled_at") is None
+        and str(row["status"]) in _OPEN_LIVE_STATUSES
+        for row in rows
+    )
+    if not has_open_live:
+        return None
+    return bt_store.open_live_fixed_bets_for_tax(db)
+
+
 def _bet_view(
     row: sqlite3.Row,
     review: BetReviewView | None = None,
     execution_receipt: BetExecutionReceiptView | None = None,
     fixture_briefs: Mapping[int, fx_store.FixtureBrief] | None = None,
+    open_live_bets: list[OpenLiveTaxBet] | None = None,
 ) -> BetView:
     """行 → API 视图。"""
     row_dict = dict(row)
@@ -226,6 +401,17 @@ def _bet_view(
         else None
     )
     status_str = "cancelled" if cancelled_at is not None else str(row["status"])
+    raw_legs: list[dict[str, object]] = json.loads(row["legs"])
+    leg_views = _leg_views(raw_legs, fixture_briefs)
+    tax_group = _derive_bet_tax_group(str(row["market_kind"]), leg_views)
+    conservative_prob, walk_away_floor = _derive_conservative_prob_and_floor(
+        row,
+        raw_legs,
+        leg_views,
+        status_str=status_str,
+        tax_group=tax_group,
+        open_live_bets=open_live_bets,
+    )
     return BetView(
         id=int(row["id"]),
         slip_id=row["slip_id"],
@@ -247,9 +433,12 @@ def _bet_view(
         settled_at=row["settled_at"],
         cancelled_at=cancelled_at,
         cancel_reason=cancel_reason,
-        legs=_leg_views(json.loads(row["legs"]), fixture_briefs),
+        legs=leg_views,
         review=review,
         ev_snapshot=_ev_snapshot_view(row),
+        conservative_prob=conservative_prob,
+        walk_away_floor=walk_away_floor,
+        tax_group=tax_group,
         price_source=row["price_source"],
         edge_source=row["edge_source"],
         clv=(float(row["clv"]) if row["clv"] is not None else None),
@@ -278,11 +467,7 @@ def _replay_or_conflict(
     existing = bt_store.get_bet(db, existing_id)
     if existing is None:
         return None
-    return _bet_view(
-        existing,
-        review_views(db, [existing]).get(existing_id),
-        fixture_briefs=_briefs_for_rows(db, [existing]),
-    )
+    return _bet_views(db, [existing])[0]
 
 
 def _load_request_calibration(
@@ -297,6 +482,95 @@ def _load_request_calibration(
     )
 
 
+def _attach_pit_valuation_receipts(
+    db: sqlite3.Connection,
+    legs: list[LegInput],
+    at: datetime,
+    *,
+    loaded_calibration: calibrated.LoadedCalibration | None = None,
+) -> list[LegInput]:
+    """Attach PIT lock-time valuation receipts before opening a SQLite write tx."""
+    missing_fids = sorted(
+        {
+            leg.fixture_id
+            for leg in legs
+            if leg.valuation_receipt is None and leg.market_code in _FIXED_ODDS_MARKETS
+        }
+    )
+    if not missing_fids:
+        return legs
+    book = (
+        decision.read_book(db, at, missing_fids, loaded_calibration=loaded_calibration)
+        if loaded_calibration is not None
+        else decision.read_book(db, at, missing_fids)
+    )
+    if not book:
+        return legs
+    out: list[LegInput] = []
+    for leg in legs:
+        if (
+            leg.valuation_receipt is not None
+            or leg.market_code not in _FIXED_ODDS_MARKETS
+        ):
+            out.append(leg)
+            continue
+        entry = book.get(
+            (leg.fixture_id, cast("FixedMarket", leg.market_code), leg.selection_code)
+        )
+        if entry is None or not isinstance(entry.value, Priced):
+            out.append(leg)
+            continue
+        if (
+            leg.market_code == "hhad"
+            and leg.goal_line is not None
+            and entry.value.goal_line is not None
+            and abs(float(entry.value.goal_line) - float(leg.goal_line))
+            >= _GOAL_LINE_MATCH_TOL
+        ):
+            out.append(leg)
+            continue
+        out.append(
+            leg.model_copy(
+                update={
+                    "valuation_receipt": entry.value.model_dump_json(),
+                    "calibration_cell_key": entry.calibration_cell_key,
+                }
+            )
+        )
+    return out
+
+
+def _bet_views(
+    db: sqlite3.Connection,
+    rows: list[sqlite3.Row],
+    *,
+    include_receipts: bool = False,
+) -> list[BetView]:
+    """Batch-enrich ``BetView`` rows with zero N+1 SQL queries."""
+    if not rows:
+        return []
+    reviews = review_views(db, rows)
+    receipts = (
+        bt_store.execution_receipts_by_bet_ids(db, (int(row["id"]) for row in rows))
+        if include_receipts
+        else {}
+    )
+    briefs = _briefs_for_rows(db, rows)
+    open_live_bets = _open_live_bets_for_rows(db, rows)
+    return [
+        _bet_view(
+            row,
+            reviews.get(int(row["id"])),
+            _receipt_view(receipts[int(row["id"])], bet_row=row)
+            if int(row["id"]) in receipts
+            else None,
+            fixture_briefs=briefs,
+            open_live_bets=open_live_bets,
+        )
+        for row in rows
+    ]
+
+
 def _persist_new_bet(
     db: sqlite3.Connection,
     payload: BetCreate,
@@ -306,15 +580,14 @@ def _persist_new_bet(
     loaded_calibration: calibrated.LoadedCalibration | None = None,
 ) -> int:
     """资格校验 + 价绑定 + 落库（create_bet 的建新注内块；返回 bet id）。"""
+    now = datetime.now(UTC)
     with corpus_duckdb.reader() as duck_con:
         # 票 07：请求域构造 reader（sid 解析注入）域内下传
         reads = bind_quote_reads(
             db,
             duck_con,
             # 身份边界（批 1）：只认请求时刻已确认的身份（as-of）
-            mapping.confirmed_sid_resolver(
-                db, as_of=datetime.now(UTC).isoformat(timespec="seconds")
-            ),
+            mapping.confirmed_sid_resolver(db, as_of=now.isoformat(timespec="seconds")),
         )
         check_parlay_legs(legs)
         validate_selections(db, legs, reads=reads)
@@ -332,10 +605,17 @@ def _persist_new_bet(
             db,
             bound,
             payload.stake,
-            datetime.now(UTC),
+            now,
             mode=payload.mode,
             loaded_calibration=loaded_calibration,
         )
+        enriched_legs = _attach_pit_valuation_receipts(
+            db,
+            checked.legs,
+            now,
+            loaded_calibration=loaded_calibration,
+        )
+        checked = dataclasses.replace(checked, legs=enriched_legs)
         with atomic(db):
             approval.check_menu(
                 db,

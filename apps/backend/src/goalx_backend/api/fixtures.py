@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from goalx_backend.api.deps import ReadOnlyDbDep, WritablePeersDbDep, get_db
+from goalx_backend.api.deps import ReadOnlyDbDep, get_db
 from goalx_backend.api.fixture_research import (
     build_fixture_research_view,
 )
@@ -30,7 +30,6 @@ from goalx_backend.api.fixture_schemas import (
     HalfNpxgCardView,  # noqa: F401
     KernelWaterfallStep,  # noqa: F401
     LineupPlayerView,  # noqa: F401
-    ManualJoinPayload,
     MultiMarketTimelinePoint,  # noqa: F401
     OddsSnapshotView,
     ScoreMatrixLabView,  # noqa: F401
@@ -51,6 +50,7 @@ from goalx_backend.data import (
     jc_srct_identity,
     mapping,
     quote_evidence,
+    team_aliases,
     today,
 )
 from goalx_backend.data import fixtures as fx_store
@@ -64,9 +64,9 @@ from goalx_backend.data.today import (
     TodayFixtureView,
     build_today_view,
 )
-from goalx_backend.db import atomic
+from goalx_backend.db import atomic, read_revision, reference_db_path
 from goalx_backend.db import connect as db_connect
-from goalx_backend.modelling import calibrated, team_align
+from goalx_backend.modelling import calibrated
 from goalx_backend.models import IsoTimestamp
 
 router = APIRouter(prefix="/api/v1/fixtures", tags=["fixtures"])
@@ -114,7 +114,8 @@ def _live_today_cache_key(
     normalized_leagues: tuple[str, ...],
     include_all_markets: bool,
 ) -> today.LiveTodayCacheKey:
-    data_version = int(db.execute("PRAGMA data_version").fetchone()[0])
+    data_version = read_revision(db)
+    ref_db_path = reference_db_path(db, fallback_db_path=settings.db_path)
     namespace = (
         f"{settings.db_path.resolve(strict=False)}|"
         f"{settings.research_db_path.resolve(strict=False)}|"
@@ -125,6 +126,12 @@ def _live_today_cache_key(
         f"{namespace}|dv={data_version}|tc={db.total_changes}"
         f"|ws={_db_file_sig(settings.db_path)}"
         f"|rs={_db_file_sig(settings.research_db_path)}"
+        f"|rf={_db_file_sig(ref_db_path) if ref_db_path is not None else 'none'}"
+    )
+    adj_db_path = (
+        ref_db_path
+        if (ref_db_path is not None and ref_db_path.exists())
+        else settings.research_db_path
     )
 
     def _probe_watermarks() -> tuple[str, ...]:
@@ -137,8 +144,8 @@ def _live_today_cache_key(
             ),
             (
                 f"{mapping.identity_link_watermark(db)}|"
-                f"{team_align.team_aliases_watermark(db)}|"
-                f"{jc_srct_identity.adjudication_watermark(settings.research_db_path)}"
+                f"{team_aliases.team_aliases_watermark(db)}|"
+                f"{jc_srct_identity.adjudication_watermark(adj_db_path)}"
             ),
             (
                 f"{calibrated.MODEL}|{saleable.STRICT.version}|"
@@ -569,26 +576,6 @@ def get_fixture_odds(
         )
         for row in fx_store.odds_history(db, fixture_id, market)
     ]
-
-
-@router.post(
-    "/{fixture_id}/join",
-    summary="人工映射欧赔事件",
-    response_model=dict[str, str],
-    responses={404: {"description": "fixture 不存在"}},
-)
-def set_manual_join(
-    fixture_id: int, payload: ManualJoinPayload, db: WritablePeersDbDep
-) -> dict[str, str]:
-    """把 fixture 手工映射到 The Odds API event（join_method=manual）。"""
-    if fx_store.get_fixture(db, fixture_id) is None:
-        raise HTTPException(status_code=404, detail="fixture not found")
-    fx_store.set_odds_api_join(
-        db, fixture_id, payload.event_id, payload.sport_key, "manual"
-    )
-    db.commit()
-    today.invalidate_today_watermarks()
-    return {"status": "joined", "method": "manual"}
 
 
 @router.get(

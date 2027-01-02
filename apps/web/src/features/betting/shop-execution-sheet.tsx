@@ -17,9 +17,10 @@ import {
 	executionReceiptsKey,
 	paperAccountKey,
 	slipsKey,
+	stakeAdvicePrefixKey,
 	taxGroupExposureKey,
 } from "../../lib/query-keys";
-import { computeConditionalGroupPrize } from "../../lib/tax-exposure";
+import { computeConditionalGroupPrize, taxGroupForLegs } from "../../lib/tax-exposure";
 import { errorText, parseShanghaiDateTimeLocal, SELECTION_LABELS, TABULAR_NUMS } from "../../lib/ui";
 import { MatchedParlaySummaryStrip } from "./parlay-optimize-hints";
 import { recordExecutionReceipt, taxCliffQueryOptions, taxGroupExposureQueryOptions } from "./queries";
@@ -29,6 +30,7 @@ function formatMarketLabel(market: string, goalLine?: number | null): string {
 	if (market === "hhad") return `让球胜平负 (${goalLine ?? "—"})`;
 	if (market === "ttg") return "总进球";
 	if (market === "crs") return "比分";
+	if (market === "hafu") return "半全场";
 	return market.toUpperCase();
 }
 
@@ -45,6 +47,23 @@ function formatApiError(error: unknown): string {
 		if (typeof detail === "string") return detail;
 	}
 	return errorText(error);
+}
+
+function deriveBetTaxGroup(bet: Bet | null, matchingTaxGroup?: string): string {
+	if (!bet) return "";
+	if (typeof bet.tax_group === "string" && bet.tax_group.trim() !== "") {
+		return bet.tax_group.trim();
+	}
+	const datedLegs = bet.legs.flatMap((leg) => {
+		const hasBusinessDate = typeof leg.business_date === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(leg.business_date);
+		const hasKickoff = typeof leg.kickoff_utc === "string" && leg.kickoff_utc.trim() !== "";
+		if (!hasBusinessDate && !hasKickoff) return [];
+		return [{ business_date: leg.business_date, kickoff_utc: leg.kickoff_utc ?? "" }];
+	});
+	if (datedLegs.length > 0) {
+		return taxGroupForLegs(datedLegs);
+	}
+	return matchingTaxGroup ?? "";
 }
 
 export interface ShopExecutionSheetProps {
@@ -86,7 +105,7 @@ export function ShopExecutionSheet({
 	const queryClient = useQueryClient();
 	const lockedLegOdds = useMemo(() => (bet ? bet.legs.map((leg) => leg.locked_odds) : []), [bet]);
 	const decisionJointOdds = useMemo(() => lockedLegOdds.reduce((acc, o) => acc * o, 1), [lockedLegOdds]);
-	const conservativeProb = bet?.ev_snapshot?.prob_model ?? bet?.ev_snapshot?.prob_consensus ?? null;
+	const conservativeProb = bet?.conservative_prob ?? null;
 
 	const [legOddsMap, setLegOddsMap] = useState<Record<number, string>>({});
 	const [legOddsTouched, setLegOddsTouched] = useState(false);
@@ -153,7 +172,7 @@ export function ShopExecutionSheet({
 	);
 	const liveOpenBets = bet?.mode === "live" ? (exposureQuery.data?.open_bets ?? []) : [];
 	const matchingOpenBet = bet ? liveOpenBets.find((item) => item.bet_id === bet.id) : undefined;
-	const targetTaxGroup = matchingOpenBet?.tax_group ?? liveOpenBets[0]?.tax_group ?? "";
+	const targetTaxGroup = deriveBetTaxGroup(bet, matchingOpenBet?.tax_group);
 	const sameGroupExistingPrize =
 		bet && bet.mode === "live" && targetTaxGroup
 			? computeConditionalGroupPrize(liveOpenBets, targetTaxGroup, bet.legs, bet.id)
@@ -219,7 +238,7 @@ export function ShopExecutionSheet({
 			return recordExecutionReceipt(bet.id, {
 				outcome,
 				terminal_odds: parsedOdds,
-				walk_away_floor: cliffQuery.data?.walk_away_odds_floor ?? null,
+				walk_away_floor: cliffQuery.data?.walk_away_odds_floor ?? bet.walk_away_floor ?? null,
 				printed_stake: outcome === "purchased" && bet.mode === "live" ? parsedStake : null,
 				printed_at: parsedPrintedTime ? parsedPrintedTime.toISOString() : new Date().toISOString(),
 				...(Object.keys(legActualPayload).length > 0 ? { leg_actual_odds: legActualPayload } : {}),
@@ -228,6 +247,7 @@ export function ShopExecutionSheet({
 		},
 		onSuccess: (receipt) => {
 			void queryClient.invalidateQueries({ queryKey: betsKey });
+			void queryClient.invalidateQueries({ queryKey: stakeAdvicePrefixKey });
 			void queryClient.invalidateQueries({ queryKey: bankrollKey });
 			void queryClient.invalidateQueries({ queryKey: paperAccountKey });
 			void queryClient.invalidateQueries({ queryKey: slipsKey });
@@ -255,7 +275,7 @@ export function ShopExecutionSheet({
 
 	if (!bet) return null;
 
-	const floor = cliffQuery.data?.walk_away_odds_floor ?? null;
+	const floor = cliffQuery.data?.walk_away_odds_floor ?? bet.walk_away_floor ?? null;
 	const parsedOdds = Number(terminalOdds);
 	const oddsValid = Number.isFinite(parsedOdds) && parsedOdds > 1;
 	const belowFloor = floor !== null && oddsValid && parsedOdds < floor;

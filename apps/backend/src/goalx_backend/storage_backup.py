@@ -488,46 +488,255 @@ def check_backup_volume_isolation(
     }
 
 
+type _CachedObservationMap = dict[tuple[str, int], tuple[str, str]]
+type _PrevObservationByRel = dict[str, tuple[int, str, str]]
+
+
+def _atomic_copy_artifact(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f".{dst.name}.{os.getpid()}.tmp")
+    try:
+        shutil.copy2(src, tmp)
+        tmp.replace(dst)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _manifest_artifacts_valid(manifest_obj: dict[str, Any]) -> bool:
+    artifacts = manifest_obj.get("artifacts")
+    if not isinstance(artifacts, list) or not artifacts:
+        return True
+    if not all(isinstance(item, dict) for item in artifacts):
+        return False
+    digest = hashlib.sha256()
+    ordered = sorted(
+        artifacts,
+        key=lambda e: (str(e.get("kind", "")), str(e.get("relative_path", ""))),
+    )
+    for item in ordered:
+        digest.update(
+            f"{item.get('kind')}:{item.get('relative_path')}:{item.get('file_sha256')}\n".encode()
+        )
+    return f"sha256:{digest.hexdigest()}" == str(
+        manifest_obj.get("artifacts_sha256", "")
+    )
+
+
+def _read_verified_archive_manifest(archive_path: Path) -> dict[str, Any] | None:
+    """Read ``manifest.json`` from a sidecar-verified archive without DB extraction."""
+    try:
+        _verify_sidecar_checksum(archive_path)
+        with tarfile.open(archive_path, "r:gz") as tf:
+            member = tf.getmember("manifest.json")
+            is_regular = member.isfile() and not (
+                member.issym() or member.islnk() or member.isdev() or member.isfifo()
+            )
+            extracted = tf.extractfile(member) if is_regular else None
+            manifest_obj: object = (
+                json.loads(extracted.read().decode("utf-8"))
+                if extracted is not None
+                else None
+            )
+    except (
+        RestoreIntegrityError,
+        KeyError,
+        tarfile.TarError,
+        OSError,
+        UnicodeDecodeError,
+        json.JSONDecodeError,
+    ):
+        return None
+    if (
+        not isinstance(manifest_obj, dict)
+        or manifest_obj.get("schema_version") != _MANIFEST_SCHEMA_VERSION
+        or not _manifest_artifacts_valid(manifest_obj)
+    ):
+        return None
+    return manifest_obj
+
+
+def _candidate_manifest_archives(resolved_dir: Path) -> list[Path]:
+    candidates: list[Path] = []
+    seen_paths: set[Path] = set()
+    prev = _read_receipt(resolved_dir)
+    raw_archive = prev.get("archive_path") if prev is not None else None
+    if isinstance(raw_archive, str) and (rec_path := Path(raw_archive)).is_file():
+        seen_paths.add(rec_path.resolve(strict=False))
+        candidates.append(rec_path)
+    for _dt, path in _list_archives(resolved_dir):
+        resolved_cand = path.resolve(strict=False)
+        if resolved_cand not in seen_paths:
+            seen_paths.add(resolved_cand)
+            candidates.append(path)
+    return candidates
+
+
+def _is_valid_sha256_tag(value: str) -> bool:
+    return value.startswith("sha256:") and bool(
+        _SHA256_RE.match(value.removeprefix("sha256:"))
+    )
+
+
+def _parse_cached_obs_entry(
+    item: object, resolved_dir: Path, resolved_root: Path
+) -> tuple[str, int, str, str] | None:
+    if not isinstance(item, dict) or item.get("kind") != "observations":
+        return None
+    rel = item.get("relative_path")
+    bpath = item.get("backup_path")
+    size = item.get("size_bytes")
+    sha = item.get("file_sha256")
+    if not (
+        isinstance(rel, str)
+        and isinstance(bpath, str)
+        and isinstance(size, int)
+        and not isinstance(size, bool)
+        and isinstance(sha, str)
+    ):
+        return None
+    if not (rel and bpath and size >= 0 and _is_valid_sha256_tag(sha)):
+        return None
+    if not (resolved_dir / bpath).resolve(strict=False).is_relative_to(resolved_root):
+        return None
+    return rel, size, sha, bpath
+
+
+def _load_cached_observation_manifest(
+    resolved_dir: Path,
+) -> tuple[_CachedObservationMap, _PrevObservationByRel]:
+    """Build verified ``(relative_path, size_bytes) -> (sha256, backup_path)`` index."""
+    resolved_root = resolved_dir.resolve(strict=False)
+    for archive_path in _candidate_manifest_archives(resolved_dir):
+        manifest = _read_verified_archive_manifest(archive_path)
+        if manifest is None:
+            continue
+        raw_artifacts = manifest.get("artifacts")
+        if not isinstance(raw_artifacts, list):
+            return {}, {}
+        cached: _CachedObservationMap = {}
+        prev_by_rel: _PrevObservationByRel = {}
+        for item in raw_artifacts:
+            parsed = _parse_cached_obs_entry(item, resolved_dir, resolved_root)
+            if parsed is not None:
+                rel, size, sha, bpath = parsed
+                cached[(rel, size)] = (sha, bpath)
+                prev_by_rel[rel] = (size, sha, bpath)
+        return cached, prev_by_rel
+    return {}, {}
+
+
+def _sync_observation_artifact(
+    src: Path,
+    resolved_dir: Path,
+    *,
+    rel_path: str,
+    cached: _CachedObservationMap,
+    prev_by_rel: _PrevObservationByRel,
+) -> tuple[dict[str, object], bool]:
+    """Incrementally mirror one observation file, skipping re-hash when unchanged."""
+    src_stat = src.stat()
+    hit = cached.get((rel_path, src_stat.st_size))
+    if hit is not None:
+        cached_sha, cached_rel_backup = hit
+        cached_dst = resolved_dir / cached_rel_backup
+        if cached_dst.is_file() and cached_dst.stat().st_size == src_stat.st_size:
+            return (
+                {
+                    "kind": "observations",
+                    "relative_path": rel_path,
+                    "backup_path": cached_rel_backup,
+                    "size_bytes": src_stat.st_size,
+                    "file_sha256": cached_sha,
+                },
+                False,
+            )
+
+    src_sha = _sha256_file(src)
+    rel_backup = (Path("artifacts") / "observations" / rel_path).as_posix()
+    dst = resolved_dir / rel_backup
+    if dst.is_file():
+        dst_sha = _sha256_file(dst)
+        if dst_sha == src_sha:
+            return (
+                {
+                    "kind": "observations",
+                    "relative_path": rel_path,
+                    "backup_path": rel_backup,
+                    "size_bytes": src_stat.st_size,
+                    "file_sha256": src_sha,
+                },
+                False,
+            )
+        prev_entry = prev_by_rel.get(rel_path)
+        corrupt_base_mirror = (
+            prev_entry is not None
+            and prev_entry[1] == src_sha
+            and prev_entry[2] == rel_backup
+        )
+        if not corrupt_base_mirror:
+            sha_prefix = src_sha.removeprefix("sha256:")[:16]
+            rel_backup = (
+                Path("artifacts") / "observations_versions" / sha_prefix / rel_path
+            ).as_posix()
+            dst = resolved_dir / rel_backup
+            if dst.is_file() and _sha256_file(dst) == src_sha:
+                return (
+                    {
+                        "kind": "observations",
+                        "relative_path": rel_path,
+                        "backup_path": rel_backup,
+                        "size_bytes": src_stat.st_size,
+                        "file_sha256": src_sha,
+                    },
+                    False,
+                )
+
+    _atomic_copy_artifact(src, dst)
+    return (
+        {
+            "kind": "observations",
+            "relative_path": rel_path,
+            "backup_path": rel_backup,
+            "size_bytes": src_stat.st_size,
+            "file_sha256": src_sha,
+        },
+        True,
+    )
+
+
 def _sync_one_artifact(
     src: Path, dst: Path, *, kind: str, rel_path: str
 ) -> tuple[dict[str, object], bool]:
     """Copy immutable artifact into backup dir only when absent or changed."""
     src_stat = src.stat()
     src_sha = _sha256_file(src)
-    copied = False
+    backup_rel = (Path("artifacts") / kind / rel_path).as_posix()
     if (
         dst.is_file()
         and dst.stat().st_size == src_stat.st_size
-        and (kind == "observations" or _sha256_file(dst) == src_sha)
+        and _sha256_file(dst) == src_sha
     ):
         return (
             {
                 "kind": kind,
                 "relative_path": rel_path,
-                "backup_path": str(Path("artifacts") / kind / rel_path),
+                "backup_path": backup_rel,
                 "size_bytes": src_stat.st_size,
                 "file_sha256": src_sha,
             },
             False,
         )
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dst.with_name(f".{dst.name}.{os.getpid()}.tmp")
-    try:
-        shutil.copy2(src, tmp)
-        tmp.replace(dst)
-        copied = True
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+    _atomic_copy_artifact(src, dst)
     return (
         {
             "kind": kind,
             "relative_path": rel_path,
-            "backup_path": str(Path("artifacts") / kind / rel_path),
+            "backup_path": backup_rel,
             "size_bytes": src_stat.st_size,
             "file_sha256": src_sha,
         },
-        copied,
+        True,
     )
 
 
@@ -540,12 +749,16 @@ def _sync_immutable_artifacts(
     skipped_n = 0
     obs_dir = layout.observations_dir
     if obs_dir is not None and obs_dir.is_dir():
+        cached_obs, prev_obs_by_rel = _load_cached_observation_manifest(resolved_dir)
         obs_root = obs_dir.resolve()
         for src in sorted(p for p in obs_root.rglob("*") if p.is_file()):
             rel = src.relative_to(obs_root).as_posix()
-            dst = resolved_dir / "artifacts" / "observations" / rel
-            entry, was_copied = _sync_one_artifact(
-                src, dst, kind="observations", rel_path=rel
+            entry, was_copied = _sync_observation_artifact(
+                src,
+                resolved_dir,
+                rel_path=rel,
+                cached=cached_obs,
+                prev_by_rel=prev_obs_by_rel,
             )
             entries.append(entry)
             if was_copied:
@@ -837,13 +1050,16 @@ def backup_workstation(  # noqa: PLR0913 - explicit testable seams
     backup_dir: Path | None = None,
     policy: BackupPolicy | None = None,
     force: bool = False,
-    disk_usage_fn: DiskUsageFn = shutil.disk_usage,
+    disk_usage_fn: DiskUsageFn | None = None,
     on_failure_alert: AlertCallback | None = None,
 ) -> dict[str, object]:
     """Run an online hot backup with SHA-256 manifest, dedup, and GFS retention."""
     started = time.perf_counter()
     now = _utc_now()
     now_iso = now.isoformat(timespec="seconds")
+    resolved_disk_usage = (
+        disk_usage_fn if disk_usage_fn is not None else shutil.disk_usage
+    )
     resolved_dir = (
         backup_dir.expanduser().resolve(strict=False)
         if backup_dir is not None
@@ -872,7 +1088,7 @@ def backup_workstation(  # noqa: PLR0913 - explicit testable seams
                 enabled_dbs=enabled_dbs,
                 policy=resolved_policy,
                 force=force,
-                disk_usage_fn=disk_usage_fn,
+                disk_usage_fn=resolved_disk_usage,
                 now=now,
                 now_iso=now_iso,
                 started=started,
@@ -1024,13 +1240,16 @@ def backup_legacy_active_dbs(  # noqa: PLR0913 - explicit testable seams
     lock_path: Path,
     policy: BackupPolicy | None = None,
     force: bool = False,
-    disk_usage_fn: DiskUsageFn = shutil.disk_usage,
+    disk_usage_fn: DiskUsageFn | None = None,
     on_failure_alert: AlertCallback | None = None,
 ) -> dict[str, object]:
     """Snapshot active legacy ``goalx.db`` (+ research DB) via Online Backup API."""
     started = time.perf_counter()
     now = _utc_now()
     now_iso = now.isoformat(timespec="seconds")
+    resolved_disk_usage = (
+        disk_usage_fn if disk_usage_fn is not None else shutil.disk_usage
+    )
     resolved_dir = backup_dir.expanduser().resolve(strict=False)
     resolved_policy = policy if policy is not None else BackupPolicy()
     resolved_dir.mkdir(parents=True, exist_ok=True)
@@ -1053,7 +1272,7 @@ def backup_legacy_active_dbs(  # noqa: PLR0913 - explicit testable seams
                 profile="core",
                 policy=resolved_policy,
                 force=force,
-                disk_usage_fn=disk_usage_fn,
+                disk_usage_fn=resolved_disk_usage,
                 now=now,
                 now_iso=now_iso,
                 started=started,
@@ -1177,6 +1396,33 @@ def _verify_manifest_artifacts(
     return art_sha
 
 
+def _resolve_restore_artifact_target(
+    kind: str, rel_path: str, expected_sha: str, layout: StorageLayout
+) -> Path | None:
+    if kind == "observations" and layout.observations_dir is not None:
+        obs_root = layout.observations_dir.resolve()
+        dst_art = (obs_root / rel_path).resolve()
+        if not dst_art.is_relative_to(obs_root):
+            raise RestoreIntegrityError(
+                f"Observation artifact path escapes target root: {rel_path}"
+            )
+        # Never overwrite or mutate an existing immutable observation original.
+        if dst_art.exists():
+            if not dst_art.is_file() or _sha256_file(dst_art) != expected_sha:
+                logger.warning(
+                    "Preserving existing observation original untouched: {}",
+                    dst_art,
+                )
+            return None
+        return dst_art
+    if kind == "calibration" and layout.calibration_artifact_path is not None:
+        dst_art = layout.calibration_artifact_path
+        if dst_art.is_file() and _sha256_file(dst_art) == expected_sha:
+            return None
+        return dst_art
+    return None
+
+
 def _restore_artifacts(
     archive_path: Path, manifest: dict[str, Any], layout: StorageLayout
 ) -> list[str]:
@@ -1190,20 +1436,10 @@ def _restore_artifacts(
         kind = str(item.get("kind", ""))
         rel_path = str(item.get("relative_path", ""))
         expected_sha = str(item.get("file_sha256", ""))
+        dst_art = _resolve_restore_artifact_target(kind, rel_path, expected_sha, layout)
+        if dst_art is None:
+            continue
         src_art = (archive_path.parent / str(item.get("backup_path", ""))).resolve()
-        if kind == "observations" and layout.observations_dir is not None:
-            obs_root = layout.observations_dir.resolve()
-            dst_art = (obs_root / rel_path).resolve()
-            if not dst_art.is_relative_to(obs_root):
-                raise RestoreIntegrityError(
-                    f"Observation artifact path escapes target root: {rel_path}"
-                )
-        elif kind == "calibration" and layout.calibration_artifact_path is not None:
-            dst_art = layout.calibration_artifact_path
-        else:
-            continue
-        if dst_art.is_file() and _sha256_file(dst_art) == expected_sha:
-            continue
         dst_art.parent.mkdir(parents=True, exist_ok=True)
         tmp_art = dst_art.with_name(f".{dst_art.name}.{os.getpid()}.restore")
         try:

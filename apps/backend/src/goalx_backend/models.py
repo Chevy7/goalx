@@ -431,6 +431,7 @@ class LegInput(BaseModel):
     goal_line: float | None = None
     valuation_id: str | None = None
     valuation_receipt: str | None = None
+    calibration_cell_key: str | None = None
     recheck_price: bool | None = None
 
 

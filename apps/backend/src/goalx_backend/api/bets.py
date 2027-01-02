@@ -16,8 +16,7 @@ from goalx_backend.api.bet_parlay import (
     persist_pool_slip,
 )
 from goalx_backend.api.bet_presenters import (
-    _bet_view,
-    _briefs_for_rows,
+    _bet_views,
     _load_request_calibration,
     _mode_summary_view,
     _persist_new_bet,
@@ -52,7 +51,6 @@ from goalx_backend.betting import approval, decision, summary, ticket
 from goalx_backend.betting import clv as clv_mod
 from goalx_backend.betting import settle as settle_mod
 from goalx_backend.betting import store as bt_store
-from goalx_backend.betting.bet_review import review_views
 from goalx_backend.betting.bets import (
     ActualTerms,
     BetEligibilityError,
@@ -70,12 +68,15 @@ from goalx_backend.betting.tax_cliff import (
     TaxCliffEvaluation,
     TaxCliffRequest,
     TaxGroupExposureView,
+    TaxLegRef,
     build_tax_group_exposure_view,
+    compute_conditional_tax_group_prize,
     evaluate_tax_cliff,
 )
 from goalx_backend.config import Settings, get_settings
 from goalx_backend.data import corpus_duckdb, mapping
 from goalx_backend.data.quote_evidence import bind_quote_reads
+from goalx_backend.db import table_exists
 from goalx_backend.errors import GoalxError
 from goalx_backend.models import (
     BetMode,
@@ -91,26 +92,73 @@ DbDep = Annotated[sqlite3.Connection, Depends(get_db)]
 LIST_LIMIT = 100
 
 
+def _normalize_tax_group(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    cleaned = raw.strip()
+    if cleaned.startswith("jingcai:"):
+        cleaned = cleaned.removeprefix("jingcai:").strip()
+    return cleaned or None
+
+
 @router.post(
     "/api/v1/stake-advice",
     summary="建议仓位(只读): 纸面 flat / 真金 ¼Kelly + 免税硬帽截断",
     response_model=StakeSuggestion,
 )
-def stake_advice(payload: StakeAdviceRequest) -> StakeSuggestion:
+def stake_advice(
+    payload: StakeAdviceRequest,
+    db: ReadOnlyDbDep,
+) -> StakeSuggestion:
     """
-    只读注额建议（票 wb-06 / v4 Ex-C8，不自动改单）。
+    只读注额建议（票 wb-06 / v4 Ex-C8 / v4.0.1 Ex-H3，不自动改单）。
 
-    EV≤0 → ¥0；paper 一律 flat；live = ¼ fractional Kelly × 收缩系数 +
-    ``evaluate_tax_cliff`` 免税硬帽截断（感知同计税组在途潜在最高奖金）。
+    EV≤0 → ¥0；paper 一律 flat；live = ¼ fractional Kelly × Baker-McHale 收缩 +
+    ``evaluate_tax_cliff`` 免税硬帽截断（实时汇总同计税组在途真金潜在最高奖金）。
     """
+    eff_existing = (
+        0.0
+        if payload.same_group_existing_prize is None
+        else payload.same_group_existing_prize
+    )
+    eff_cap = 0.05 if payload.cap_fraction is None else payload.cap_fraction
+    eff_shrink = 1.0 if payload.shrinkage_factor is None else payload.shrinkage_factor
+    norm_tg = _normalize_tax_group(payload.tax_group)
+    if (
+        payload.mode is BetMode.LIVE
+        and norm_tg is not None
+        and table_exists(db, "bets")
+    ):
+        open_bets = bt_store.open_live_fixed_bets_for_tax(db)
+        draft_legs = (
+            [
+                TaxLegRef(
+                    fixture_id=lg.fixture_id,
+                    market_code=lg.market_code,
+                    selection_code=lg.selection_code,
+                    goal_line=lg.goal_line,
+                )
+                for lg in payload.legs
+            ]
+            if payload.legs
+            else None
+        )
+        server_existing = compute_conditional_tax_group_prize(
+            open_bets,
+            target_tax_group=norm_tg,
+            draft_legs=draft_legs,
+        )
+        eff_existing = max(eff_existing, server_existing)
     return suggest_stake(
         payload.mode,
         payload.bankroll,
         payload.ev,
         payload.odds,
-        payload.cap_fraction,
-        same_group_existing_prize=payload.same_group_existing_prize,
-        shrinkage_factor=payload.shrinkage_factor,
+        eff_cap,
+        same_group_existing_prize=eff_existing,
+        shrinkage_factor=eff_shrink,
+        p_hat=payload.p_hat,
+        sigma_p=payload.sigma_p,
     )
 
 
@@ -291,11 +339,7 @@ def create_bet(request: Request, payload: BetCreate, db: DbDep) -> BetView:
     row = bt_store.get_bet(db, bet_id)
     if row is None:
         raise HTTPException(status_code=500, detail="bet vanished after insert")
-    return _bet_view(
-        row,
-        review_views(db, [row]).get(bet_id),
-        fixture_briefs=_briefs_for_rows(db, [row]),
-    )
+    return _bet_views(db, [row])[0]
 
 
 @router.get(
@@ -316,22 +360,7 @@ def list_bets(
     rows = bt_store.list_bets(
         db, mode=mode, only_open=only_open, limit=None if only_open else LIST_LIMIT
     )
-    reviews = review_views(db, rows)
-    receipts = bt_store.execution_receipts_by_bet_ids(
-        db, (int(row["id"]) for row in rows)
-    )
-    briefs = _briefs_for_rows(db, rows)
-    return [
-        _bet_view(
-            row,
-            reviews.get(int(row["id"])),
-            _receipt_view(receipts[int(row["id"])], bet_row=row)
-            if int(row["id"]) in receipts
-            else None,
-            fixture_briefs=briefs,
-        )
-        for row in rows
-    ]
+    return _bet_views(db, rows, include_receipts=True)
 
 
 @router.get(
@@ -380,11 +409,7 @@ def cancel_bet(bet_id: int, payload: BetCancelPayload, db: DbDep) -> BetView:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except bt_store.BetCancelConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return _bet_view(
-        row,
-        review_views(db, [row]).get(bet_id),
-        fixture_briefs=_briefs_for_rows(db, [row]),
-    )
+    return _bet_views(db, [row])[0]
 
 
 @router.post(
@@ -519,22 +544,7 @@ def list_bets_history(  # noqa: PLR0913
     total, rows = summary.query_settled_history_page(
         db, filters, limit=limit, offset=offset
     )
-    reviews = review_views(db, rows)
-    receipts = bt_store.execution_receipts_by_bet_ids(
-        db, (int(row["id"]) for row in rows)
-    )
-    briefs = _briefs_for_rows(db, rows)
-    items = [
-        _bet_view(
-            row,
-            reviews.get(int(row["id"])),
-            _receipt_view(receipts[int(row["id"])], bet_row=row)
-            if int(row["id"]) in receipts
-            else None,
-            fixture_briefs=briefs,
-        )
-        for row in rows
-    ]
+    items = _bet_views(db, rows, include_receipts=True)
     return BetsHistoryPageView(total=total, offset=offset, limit=limit, items=items)
 
 

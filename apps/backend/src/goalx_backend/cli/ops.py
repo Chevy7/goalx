@@ -6,7 +6,7 @@ import argparse
 import json
 import sqlite3
 import sys
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +45,11 @@ from goalx_backend.morning_check import run_morning_check
 from goalx_backend.tasks import (
     task_conn,
 )
+
+
+def _repo_root() -> Path:
+    """Resolve repository root from ``apps/backend/src/goalx_backend/cli/ops.py``."""
+    return Path(__file__).resolve().parents[5]
 
 
 def _cmd_migrate() -> None:
@@ -162,7 +167,7 @@ def _cmd_ops_deploy_macos(args: argparse.Namespace) -> None:
         )
         raise SystemExit(2)
     settings = resolve_settings()
-    repo_root = Path(__file__).resolve().parents[4]
+    repo_root = _repo_root()
     web_dist_dir = (
         Path(args.web_dist).expanduser().absolute()
         if args.web_dist
@@ -197,7 +202,8 @@ def _cmd_ops_deploy_macos(args: argparse.Namespace) -> None:
 def _cmd_migrate_storage_v2(args: argparse.Namespace) -> None:
     """D-6：停服迁移旧三库至五域三纯净 STRICT SQLite 基线。"""
     settings = resolve_settings()
-    state_root = Path(args.state_root) if args.state_root else settings.state_root
+    base_layout = storage_layout.StorageLayout.from_settings(settings)
+    state_root = Path(args.state_root) if args.state_root else base_layout.state_root
     ops_db = Path(args.db_path) if args.db_path else settings.db_path
     research_db = (
         Path(args.research_db_path)
@@ -206,17 +212,17 @@ def _cmd_migrate_storage_v2(args: argparse.Namespace) -> None:
     )
     corpus_root = Path(args.corpus_root) if args.corpus_root else settings.corpus_root
     checkpoint_db = corpus_root / "checkpoint.db"
-    layout = storage_layout.StorageLayout(
+    layout = replace(
+        base_layout,
         state_root=state_root,
         lake_root=corpus_root,
-        backup_dir=settings.backup_dir,
     )
     sources = storage_cutover.LegacySources(
         ops_db_path=ops_db,
         research_db_path=research_db,
         checkpoint_db_path=checkpoint_db,
     )
-    repo_root = Path(__file__).resolve().parents[4]
+    repo_root = _repo_root()
     dry_run = not bool(args.yes)
     try:
         report = storage_cutover.migrate_storage_v2(
@@ -247,11 +253,11 @@ def _cmd_migrate_storage_v2(args: argparse.Namespace) -> None:
 def _cmd_ops_backup_core(args: argparse.Namespace) -> None:
     """D-6：执行 SQLite Online Backup API + SHA-256 + GFS 热备。"""
     settings = resolve_settings()
-    state_root = Path(args.state_root) if args.state_root else settings.state_root
-    layout = storage_layout.StorageLayout(
-        state_root=state_root,
-        lake_root=settings.corpus_root,
-        backup_dir=Path(args.dest) if args.dest else settings.backup_dir,
+    base_layout = storage_layout.StorageLayout.from_settings(settings)
+    layout = replace(
+        base_layout,
+        state_root=Path(args.state_root) if args.state_root else base_layout.state_root,
+        backup_dir=Path(args.dest) if args.dest else base_layout.backup_dir,
     )
     policy = storage_backup.BackupPolicy(
         max_dir_bytes=(
@@ -294,13 +300,41 @@ def _cmd_ops_backup_core(args: argparse.Namespace) -> None:
 def _cmd_ops_restore_core(args: argparse.Namespace) -> None:
     """D-6：校验并安全恢复热备归档（活跃写锁 fail-closed 拒写）。"""
     settings = resolve_settings()
-    state_root = Path(args.state_root) if args.state_root else settings.state_root
-    layout = storage_layout.StorageLayout(
-        state_root=state_root,
-        lake_root=settings.corpus_root,
-        backup_dir=settings.backup_dir,
+    base_layout = storage_layout.StorageLayout.from_settings(settings)
+    state_root = Path(args.state_root) if args.state_root else base_layout.state_root
+    override_obs = getattr(args, "observations_dir", None)
+    override_cal = getattr(args, "calibration_artifact_path", None)
+    is_alternate_root = bool(
+        args.state_root
+        and state_root.expanduser().resolve(strict=False)
+        != base_layout.state_root.expanduser().resolve(strict=False)
     )
-    repo_root = Path(__file__).resolve().parents[4]
+    obs_target = (
+        Path(override_obs)
+        if override_obs
+        else (state_root / "observations")
+        if is_alternate_root
+        else base_layout.observations_dir
+    )
+    cal_name = (
+        base_layout.calibration_artifact_path.name
+        if base_layout.calibration_artifact_path is not None
+        else "calibration.json"
+    )
+    cal_target = (
+        Path(override_cal)
+        if override_cal
+        else (state_root / "models" / cal_name)
+        if is_alternate_root
+        else base_layout.calibration_artifact_path
+    )
+    layout = replace(
+        base_layout,
+        state_root=state_root,
+        observations_dir=obs_target,
+        calibration_artifact_path=cal_target,
+    )
+    repo_root = _repo_root()
     try:
         dbs = [args.dbs] if args.dbs is not None else None
         receipt = storage_backup.restore_workstation(
@@ -358,13 +392,10 @@ def _cmd_ops_verify_backup(args: argparse.Namespace) -> None:
 def _cmd_ops_relocate_rag_embeddings(args: argparse.Namespace) -> None:
     """Stop-service low-peak spool relocation of rag_embeddings to catalog.sqlite."""
     settings = resolve_settings()
-    state_root = Path(args.state_root) if args.state_root else settings.state_root
-    layout = storage_layout.StorageLayout(
-        state_root=state_root,
-        lake_root=settings.corpus_root,
-        backup_dir=settings.backup_dir,
-    )
-    repo_root = Path(__file__).resolve().parents[4]
+    base_layout = storage_layout.StorageLayout.from_settings(settings)
+    state_root = Path(args.state_root) if args.state_root else base_layout.state_root
+    layout = replace(base_layout, state_root=state_root)
+    repo_root = _repo_root()
     dry_run = not bool(args.yes)
     try:
         report = storage_cutover.relocate_rag_embeddings(

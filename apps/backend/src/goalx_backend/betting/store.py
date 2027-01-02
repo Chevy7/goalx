@@ -682,7 +682,13 @@ def official_paper_decision_legs(
 def add_leg(conn: sqlite3.Connection, bet_id: int, leg: LegInput) -> int:
     """Append one leg to a bet (锁定下注时赔率、让球线与内容寻址报价凭证)。"""
     details = leg.model_dump(
-        include={"goal_line", "valuation_id", "valuation_receipt", "recheck_price"},
+        include={
+            "goal_line",
+            "valuation_id",
+            "valuation_receipt",
+            "calibration_cell_key",
+            "recheck_price",
+        },
         exclude_none=True,
     )
     meta = json.dumps(details) if details else None
@@ -780,6 +786,8 @@ def list_bets(
 'quote_source', l.quote_source,
 'quote_observed_at', l.quote_observed_at,
 'valuation_id',json_extract(l.meta,'$.valuation_id'),
+'valuation_receipt',json_extract(l.meta,'$.valuation_receipt'),
+'calibration_cell_key',json_extract(l.meta,'$.calibration_cell_key'),
 'recheck_price',json_extract(l.meta,'$.recheck_price'),
 'goal_line', json_extract(l.meta, '$.goal_line')))
 FROM
@@ -819,6 +827,8 @@ def get_bet(conn: sqlite3.Connection, bet_id: int) -> sqlite3.Row | None:
 'quote_source', l.quote_source,
 'quote_observed_at', l.quote_observed_at,
 'valuation_id',json_extract(l.meta,'$.valuation_id'),
+'valuation_receipt',json_extract(l.meta,'$.valuation_receipt'),
+'calibration_cell_key',json_extract(l.meta,'$.calibration_cell_key'),
 'recheck_price',json_extract(l.meta,'$.recheck_price'),
 'goal_line', json_extract(l.meta,
             '$.goal_line')))

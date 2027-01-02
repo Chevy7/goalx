@@ -219,6 +219,13 @@ def test_single_stake_advice_respects_tax_cliff_and_group_prize(tmp_path) -> Non
     assert "免税硬帽" in sug_cliff.reason
 
     # FastAPI endpoint contract verification
+    from goalx_backend import db as db_mod
+
+    init_conn = db_mod.connect(tmp_path / "goalx.db")
+    try:
+        db_mod.migrate(init_conn)
+    finally:
+        init_conn.close()
     settings = Settings(
         db_path=tmp_path / "goalx.db",
         research_db_path=tmp_path / "rs.db",

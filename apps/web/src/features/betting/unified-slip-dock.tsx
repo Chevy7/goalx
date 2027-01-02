@@ -44,6 +44,7 @@ import {
 } from "./slip-dock-math";
 import { SlipKellyCard } from "./slip-kelly-card";
 import { SlipLegsList } from "./slip-legs-list";
+import { bankrollForAdvice, StakeAdviceNote } from "./stake-advice";
 import { TaxCliffMeter } from "./tax-cliff-meter";
 
 export { toDiscreteEvenStake };
@@ -139,7 +140,9 @@ export function UnifiedSlipDock() {
 	const displayExposure = unitExposures[displayUnitIdx] ?? { taxGroup: taxGroupForLegs(displayUnit), existingPrize: 0 };
 	const displayStake = unitStakes[displayUnitIdx] ?? (Number.isFinite(stakeNum) && stakeNum >= 0 ? stakeNum : 0);
 
-	const bankrollQuery = useQuery(bankrollQueryOptions({ enabled: kellyRequested && legs.length > 0 }));
+	const bankrollQuery = useQuery(
+		bankrollQueryOptions({ enabled: (kellyRequested || legs.length === 1) && legs.length > 0 }),
+	);
 	const kellyTickets = needsValuation
 		? []
 		: units.flatMap((unit, idx) => {
@@ -524,6 +527,19 @@ export function UnifiedSlipDock() {
 							className={`w-full rounded-md border border-border bg-card px-2.5 py-1.5 font-mono text-xs text-foreground ${TABULAR_NUMS}`}
 						/>
 					</label>
+					{primaryLeg ? (
+						<StakeAdviceNote
+							mode={basket.mode}
+							bankroll={bankrollForAdvice(bankrollQuery)}
+							ev={primaryLeg.valuation?.ev_lower ?? null}
+							odds={primaryLeg.odds}
+							taxGroup={taxGroupForLegs([primaryLeg])}
+							pHat={primaryLeg.valuation?.p_hat ?? null}
+							sigmaP={primaryLeg.valuation?.sigma_p ?? null}
+							note="单关税前下界"
+							testid="unified-slip-stake-advice"
+						/>
+					) : null}
 					<TaxCliffMeter
 						legOdds={displayUnit.map((leg) => leg.odds)}
 						stake={displayStake}

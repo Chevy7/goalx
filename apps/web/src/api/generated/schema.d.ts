@@ -144,26 +144,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/fixtures/{fixture_id}/join": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * 人工映射欧赔事件
-         * @description 把 fixture 手工映射到 The Odds API event（join_method=manual）。
-         */
-        post: operations["set_manual_join_api_v1_fixtures__fixture_id__join_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/fixtures/{fixture_id}/had-quote": {
         parameters: {
             query?: never;
@@ -310,10 +290,10 @@ export interface paths {
         put?: never;
         /**
          * 建议仓位(只读): 纸面 flat / 真金 ¼Kelly + 免税硬帽截断
-         * @description 只读注额建议（票 wb-06 / v4 Ex-C8，不自动改单）。
+         * @description 只读注额建议（票 wb-06 / v4 Ex-C8 / v4.0.1 Ex-H3，不自动改单）。
          *
-         *     EV≤0 → ¥0；paper 一律 flat；live = ¼ fractional Kelly × 收缩系数 +
-         *     ``evaluate_tax_cliff`` 免税硬帽截断（感知同计税组在途潜在最高奖金）。
+         *     EV≤0 → ¥0；paper 一律 flat；live = ¼ fractional Kelly × Baker-McHale 收缩 +
+         *     ``evaluate_tax_cliff`` 免税硬帽截断（实时汇总同计税组在途真金潜在最高奖金）。
          */
         post: operations["stake_advice_api_v1_stake_advice_post"];
         delete?: never;
@@ -861,6 +841,26 @@ export interface paths {
         get: operations["get_pool_sync_status_api_v1_pool_sync_status_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pool/states": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 官方彩池销量/滚存与奖级派彩奖金录入(200兼容别名)
+         * @description 彩池资金状态与奖级派彩录入兼容别名（HTTP 200，与 /api/v1/pool-states 同源）。
+         */
+        post: operations["import_pool_state_alias_api_v1_pool_states_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2252,6 +2252,10 @@ export interface components {
             away_team?: string | null;
             /** Competition */
             competition?: string | null;
+            /** Business Date */
+            business_date?: string | null;
+            /** Kickoff Utc */
+            kickoff_utc?: string | null;
         };
         /**
          * BetMode
@@ -2319,6 +2323,12 @@ export interface components {
             legs: components["schemas"]["BetLegView"][];
             review?: components["schemas"]["BetReviewView"] | null;
             ev_snapshot?: components["schemas"]["BetEvSnapshotView"] | null;
+            /** Conservative Prob */
+            conservative_prob?: number | null;
+            /** Walk Away Floor */
+            walk_away_floor?: number | null;
+            /** Tax Group */
+            tax_group?: string | null;
             /** Price Source */
             price_source?: string | null;
             /** Edge Source */
@@ -4466,16 +4476,6 @@ export interface components {
             /** Generated At */
             generated_at: string;
         };
-        /**
-         * ManualJoinPayload
-         * @description 人工映射输入（时间窗 join 残余补齐，票 20）。
-         */
-        ManualJoinPayload: {
-            /** Event Id */
-            event_id: string;
-            /** Sport Key */
-            sport_key: string;
-        };
         /** @enum {string} */
         Market: "had" | "hhad" | "ttg" | "crs" | "hafu";
         /**
@@ -5849,7 +5849,7 @@ export interface components {
         };
         /**
          * PoolPeriodDetailView
-         * @description 期次详情：对阵选择档（ttt14 三向 / goals4 进球档）+ 资金状态 + 口径说明。
+         * @description 期次详情：对阵选择档（ttt14 / goals4 / htft6）+ 资金状态 + 口径说明。
          */
         PoolPeriodDetailView: {
             /** Period No */
@@ -6123,7 +6123,7 @@ export interface components {
          * PoolStateImportPayload
          * @description 官方销量/滚存与开奖派彩奖金录入入口（票 43 + WC-10 派彩闭环）。
          *
-         *     支持结构化录入 ttt14/pick9/goals4 当期一/二等奖单注官方派彩金额及无效场次标记，
+         *     支持结构化录入 ttt14/pick9/goals4/htft6 一/二等奖单注官方派彩金额及无效场次标记，
          *     幂等合并并记录来源与录入时刻；触发该期纸面池票自动核对结算。
          */
         PoolStateImportPayload: {
@@ -6134,7 +6134,7 @@ export interface components {
              * @default ttt14
              * @enum {string}
              */
-            market_code: "ttt14" | "pick9" | "goals4";
+            market_code: "ttt14" | "pick9" | "goals4" | "htft6";
             /** Sales Amount */
             sales_amount?: number | null;
             /** Rollover In */
@@ -6677,31 +6677,30 @@ export interface components {
         };
         /**
          * StakeAdviceRequest
-         * @description 建议仓位输入（票 wb-06 / v4 Ex-C8）：串关由调用方传联合赔率/联合 EV。
+         * @description 建议仓位输入（票 wb-06 / v4.0.1 Ex-H3）：串关传联合赔率/联合 EV。
          */
         StakeAdviceRequest: {
             mode: components["schemas"]["BetMode"];
             /** Bankroll */
             bankroll: number;
             /** Ev */
-            ev: number;
+            ev?: number | null;
             /** Odds */
             odds: number;
-            /**
-             * Cap Fraction
-             * @default 0.05
-             */
-            cap_fraction: number;
-            /**
-             * Same Group Existing Prize
-             * @default 0
-             */
-            same_group_existing_prize: number;
-            /**
-             * Shrinkage Factor
-             * @default 1
-             */
-            shrinkage_factor: number;
+            /** Cap Fraction */
+            cap_fraction?: number | null;
+            /** Same Group Existing Prize */
+            same_group_existing_prize?: number | null;
+            /** Shrinkage Factor */
+            shrinkage_factor?: number | null;
+            /** Tax Group */
+            tax_group?: string | null;
+            /** P Hat */
+            p_hat?: number | null;
+            /** Sigma P */
+            sigma_p?: number | null;
+            /** Legs */
+            legs?: components["schemas"]["OpenLiveTaxLegView"][] | null;
         };
         /**
          * StakeSuggestion
@@ -6729,6 +6728,11 @@ export interface components {
              * @default 0
              */
             same_group_existing_prize: number;
+            /**
+             * Shrinkage Factor
+             * @default 1
+             */
+            shrinkage_factor: number;
             /** Reason */
             reason: string;
         };
@@ -7710,50 +7714,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OddsSnapshotView"][];
-                };
-            };
-            /** @description fixture 不存在 */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    set_manual_join_api_v1_fixtures__fixture_id__join_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                fixture_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ManualJoinPayload"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
                 };
             };
             /** @description fixture 不存在 */
@@ -9044,6 +9004,44 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["PoolSyncStatusView"];
                 };
+            };
+        };
+    };
+    import_pool_state_alias_api_v1_pool_states_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PoolStateImportPayload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PoolStateImportView"];
+                };
+            };
+            /** @description 期次不存在(先运行同步建期次) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 奖级金额或无效场次序号不合法 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

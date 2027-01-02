@@ -172,13 +172,20 @@ export const poolSlipPreviewKey = (marketCode: string, periodNo: string | undefi
  * 仓位建议：输入对象整进键（react-query 对对象做确定性结构哈希，加字段
  * 自动进键——不手抄字段清单，避免请求体加字段时两种建议静默共享缓存）。
  */
+export const stakeAdvicePrefixKey = ["stake-advice"] as const;
+
 export const stakeAdviceKey = (input: {
 	mode: "paper" | "live";
 	/** 票 05 E16：undefined=读取中（disabled 不发请求，仅占缓存键位）。 */
 	bankroll: number | null | undefined;
-	ev: number | null;
+	ev?: number | null | undefined;
 	odds: number | null;
 	cap: number;
+	tax_group?: string | null | undefined;
+	p_hat?: number | null | undefined;
+	sigma_p?: number | null | undefined;
+	same_group_existing_prize?: number | null | undefined;
+	shrinkage_factor?: number | null | undefined;
 }) => ["stake-advice", input] as const;
 
 /** Ticket 11: 税阶悬崖评估键（结构哈希入参）。 */
@@ -197,11 +204,13 @@ export const portfolioKellyKey = (signature: string) => ["portfolio-kelly", sign
 /** 建议/投注一变即失效（had-basket 建票与 goals 建单关建议两处同清单）。 */
 export function invalidateBets(queryClient: QueryClient): void {
 	void queryClient.invalidateQueries({ queryKey: betsKey });
+	void queryClient.invalidateQueries({ queryKey: stakeAdvicePrefixKey });
 }
 
 /** 开奖侧一动全刷：bets 页 refresh() 既有清单 + 场次盘面比分（击穿短窗 staleTime）。 */
 export function invalidateSettlementViews(queryClient: QueryClient): void {
 	void queryClient.invalidateQueries({ queryKey: betsKey });
+	void queryClient.invalidateQueries({ queryKey: stakeAdvicePrefixKey });
 	void queryClient.invalidateQueries({ queryKey: drawResultsKey });
 	void queryClient.invalidateQueries({ queryKey: drawSyncKey });
 	void queryClient.invalidateQueries({ queryKey: bankrollKey });

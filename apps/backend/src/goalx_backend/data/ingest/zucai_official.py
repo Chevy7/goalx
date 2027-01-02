@@ -402,12 +402,26 @@ def parse_current(value: dict[str, Any]) -> list[OfficialPeriod]:
             if carryover is not None:
                 period.rollover_in = carryover
         periods.append(period)
-    sfc = cast("dict[str, Any]", value.get("sfcMatch") or {})
-    last = cast("dict[str, Any]", sfc.get("lastPoolDraw") or {})
-    if last.get("lotteryDrawNum"):
-        periods.append(
-            _period_from_game(MARKET_SFC, last, rj=sfc.get("lastPoolDrawRj") or None)
+    for market, face_key, rj_key in (
+        (MARKET_SFC, "sfcMatch", "lastPoolDrawRj"),
+        (MARKET_JQC, "jqcMatch", None),
+        (MARKET_HTFT6, "bqcMatch", None),
+    ):
+        face_obj = cast("dict[str, Any]", value.get(face_key) or {})
+        last = cast("dict[str, Any]", face_obj.get("lastPoolDraw") or {})
+        last_num = str(last.get("lotteryDrawNum") or "").strip()
+        onsale_num = (
+            str(face_obj.get("lotteryDrawNum") or "").strip()
+            if face_obj.get("matchList")
+            else ""
         )
+        if last_num and last_num != onsale_num:
+            rj_obj = (
+                cast("dict[str, Any]", face_obj.get(rj_key))
+                if rj_key and face_obj.get(rj_key)
+                else None
+            )
+            periods.append(_period_from_game(market, last, rj=rj_obj))
     return periods
 
 

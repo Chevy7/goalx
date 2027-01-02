@@ -217,6 +217,8 @@ OWNERS: dict[str, set[str]] = {
         "decade_match_context",
         "decade_team_schedule",
         "decade_derive_state",
+        # v4.0.1 票 06：断点哨兵周级留痕下沉至 data/anchor_sentinel_store.py
+        "anchor_sentinel_weekly",
     },
     "modelling": {"forecasts", "forecast_coverage"},
     "evaluation": {
@@ -236,8 +238,6 @@ OWNERS: dict[str, set[str]] = {
         # （evaluation/edge_scan.py）
         "edge_findings",
         "edge_observations",
-        # autoresearch 票 34：断点哨兵周级留痕（evaluation/anchor_sentinel.py）
-        "anchor_sentinel_weekly",
         # vision-build 票 02：假设注册表两表（evaluation/hypothesis_registry.py）
         "hypothesis_registry",
         "hypothesis_attempts",

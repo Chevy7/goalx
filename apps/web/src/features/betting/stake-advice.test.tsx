@@ -1,8 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
+import type { ReactNode } from "react";
 import { expect, test } from "vitest";
+import type { StakeAdviceInput } from "../../api/types";
+import type { PickableFixture } from "../../components/had-quote-ui";
+import { basketStore } from "../../lib/basket-store";
+import { invalidateBets } from "../../lib/query-keys";
 import { server } from "../../mocks/server";
+import { mockSelection } from "../../mocks/valuations";
+import { useHadBasket } from "./had-basket";
 import { bankrollForAdvice, parlayAdviceInput, StakeAdviceNote } from "./stake-advice";
 
 /**
@@ -141,4 +148,178 @@ test("bankroll=undefined（读取中）禁用建议不发请求，文案非「�
 	} finally {
 		server.events.removeListener("request:start", onRequestStart); // 断言失败不外泄监听
 	}
+});
+
+test("Ex-H3.2: StakeAdviceNote forwards taxGroup/pHat/sigmaP without hardcoded 0/1 and isolates query cache by taxGroup", async () => {
+	const receivedBodies: StakeAdviceInput[] = [];
+	server.use(
+		http.post("*/api/v1/stake-advice", async ({ request }) => {
+			const body = (await request.json()) as StakeAdviceInput;
+			receivedBodies.push(body);
+			const tg = body.tax_group;
+			const inFlight = tg === "2027-01-02" ? 4_500 : 0;
+			const capStake = tg === "2027-01-02" ? 1_100 : 2_000;
+			return HttpResponse.json({
+				stake: capStake,
+				tier: "quarter_kelly",
+				fraction: capStake / 100_000,
+				full_kelly_fraction: 0.0875,
+				capped: true,
+				tax_free_cap: capStake,
+				tax_zone: "tax_free",
+				same_group_existing_prize: inFlight,
+				shrinkage_factor: 0.9981,
+				reason: `真金 ¼ fractional Kelly（经 Baker-McHale 收缩）；已受免税硬帽约束（同计税组在途潜在派彩 ¥${inFlight.toFixed(2)}，免税注额上限 ¥${capStake}）`,
+			});
+		}),
+	);
+
+	const sharedClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	render(
+		<QueryClientProvider client={sharedClient}>
+			<StakeAdviceNote
+				mode="live"
+				bankroll={100_000}
+				ev={0.35}
+				odds={5.0}
+				taxGroup="2027-01-02"
+				pHat={0.3}
+				sigmaP={0.02}
+				testid="ex-h3-live-2"
+			/>
+			<StakeAdviceNote
+				mode="live"
+				bankroll={100_000}
+				ev={0.35}
+				odds={5.0}
+				taxGroup="2027-01-03"
+				pHat={0.3}
+				sigmaP={0.02}
+				testid="ex-h3-live-3"
+			/>
+			<StakeAdviceNote
+				mode="live"
+				bankroll={100_000}
+				ev={null}
+				odds={5.0}
+				taxGroup="2027-01-02"
+				pHat={0.3}
+				sigmaP={0.02}
+				testid="ex-h3-prob-only"
+			/>
+		</QueryClientProvider>,
+	);
+
+	await waitFor(() => expect(screen.getByTestId("ex-h3-live-2")).toHaveTextContent("¥1100.00"));
+	await waitFor(() => expect(screen.getByTestId("ex-h3-live-3")).toHaveTextContent("¥2000.00"));
+	await waitFor(() => expect(screen.getByTestId("ex-h3-prob-only")).toHaveTextContent("¥1100.00"));
+	expect(screen.getByTestId("ex-h3-live-2-reason")).toHaveTextContent("¥4500.00");
+	expect(screen.getByTestId("ex-h3-live-2-reason")).toHaveTextContent("¥1100");
+	expect(screen.getByTestId("ex-h3-live-3-reason")).toHaveTextContent("¥0.00");
+
+	expect(receivedBodies).toHaveLength(3);
+	const firstReq = receivedBodies.find((b) => b.tax_group === "2027-01-02" && b.ev === 0.35);
+	expect(firstReq).toBeDefined();
+	expect(firstReq?.p_hat).toBe(0.3);
+	expect(firstReq?.sigma_p).toBe(0.02);
+	expect(firstReq?.same_group_existing_prize).toBeUndefined();
+	expect(firstReq?.shrinkage_factor).toBeUndefined();
+	const probOnlyReq = receivedBodies.find((b) => b.tax_group === "2027-01-02" && b.ev === undefined);
+	expect(probOnlyReq).toBeDefined();
+	expect(probOnlyReq?.p_hat).toBe(0.3);
+	expect(probOnlyReq?.sigma_p).toBe(0.02);
+});
+
+test("Ex-H3.2: useHadBasket threads single-leg taxGroup, pHat, and sigmaP into basketAdvice", () => {
+	basketStore.reset();
+	const nowMs = Date.parse("2027-01-02T09:00:00Z");
+	const valuation = {
+		...mockSelection(77, "had", "h", 5.0, null, 0.35),
+		p_hat: 0.3,
+		sigma_p: 0.02,
+		p_lower: 0.27,
+		ev_lower: 0.35,
+	};
+	const fixture: PickableFixture = {
+		fixture_id: 77,
+		match_code: "周六002",
+		business_date: "2027-01-02",
+		home_team: "利物浦",
+		away_team: "热刺",
+		kickoff_utc: "2027-01-02T15:00:00Z",
+		valuations: [valuation],
+		had_quote: {
+			as_of: "2027-01-02T09:00:00Z",
+			status: "valid",
+			reasons: [],
+			sale_state: "on_sale",
+			single_eligible: true,
+			eu_books: 5,
+		},
+	};
+	const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	const wrapper = ({ children }: { children: ReactNode }) => (
+		<QueryClientProvider client={qc}>{children}</QueryClientProvider>
+	);
+	const { result } = renderHook(() => useHadBasket(nowMs, []), { wrapper });
+	act(() => result.current.pick(fixture, "h", 5.0));
+	expect(result.current.basketAdvice).toMatchObject({
+		ev: 0.35,
+		odds: 5.0,
+		taxGroup: "2027-01-02",
+		pHat: 0.3,
+		sigmaP: 0.02,
+	});
+	basketStore.reset();
+});
+
+test("F-3: mounted live StakeAdviceNote refetches and clamps from ¥2000 to <= ¥1100 on invalidateBets", async () => {
+	let inFlightPrize = 0;
+	let requestCount = 0;
+	server.use(
+		http.post("*/api/v1/stake-advice", async () => {
+			requestCount += 1;
+			const capStake = inFlightPrize >= 4_500 ? 1_100 : 2_000;
+			return HttpResponse.json({
+				stake: capStake,
+				tier: "quarter_kelly",
+				fraction: capStake / 100_000,
+				full_kelly_fraction: 0.0875,
+				capped: true,
+				tax_free_cap: capStake,
+				tax_zone: "tax_free",
+				same_group_existing_prize: inFlightPrize,
+				shrinkage_factor: 0.9981,
+				reason: `同计税组在途潜在派彩 ¥${inFlightPrize.toFixed(2)}，免税注额上限 ¥${capStake}`,
+			});
+		}),
+	);
+
+	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	render(
+		<QueryClientProvider client={queryClient}>
+			<StakeAdviceNote
+				mode="live"
+				bankroll={100_000}
+				ev={0.35}
+				odds={5.0}
+				taxGroup="2027-01-02"
+				pHat={0.3}
+				sigmaP={0.02}
+				testid="live-invalidation-advice"
+			/>
+		</QueryClientProvider>,
+	);
+
+	await waitFor(() => expect(screen.getByTestId("live-invalidation-advice")).toHaveTextContent("¥2000.00"));
+	expect(requestCount).toBe(1);
+
+	inFlightPrize = 4_500;
+	act(() => {
+		invalidateBets(queryClient);
+	});
+
+	await waitFor(() => expect(screen.getByTestId("live-invalidation-advice")).toHaveTextContent("¥1100.00"));
+	expect(requestCount).toBe(2);
+	expect(screen.getByTestId("live-invalidation-advice-reason")).toHaveTextContent("¥4500.00");
 });

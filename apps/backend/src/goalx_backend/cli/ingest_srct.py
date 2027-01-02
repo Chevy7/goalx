@@ -23,6 +23,7 @@ from goalx_backend.cli.runtime import (
     _silver_lock_busy_exit,
     _silver_lock_unavailable_exit,
     _write_json,
+    require_v1_table_or_exit,
     resolve_settings,
 )
 from goalx_backend.config import Settings
@@ -64,15 +65,25 @@ def _cmd_srct_freeze_baseline(args: argparse.Namespace) -> None:
     重跑覆盖同名工件（确定性 gzip）；代码版本取 git HEAD（失败=空串）。
     """
     settings = resolve_settings()
+    rconn = connect_research(args.bridge_db)
+    require_v1_table_or_exit(
+        rconn,
+        "jc_srct_identity",
+        command="srct-freeze-baseline",
+        table_desc="批 0 历史桥表 jc_srct_identity",
+        replacement="日常灾备请改用 ops backup-core",
+        close_on_exit=True,
+    )
     bridge = corpus_duckdb.corpus_duckdb_path(settings.corpus_root)
     if not bridge.exists():
+        rconn.close()
         raise SystemExit(f"corpus.duckdb 不存在（先建桥）: {bridge}")
     try:
         duck_con = duckdb.connect(str(bridge), read_only=True)
     except duckdb.Error as exc:
+        rconn.close()
         raise SystemExit(f"corpus.duckdb 打不开（写方持锁等）: {exc}") from exc
     apply_resource_limits(duck_con, settings.corpus_root / "tmp")
-    rconn = connect_research(args.bridge_db)
     run_conn = connect(settings.db_path)
     try:
         manifest = identity_repair.freeze_baseline(
