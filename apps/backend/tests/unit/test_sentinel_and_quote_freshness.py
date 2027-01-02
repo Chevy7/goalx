@@ -569,3 +569,117 @@ def test_daytime_rolling_cuts_and_even_minute_dense_poll_keep_quotes_fresh(
     assert len(calls) == 1
     confirmed_at = fixtures.latest_had_confirmation_asof(db, fid, t_4m.isoformat())
     assert confirmed_at == t_4m.isoformat()
+
+
+def test_daytime_confirmation_absorbs_latency_covers_unlinked_and_sleeps_at_night(
+    db: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Regression for correctness review Findings 2 & 3:
+    - Live HTTP latency stamps ``observed_at = 14:00:03 CST`` while the ``+4m``
+      cron tick fires at ``14:04:00 CST`` (``237s < 240s``); ``odds_anchor_dense``
+      must still refresh at ``14:04:00`` (keeping receipt age ``< 300s``), and
+      likewise at ``14:40:00`` after a ``14:36:02`` ``due_official`` poll.
+    - An unlinked future ``on_sale`` Jingcai fixture refreshes ``menu_receipt``
+      during daytime sale hours (``13:12 CST``), while an unlinked past ``on_sale``
+      fixture does NOT wake ``odds_anchor_dense`` overnight (``03:04 CST``).
+    """
+    payload = {
+        "errorCode": "0",
+        "value": {
+            "matchInfoList": [
+                {
+                    "businessDate": "2027-01-02",
+                    "subMatchList": [
+                        {
+                            "matchId": 8802,
+                            "sellStatus": "1",
+                            "matchNumStr": "周六009",
+                            "leagueAbbName": "杯赛",
+                            "leagueAllName": "杯赛",
+                            "homeTeamAllName": "甲队",
+                            "awayTeamAllName": "乙队",
+                            "matchDate": "2027-01-06",
+                            "matchTime": "03:00:00",
+                            "bettingSingle": 1,
+                            "had": {
+                                "h": "2.05",
+                                "d": "3.25",
+                                "a": "3.30",
+                                "updateDate": "2027-01-02",
+                                "updateTime": "12:00:00",
+                            },
+                            "poolList": [
+                                {
+                                    "poolCode": "HAD",
+                                    "single": 1,
+                                    "allUp": 1,
+                                    "bettingAllup": 1,
+                                    "poolStatus": "Selling",
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ]
+        },
+    }
+    calls: list[str] = []
+    mock_client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda req: (calls.append(str(req.url)), httpx.Response(200, json=payload))[
+                1
+            ]
+        )
+    )
+    settings = Settings(db_path=tmp_path / "unused2.db", observations_dir=tmp_path)
+
+    # Capture with +3s simulated post-HTTP timestamp (14:00:03 CST), NO srct link,
+    # and kickoff >72h away (2027-01-06 03:00 CST).
+    t_initial_after_http = datetime(2027, 1, 2, 14, 0, 3, tzinfo=_CST).astimezone(UTC)
+    sporttery.capture_jingcai(
+        db, settings, mock_client, raw_root=tmp_path, now=t_initial_after_http
+    )
+    calls.clear()
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _borrow_db(_s: Settings | None = None):
+        yield db
+
+    @contextmanager
+    def _borrow_client():
+        yield mock_client
+
+    monkeypatch.setattr(tasks, "get_settings", lambda: settings)
+    monkeypatch.setattr(tasks, "task_conn", _borrow_db)
+    monkeypatch.setattr(tasks, "polite_client", _borrow_client)
+
+    # +2m tick (14:02:00 CST, 117s) skips; +4m tick (14:04:00 CST, 237s) refreshes.
+    t_2m = datetime(2027, 1, 2, 14, 2, 0, tzinfo=_CST).astimezone(UTC)
+    assert tasks.odds_anchor_dense(now=t_2m)["skipped"] == "off_peak_beat"
+    assert len(calls) == 0
+
+    t_4m = datetime(2027, 1, 2, 14, 4, 0, tzinfo=_CST).astimezone(UTC)
+    res_4m = tasks.odds_anchor_dense(now=t_4m)
+    assert "skipped" not in res_4m
+    assert len(calls) == 1
+
+    # After a :36 due_official beat at 14:36:02 CST, 14:40:00 CST (238s) must fire.
+    calls.clear()
+    t_36 = datetime(2027, 1, 2, 14, 36, 2, tzinfo=_CST).astimezone(UTC)
+    sporttery.capture_jingcai(db, settings, mock_client, raw_root=tmp_path, now=t_36)
+    calls.clear()
+    t_40 = datetime(2027, 1, 2, 14, 40, 0, tzinfo=_CST).astimezone(UTC)
+    res_40 = tasks.odds_anchor_dense(now=t_40)
+    assert "skipped" not in res_40
+    assert len(calls) == 1
+
+    # Overnight at 03:04 CST on 2027-01-07 (after the unlinked fixture kicked off),
+    # odds_anchor_dense must sleep with 0 HTTP calls.
+    calls.clear()
+    t_overnight = datetime(2027, 1, 7, 3, 4, 0, tzinfo=_CST).astimezone(UTC)
+    res_night = tasks.odds_anchor_dense(now=t_overnight)
+    assert res_night["skipped"] == "off_peak_beat"
+    assert len(calls) == 0

@@ -2416,6 +2416,22 @@ def srct_pinnacle_asof_triplet(
         return None
 
 
+def _oce_closing_order_sql(con: duckdb.DuckDBPyConnection) -> str:
+    try:
+        cols = {
+            str(r[0]).lower()
+            for r in con.execute("DESCRIBE odds_change_event").fetchall()
+        }
+    except duckdb.Error:
+        return "published_at DESC"
+    parts = ["published_at DESC"]
+    if "observed_at" in cols:
+        parts.append("observed_at DESC")
+    if "source_order" in cols:
+        parts.append("source_order DESC")
+    return ", ".join(parts)
+
+
 def _srct_pinnacle_asof(  # noqa: PLR0913 - internal closing vs strict-PIT shared reader
     con: duckdb.DuckDBPyConnection,
     home: str,
@@ -2449,12 +2465,13 @@ def _srct_pinnacle_asof(  # noqa: PLR0913 - internal closing vs strict-PIT share
     else:
         base = "sid = ? AND bookmaker_id = ? AND published_at <= ?"
         params = [sid, SRCT_PINNACLE_BOOK, cutoff]
+    order_sql = _oce_closing_order_sql(con)
     event = con.execute(
         f"""
         SELECT odds_home, odds_draw, odds_away FROM odds_change_event
         WHERE {base} AND NOT {far_rows.FAR_EVENT_SQL}
-        ORDER BY published_at DESC, observed_at DESC, source_order DESC LIMIT 1
-        """,  # noqa: S608 base=模块内常量拼装的筛选子句，值全参数绑定
+        ORDER BY {order_sql} LIMIT 1
+        """,  # noqa: S608 base/order_sql=模块内常量白名单子句，值全参数绑定
         params,
     ).fetchone()
     far_rows.note_isolated(
@@ -2569,13 +2586,14 @@ def srct_pinnacle_line_closing(
             return None
         base = "sid = ? AND market = ? AND bookmaker_id = ? AND published_at <= ?"
         params: list[object] = [resolved_sid, market, book_id, cutoff]
+        order_sql = _oce_closing_order_sql(con)
         event = con.execute(
             f"""
             SELECT line, home_water, away_water FROM odds_change_event
             WHERE {base} AND NOT {far_rows.FAR_EVENT_SQL}
-            ORDER BY published_at DESC, observed_at DESC, source_order DESC
+            ORDER BY {order_sql}
             LIMIT 1
-            """,  # noqa: S608 base=模块内常量拼装的筛选子句，值全参数绑定
+            """,  # noqa: S608 base/order_sql=模块内常量白名单子句，值全参数绑定
             params,
         ).fetchone()
         far_rows.note_isolated(

@@ -234,12 +234,9 @@ def odds_anchor_dense(*, now: datetime | None = None) -> dict[str, object]:
     cst = resolved_now.astimezone(ZoneInfo("Asia/Shanghai"))
     settings = pkg_attr("get_settings", get_settings)()
     with pkg_attr("task_conn", task_conn)() as conn:
-        daytime_on_sale_due = cst.minute % 4 == 0 and bool(
-            fx_store.on_sale_kickoffs(conn)
-        )
         if (
             cst.minute % 10 != 0
-            and not daytime_on_sale_due
+            and not sporttery.is_daytime_confirmation_due(conn, resolved_now)
             and not sporttery.is_official_poll_due(resolved_now)
             and not _in_golden_sale_window(conn, resolved_now)
         ):

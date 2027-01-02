@@ -731,12 +731,20 @@ def _effective_receipt_clock(
     return min(now_dt, close_dt) if close_dt is not None else now_dt
 
 
-def _fixture_close_utc(kickoff_raw: object) -> datetime | None:
+def _fixture_close_utc(
+    conn: sqlite3.Connection, fid: int, kickoff_raw: object, as_of_iso: str
+) -> datetime | None:
     ko = fixtures.kickoff_to_utc(str(kickoff_raw or ""))
     if ko is None:
         return None
     stop_dt = decision_window.classify_salestop_window(ko).effective_salestop_utc
-    return min(ko, stop_dt)
+    close_dt = min(ko, stop_dt)
+    sale = fixtures.latest_match_sale_state_asof(conn, fid, as_of_iso)
+    if sale is not None and str(sale["sale_state"]) == "stopped":
+        stopped_dt = _parse_iso_utc(sale["observed_at"])
+        if stopped_dt is not None:
+            close_dt = min(close_dt, stopped_dt)
+    return close_dt
 
 
 def _merge_decision_receipts(
@@ -966,10 +974,16 @@ def anchor_coverage_matrix_detailed(  # noqa: C901
         }
 
     fids = {int(f["id"]) for f in fixtures_rows}
+    current_iso = current.isoformat()
     close_by_fid = {
         int(f["id"]): close_dt
         for f in fixtures_rows
-        if (close_dt := _fixture_close_utc(f["kickoff_utc"])) is not None
+        if (
+            close_dt := _fixture_close_utc(
+                conn, int(f["id"]), f["kickoff_utc"], current_iso
+            )
+        )
+        is not None
     }
     has_obs = table_exists(conn, "quote_observations")
     window = decision_window.read_window(conn, fids, current) if has_obs else None
