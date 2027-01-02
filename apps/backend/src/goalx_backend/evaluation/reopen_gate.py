@@ -687,7 +687,9 @@ def evaluate_reopen_gate(
             store.root, identity_ledger.previous_day(resolved_now)
         )
         _rows, catalog_present, _total_rows, unruled_n = (
-            jc_srct_identity.list_adjudication_queue(rconn, limit=1)
+            jc_srct_identity.list_adjudication_queue(
+                rconn, limit=1, today=resolved_now.astimezone(UTC).date()
+            )
         )
         gate_1 = _gate_1_identity(
             closure, catalog_present=catalog_present, pending_adjudications=unruled_n

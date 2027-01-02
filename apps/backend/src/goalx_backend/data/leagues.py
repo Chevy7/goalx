@@ -42,6 +42,11 @@ LEAGUE_TO_FD: dict[str, str] = {
 }
 FD_TO_LEAGUE = {code: name for name, code in LEAGUE_TO_FD.items()}
 
+#: FD 11 联赛中 PropLine 免费层实际提供赛事端点（非 404 unknown_sport）的 7 项顶级联赛
+PROPLINE_FD_LEAGUES: frozenset[str] = frozenset(
+    {"英超", "西甲", "德甲", "意甲", "法甲", "荷甲", "葡超"}
+)
+
 # CorpusScope 15 联赛名全集（ADR-0010 定案 1；定义唯一落点在此——
 # data.ingest（srct 日页匹配）与 evaluation（U11 信号③联赛构成读数，
 # edge-deep 票 13）两侧都要消费，importlinter 分层两侧可达的零依赖叶子；

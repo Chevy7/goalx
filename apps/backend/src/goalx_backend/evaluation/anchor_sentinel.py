@@ -57,7 +57,7 @@ from goalx_backend.data.anchor_sentinel_store import (
     latest_week_face,  # noqa: F401
 )
 from goalx_backend.data.corpus_store import CorpusStore
-from goalx_backend.data.leagues import LEAGUE_TO_FD
+from goalx_backend.data.leagues import LEAGUE_TO_FD, PROPLINE_FD_LEAGUES
 
 # 三轴阈值（设计稿 §三逐条转录；阈值调整=人裁事件，不自动改线）
 COVERAGE_ALERT = 0.90  # 1a/1b：<90% alert
@@ -402,28 +402,38 @@ def compute_week(
     """
     computed_at = (now or datetime.now(UTC)).isoformat(timespec="seconds")
     fixtures = week_fixtures(conn, iso_year, iso_week)
+    second_fixtures = [
+        row for row in fixtures if str(row["competition_name"]) in PROPLINE_FD_LEAGUES
+    ]
     srct_legs: dict[int, tuple[float, float, float] | None] = {}
     pl_legs: dict[int, tuple[float, float, float] | None] = {}
     for row in fixtures:
         fid = int(row["id"])
         srct_legs[fid] = srct_reader(row)
+    for row in second_fixtures:
+        fid = int(row["id"])
         pl_legs[fid] = quote_evidence.propline_pinnacle_closing_triplet(
             conn, fid, str(row["kickoff_utc"]), raw_root=raw_root
         )
     anchor_present = [fid for fid, leg in srct_legs.items() if leg is not None]
+    second_anchor_present = [
+        int(row["id"])
+        for row in second_fixtures
+        if srct_legs[int(row["id"])] is not None
+    ]
     pairs: list[
         tuple[sqlite3.Row, tuple[float, float, float], tuple[float, float, float]]
     ] = []
-    for row in fixtures:
+    for row in second_fixtures:
         fid = int(row["id"])
         srct_triplet = srct_legs[fid]
-        pl_triplet = pl_legs[fid]
+        pl_triplet = pl_legs.get(fid)
         if srct_triplet is None or pl_triplet is None:
             continue
         pairs.append((row, srct_triplet, pl_triplet))
     verdicts = [
-        # 1a 分母=cid177 资格场（第一锚侧，防自反性）；1b 分母=fixture 侧
-        _coverage_verdict(AXIS_COVERAGE_SECOND, len(pairs), len(anchor_present)),
+        # 1a 分母=第二源支持联赛内的 cid177 资格场；1b 分母=FD11 全集
+        _coverage_verdict(AXIS_COVERAGE_SECOND, len(pairs), len(second_anchor_present)),
         _coverage_verdict(
             AXIS_COVERAGE_ANCHOR,
             len(anchor_present),
@@ -435,7 +445,7 @@ def compute_week(
     if srct_line_reader is not None:
         for market in ("ah", "ou"):
             srct_q_map = {
-                int(row["id"]): srct_line_reader(row, market) for row in fixtures
+                int(row["id"]): srct_line_reader(row, market) for row in second_fixtures
             }
             pl_q_map = {
                 int(row["id"]): quote_evidence.propline_pinnacle_closing_line(
@@ -445,9 +455,11 @@ def compute_week(
                     market=market,
                     raw_root=raw_root,
                 )
-                for row in fixtures
+                for row in second_fixtures
             }
-            verdicts.extend(_line_verdicts(market, fixtures, srct_q_map, pl_q_map))
+            verdicts.extend(
+                _line_verdicts(market, second_fixtures, srct_q_map, pl_q_map)
+            )
     anchor_sentinel_store.insert_week_verdict_rows(
         conn,
         [verdict.as_row(iso_year, iso_week, computed_at) for verdict in verdicts],

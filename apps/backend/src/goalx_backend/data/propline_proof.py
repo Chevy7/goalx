@@ -5,9 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import sqlite3
 import unicodedata
 import zlib
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -65,6 +67,53 @@ CLUB_TOKENS = frozenset(
     ]
 )
 
+_CLUB_AFFIX_TOKENS = CLUB_TOKENS | frozenset(
+    [
+        "as",
+        "aj",
+        "rc",
+        "rcd",
+        "ogc",
+        "osc",
+        "losc",
+        "ssc",
+        "acf",
+        "cfc",
+        "fsv",
+        "sv",
+        "vfb",
+        "vfl",
+        "tsg",
+        "sl",
+        "sbv",
+        "rsc",
+        "pfc",
+        "gnk",
+        "nk",
+        "ik",
+        "tc",
+        "bc",
+        "sad",
+        "sco",
+        "estac",
+        "de",
+        "da",
+        "do",
+        "del",
+        "la",
+        "le",
+        "el",
+    ]
+)
+
+
+@dataclass(frozen=True)
+class _TeamCandidateIndex:
+    home_norms: frozenset[str]
+    away_norms: frozenset[str]
+    home_toks: frozenset[tuple[str, ...]]
+    away_toks: frozenset[tuple[str, ...]]
+
 
 def american_to_decimal(price: float) -> float | None:
     """美式赔率 → 小数赔率；0/非法返回 None（无价不伪造）。"""
@@ -86,6 +135,98 @@ def _normalize_name(name: str) -> str:
         .casefold()
     )
     return " ".join(t for t in folded.split() if t not in CLUB_TOKENS)
+
+
+def _canonical_club_tokens(name: str) -> tuple[str, ...]:
+    """剥标点与非实质俱乐部词缀/介词/建队年份，保留实质队名词序。"""
+    folded = (
+        unicodedata.normalize("NFKD", name)
+        .encode("ascii", "ignore")
+        .decode()
+        .casefold()
+    )
+    raw = [t for t in re.split(r"[^a-z0-9]+", folded) if t]
+    expanded: list[str] = []
+    for idx, item in enumerate(raw):
+        tok = "united" if item == "utd" else item
+        nxt_raw = raw[idx + 1] if idx + 1 < len(raw) else ""
+        nxt = "united" if nxt_raw == "utd" else nxt_raw
+        if tok == "man" and nxt in ("united", "city"):
+            expanded.append("manchester")
+        else:
+            expanded.append(tok)
+    return tuple(t for t in expanded if t not in _CLUB_AFFIX_TOKENS and not t.isdigit())
+
+
+def _build_team_candidates(
+    raw_home: str,
+    raw_away: str,
+    home_aliases: Collection[str] = (),
+    away_aliases: Collection[str] = (),
+) -> _TeamCandidateIndex | None:
+    home_norm = _normalize_name(raw_home)
+    away_norm = _normalize_name(raw_away)
+    if len({"", home_norm, away_norm, "draw"}) != _SIDE_COUNT + 1:
+        return None
+    h_norms = frozenset(
+        n
+        for n in (home_norm, *(_normalize_name(a) for a in home_aliases))
+        if n and n != "draw"
+    )
+    a_norms = frozenset(
+        n
+        for n in (away_norm, *(_normalize_name(a) for a in away_aliases))
+        if n and n != "draw"
+    )
+    h_toks = frozenset(
+        t
+        for t in (
+            _canonical_club_tokens(raw_home),
+            *(_canonical_club_tokens(a) for a in home_aliases),
+        )
+        if t and t != ("draw",)
+    )
+    a_toks = frozenset(
+        t
+        for t in (
+            _canonical_club_tokens(raw_away),
+            *(_canonical_club_tokens(a) for a in away_aliases),
+        )
+        if t and t != ("draw",)
+    )
+    if not h_norms.isdisjoint(a_norms) or not h_toks.isdisjoint(a_toks):
+        return None
+    return _TeamCandidateIndex(
+        home_norms=h_norms,
+        away_norms=a_norms,
+        home_toks=h_toks,
+        away_toks=a_toks,
+    )
+
+
+def _resolve_team_role(
+    raw_name: str,
+    candidates: _TeamCandidateIndex,
+    *,
+    allow_draw: bool,
+) -> str | None:
+    norm = _normalize_name(raw_name)
+    if not norm:
+        return None
+    if allow_draw and norm == "draw":
+        return "draw"
+    toks = _canonical_club_tokens(raw_name)
+    in_home = (norm in candidates.home_norms) or (
+        bool(toks) and toks in candidates.home_toks
+    )
+    in_away = (norm in candidates.away_norms) or (
+        bool(toks) and toks in candidates.away_toks
+    )
+    if in_home and not in_away:
+        return "home"
+    if in_away and not in_home:
+        return "away"
+    return None
 
 
 def _as_dict(value: object) -> dict[str, object]:
@@ -158,9 +299,25 @@ def _side_matches(outcome: dict[str, object], role: str) -> bool:
     return raw_side is None or raw_side == role
 
 
+def _coerce_team_candidates(
+    home_or_candidates: _TeamCandidateIndex | str,
+    away: str | None = None,
+) -> _TeamCandidateIndex | None:
+    if isinstance(home_or_candidates, _TeamCandidateIndex):
+        return home_or_candidates if away is None else None
+    if away is None:
+        return None
+    return _build_team_candidates(home_or_candidates, away)
+
+
 def _line_prices(  # noqa: PLR0911 逐项拒绝外部无效输入
-    market: dict[str, object], home: str, away: str
+    market: dict[str, object],
+    home_or_candidates: _TeamCandidateIndex | str,
+    away: str | None = None,
 ) -> dict[str, float] | None:
+    candidates = _coerce_team_candidates(home_or_candidates, away)
+    if candidates is None:
+        return None
     outcomes = items(market.get("outcomes"))
     if (
         len(outcomes) != _SIDE_COUNT
@@ -171,9 +328,10 @@ def _line_prices(  # noqa: PLR0911 逐项拒绝外部无效输入
     if market.get("line_type") not in (None, "main") or market.get("team") is not None:
         return None
     prices: dict[str, float] = {}
-    roles = {home: "home", away: "away", "draw": "draw"}
     for outcome in outcomes:
-        role = roles.get(_normalize_name(_get_str(outcome, "name")))
+        role = _resolve_team_role(
+            _get_str(outcome, "name"), candidates, allow_draw=True
+        )
         if role is None or role[0] in prices or not _side_matches(outcome, role):
             return None
         if (
@@ -192,12 +350,20 @@ def _line_prices(  # noqa: PLR0911 逐项拒绝外部无效输入
     return prices
 
 
-def outcome_prices(event: dict[str, Any]) -> dict[str, dict[str, float]]:
+def outcome_prices(
+    event: dict[str, Any],
+    *,
+    home_aliases: Collection[str] = (),
+    away_aliases: Collection[str] = (),
+) -> dict[str, dict[str, float]]:
     """时间近、side 齐或某一侧能认出均不足以给另一侧定名。"""
-    home, away = (
-        _normalize_name(_get_str(event, key)) for key in ("home_team", "away_team")
+    candidates = _build_team_candidates(
+        _get_str(event, "home_team"),
+        _get_str(event, "away_team"),
+        home_aliases=home_aliases,
+        away_aliases=away_aliases,
     )
-    if not _active(event) or len({"", home, away, "draw"}) != _SIDE_COUNT + 1:
+    if not _active(event) or candidates is None:
         return {}
     books: dict[str, dict[str, float]] = {}
     seen: set[str] = set()
@@ -211,7 +377,7 @@ def outcome_prices(event: dict[str, Any]) -> dict[str, dict[str, float]]:
             m for m in items(book.get("markets")) if _is_full_game_main_market(m, "h2h")
         ]
         if len(markets) == 1 and _active(book):
-            prices = _line_prices(markets[0], home, away)
+            prices = _line_prices(markets[0], candidates)
             if prices is not None:
                 books[key] = prices
     return books
@@ -267,8 +433,13 @@ def _market_header_ok(market: dict[str, object]) -> bool:
 
 
 def _spreads_quote(  # noqa: PLR0911
-    market: dict[str, object], home: str, away: str
+    market: dict[str, object],
+    home_or_candidates: _TeamCandidateIndex | str,
+    away: str | None = None,
 ) -> LineQuote | None:
+    candidates = _coerce_team_candidates(home_or_candidates, away)
+    if candidates is None:
+        return None
     outcomes = items(market.get("outcomes"))
     if len(outcomes) != _TWO_WAY_COUNT or not _market_header_ok(market):
         return None
@@ -278,10 +449,11 @@ def _spreads_quote(  # noqa: PLR0911
         or _normalized_two_way_book_version(outcomes[1]) != bv0
     ):
         return None
-    roles = {home: "home", away: "away"}
     parsed: dict[str, tuple[float, float]] = {}
     for outcome in outcomes:
-        role = roles.get(_normalize_name(_get_str(outcome, "name")))
+        role = _resolve_team_role(
+            _get_str(outcome, "name"), candidates, allow_draw=False
+        )
         if (
             role is None
             or role in parsed
@@ -351,12 +523,20 @@ def _totals_quote(market: dict[str, object]) -> LineQuote | None:  # noqa: PLR09
     )
 
 
-def line_quotes(event: dict[str, Any]) -> dict[str, dict[LineMarket, LineQuote]]:
+def line_quotes(
+    event: dict[str, Any],
+    *,
+    home_aliases: Collection[str] = (),
+    away_aliases: Collection[str] = (),
+) -> dict[str, dict[LineMarket, LineQuote]]:
     """Parse certified main-line ``spreads`` (AH) and ``totals`` (OU) per book."""
-    home, away = (
-        _normalize_name(_get_str(event, key)) for key in ("home_team", "away_team")
+    candidates = _build_team_candidates(
+        _get_str(event, "home_team"),
+        _get_str(event, "away_team"),
+        home_aliases=home_aliases,
+        away_aliases=away_aliases,
     )
-    if not _active(event) or len({"", home, away}) != _TWO_WAY_COUNT + 1:
+    if not _active(event) or candidates is None:
         return {}
     books: dict[str, dict[LineMarket, LineQuote]] = {}
     seen: set[str] = set()
@@ -372,7 +552,7 @@ def line_quotes(event: dict[str, Any]) -> dict[str, dict[LineMarket, LineQuote]]
         book_lines: dict[LineMarket, LineQuote] = {}
         spreads = [m for m in all_markets if _is_full_game_main_market(m, "spreads")]
         if len(spreads) == 1:
-            quote = _spreads_quote(spreads[0], home, away)
+            quote = _spreads_quote(spreads[0], candidates)
             if quote is not None:
                 book_lines["ah"] = quote
         totals = [m for m in all_markets if _is_full_game_main_market(m, "totals")]
@@ -486,6 +666,45 @@ def permitted(conn: sqlite3.Connection, fid: int, eid: str) -> bool:
     )
 
 
+def _nonempty_str_list(value: object) -> list[str] | None:
+    if not isinstance(value, list) or not value:
+        return None
+    items_list = cast("list[object]", value)
+    if not all(isinstance(x, str) and bool(x) for x in items_list):
+        return None
+    return cast("list[str]", items_list)
+
+
+def _scope_compatible(saved_obj: object, current: dict[str, Any]) -> bool:
+    """允许在不改动比赛身份与历史签认别名的前提下，单调新增无冲突可信别名。"""
+    if not isinstance(saved_obj, dict):
+        return False
+    saved = cast("dict[str, object]", saved_obj)
+    if set(saved.keys()) != set(current.keys()):
+        return False
+    for key in (
+        "fixture_id",
+        "competition",
+        "sport_key",
+        "kickoff_utc",
+        "home",
+        "away",
+    ):
+        if saved.get(key) != current.get(key):
+            return False
+    saved_home = _nonempty_str_list(saved.get("home_names"))
+    saved_away = _nonempty_str_list(saved.get("away_names"))
+    if saved_home is None or saved_away is None:
+        return False
+    cur_home = set(current["home_names"])
+    cur_away = set(current["away_names"])
+    return (
+        set(saved_home) <= cur_home
+        and set(saved_away) <= cur_away
+        and cur_home.isdisjoint(cur_away)
+    )
+
+
 def approval(
     conn: sqlite3.Connection, row: sqlite3.Row, names: dict[int, set[str]]
 ) -> dict[str, Any] | None:
@@ -514,7 +733,7 @@ def approval(
     if (
         data.get("version") != VERSION
         or data.get("passed") is not True
-        or data.get("scope") != scope(row, names)
+        or not _scope_compatible(data.get("scope"), scope(row, names))
         or data.get("event_id") != eid
         or not data.get("reviewer")
         or not data.get("reference")
@@ -593,7 +812,11 @@ def line_receipt(
 
 
 def _certified_triplet(
-    rows: list[sqlite3.Row], verified: dict[str, Any], root: Path | None
+    rows: list[sqlite3.Row],
+    verified: dict[str, Any],
+    root: Path | None,
+    *,
+    current_scope: Mapping[str, Any] | None = None,
 ) -> tuple[float, float, float] | None:
     if len(rows) != _SIDE_COUNT:
         return None
@@ -617,13 +840,27 @@ def _certified_triplet(
         ):
             return None
     if root is not None:
+        effective_scope = (
+            dict(current_scope)
+            if current_scope is not None
+            else _as_dict(verified["scope"])
+        )
         event = unique(
-            archive(root, first) or [], verified["scope"], verified["event_id"]
+            archive(root, first) or [], effective_scope, verified["event_id"]
         )
         if (
             event is None
             or signature(event) != verified["event"]
-            or outcome_prices(event).get("pinnacle") != prices
+            or outcome_prices(
+                event,
+                home_aliases=cast(
+                    "Collection[str]", effective_scope.get("home_names", ())
+                ),
+                away_aliases=cast(
+                    "Collection[str]", effective_scope.get("away_names", ())
+                ),
+            ).get("pinnacle")
+            != prices
         ):
             return None
     return prices["h"], prices["d"], prices["a"]
@@ -668,6 +905,8 @@ def _certified_line(
     verified: dict[str, Any],
     market: LineMarket,
     root: Path | None,
+    *,
+    current_scope: Mapping[str, Any] | None = None,
 ) -> LineQuote | None:
     if len(rows) != _TWO_WAY_COUNT:
         return None
@@ -693,13 +932,29 @@ def _certified_line(
     if not _rows_match_proof(rows, first, expected_proof):
         return None
     if root is not None:
+        effective_scope = (
+            dict(current_scope)
+            if current_scope is not None
+            else _as_dict(verified["scope"])
+        )
         event = unique(
-            archive(root, first) or [], verified["scope"], verified["event_id"]
+            archive(root, first) or [], effective_scope, verified["event_id"]
         )
         if (
             event is None
             or signature(event) != verified["event"]
-            or line_quotes(event).get("pinnacle", {}).get(market) != quote
+            or line_quotes(
+                event,
+                home_aliases=cast(
+                    "Collection[str]", effective_scope.get("home_names", ())
+                ),
+                away_aliases=cast(
+                    "Collection[str]", effective_scope.get("away_names", ())
+                ),
+            )
+            .get("pinnacle", {})
+            .get(market)
+            != quote
         ):
             return None
     return quote
@@ -713,13 +968,16 @@ def closing(
     ko = fixtures.kickoff_to_utc(kickoff)
     if row is None or ko is None or ko != fixtures.kickoff_to_utc(row["kickoff_utc"]):
         return None
-    signed = approval(conn, row, independent_names(conn))
+    names = independent_names(conn)
+    signed = approval(conn, row, names)
     if signed is None or (
         fid,
         "propline:pinnacle",
     ) in identity_exclusions.excluded_fixture_sources(conn):
         return None
-    return _last_group(conn, row, signed, ko, root=root)
+    return _last_group(
+        conn, row, signed, ko, root=root, current_scope=scope(row, names)
+    )
 
 
 def asof_triplet(
@@ -737,7 +995,8 @@ def asof_triplet(
     ko = fixtures.kickoff_to_utc(row["kickoff_utc"])
     if ko is None:
         return None
-    signed = approval(conn, row, independent_names(conn))
+    names = independent_names(conn)
+    signed = approval(conn, row, names)
     if signed is None or (
         fid,
         "propline:pinnacle",
@@ -755,6 +1014,7 @@ def asof_triplet(
         root=root,
         as_of=as_of_utc,
         max_age_seconds=max_age_seconds,
+        current_scope=scope(row, names),
     )
 
 
@@ -772,12 +1032,14 @@ def closing_line(
     ko = fixtures.kickoff_to_utc(kickoff)
     if row is None or ko is None or ko != fixtures.kickoff_to_utc(row["kickoff_utc"]):
         return None
-    signed = approval(conn, row, independent_names(conn))
+    names = independent_names(conn)
+    signed = approval(conn, row, names)
     if signed is None or (
         fid,
         "propline:pinnacle",
     ) in identity_exclusions.excluded_fixture_sources(conn):
         return None
+    cur_scope = scope(row, names)
     groups: dict[datetime, list[sqlite3.Row]] = {}
     for snap in conn.execute(
         """
@@ -814,7 +1076,7 @@ def closing_line(
     blocks = identity_exclusions.quote_blocks(conn, fid, "propline:pinnacle")
     if any(blocks.covers(r) for r in current):
         return None
-    return _certified_line(current, signed, market, root)
+    return _certified_line(current, signed, market, root, current_scope=cur_scope)
 
 
 def covered_at(
@@ -835,7 +1097,18 @@ def covered_at(
         if signed is None or ko is None:
             continue
         verified = stamp(signed["verified_at"])
-        if verified and verified <= cut and _last_group(conn, row, signed, ko, cut=cut):
+        if (
+            verified
+            and verified <= cut
+            and _last_group(
+                conn,
+                row,
+                signed,
+                ko,
+                cut=cut,
+                current_scope=scope(row, names),
+            )
+        ):
             covered.add(fid)
     return covered
 
@@ -883,6 +1156,7 @@ def _last_group(  # noqa: PLR0913
     cut: datetime | None = None,
     as_of: datetime | None = None,
     max_age_seconds: float | None = None,
+    current_scope: Mapping[str, Any] | None = None,
 ) -> tuple[float, float, float] | None:
     fid = int(row["id"])
     groups: dict[datetime, list[sqlite3.Row]] = {}
@@ -916,4 +1190,4 @@ def _last_group(  # noqa: PLR0913
     blocks = identity_exclusions.quote_blocks(conn, fid, "propline:pinnacle")
     if any(blocks.covers(r) for r in current):
         return None
-    return _certified_triplet(current, signed, root)
+    return _certified_triplet(current, signed, root, current_scope=current_scope)
