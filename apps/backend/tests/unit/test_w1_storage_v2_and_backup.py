@@ -1054,6 +1054,11 @@ def _seed_minimal_v1_layout(
 def test_connect_and_migrate_v2_honor_configured_corpus_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(
+        storage_backup.shutil,
+        "disk_usage",
+        lambda _p: _FakeDiskUsage(10**12, 0, 10**12),
+    )
     state_root = tmp_path / "state"
     external_lake = tmp_path / "external-lake"
     backup_dir = tmp_path / "backups"

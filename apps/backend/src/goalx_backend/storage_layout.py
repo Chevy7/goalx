@@ -46,6 +46,7 @@ _DB_FILENAMES: Final[dict[StorageDomain, str]] = {
     "reference": "reference.sqlite",
     "catalog": "catalog.sqlite",
 }
+_DEFAULT_STATE_ROOT: Final[Path] = Path("data")
 _SQLITE_LOCK_TIMEOUT_SECONDS: Final[float] = 0.05
 _SQLITE_BUSY_TIMEOUT_MS: Final[int] = 15_000
 
@@ -183,7 +184,10 @@ def infer_domain_layout(
 def _probe_flock_held(path: Path) -> bool:
     if not path.is_file():
         return False
-    fd = os.open(path, os.O_RDONLY)
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return False
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -326,9 +330,22 @@ class StorageLayout:
 
     @classmethod
     def from_settings(cls, settings: Settings) -> StorageLayout:
-        """Build a ``StorageLayout`` from application settings."""
+        """
+        Build a ``StorageLayout`` from application settings.
+
+        When ``state_root`` remains at its default value (``Path("data")``) and
+        ``db_path`` or ``research_db_path`` already points at a canonical v2
+        five-domain DB file, adopt the inferred five-domain root.
+        """
+        state_root = settings.state_root
+        if state_root == _DEFAULT_STATE_ROOT:
+            inferred = infer_domain_layout(settings.db_path) or infer_domain_layout(
+                settings.research_db_path
+            )
+            if inferred is not None:
+                state_root = inferred[1].state_root
         return cls(
-            state_root=settings.state_root,
+            state_root=state_root,
             lake_root=settings.corpus_root,
             backup_dir=settings.backup_dir,
             observations_dir=settings.observations_dir,

@@ -19,7 +19,7 @@ from pathlib import Path
 
 from pyrate_limiter import InMemoryBucket, Rate, RateItem, SlidingWindowLog
 
-from goalx_backend.storage_layout import _probe_flock_held
+from goalx_backend.storage_layout import StorageLayout, _probe_flock_held
 
 #: 源T 全局请求优先级：数值越小越优先。
 PRIORITY_LIVE = 0
@@ -85,6 +85,7 @@ class SlidingWindowLimiter:
         with self._lock:
             now_ms = int(self._clock() * 1000.0)
             bucket = self._bucket_for(spec)
+            bucket.leak(now_ms)
             item = RateItem(name="default", timestamp=now_ms, weight=1)
             allowed = bool(bucket.put(item))
             if allowed:
@@ -92,6 +93,14 @@ class SlidingWindowLimiter:
             wait_ms = bucket.waiting(item)
             ms = int(wait_ms) if isinstance(wait_ms, int) else 5
             return False, max(float(ms) / 1000.0, 0.005)
+
+    def retained_items(self, spec: RateSpec | None = None) -> int:
+        """Return currently retained window item count (for ``spec`` or all buckets)."""
+        with self._lock:
+            if spec is not None:
+                bucket = self._buckets.get((spec.limit, spec.interval_ms))
+                return bucket.count() if bucket is not None else 0
+            return sum(bucket.count() for bucket in self._buckets.values())
 
     def hit(self, spec: RateSpec) -> bool:
         """Backward-compatible single-shot check returning ``True`` if allowed."""
@@ -233,14 +242,28 @@ def mark_serve_lock_held(held: bool = True) -> None:
         _THIS_PROCESS_HOLDS_SERVE_LOCK = held
 
 
+_REPO_SERVE_LOCK_PATH = Path(__file__).resolve().parents[4] / ".scratch" / "serve.lock"
+
+
 def _default_serve_lock_candidates() -> tuple[Path, ...]:
     from goalx_backend.config import get_settings  # noqa: PLC0415
 
     settings = get_settings()
-    return (
+    layout = StorageLayout.from_settings(settings)
+    raw_candidates = (
+        layout.runtime_dir / "serve.lock",
         settings.state_root / "runtime" / "serve.lock",
+        _REPO_SERVE_LOCK_PATH,
         Path(".scratch") / "serve.lock",
     )
+    seen: set[Path] = set()
+    deduped: list[Path] = []
+    for candidate in raw_candidates:
+        resolved = candidate.expanduser().resolve(strict=False)
+        if resolved not in seen:
+            seen.add(resolved)
+            deduped.append(candidate)
+    return tuple(deduped)
 
 
 def _external_serve_lock_active(lock_paths: Sequence[Path] | None = None) -> bool:
