@@ -2252,6 +2252,10 @@ export interface components {
             away_team?: string | null;
             /** Competition */
             competition?: string | null;
+            /** Business Date */
+            business_date?: string | null;
+            /** Kickoff Utc */
+            kickoff_utc?: string | null;
         };
         /**
          * BetMode
@@ -2319,6 +2323,12 @@ export interface components {
             legs: components["schemas"]["BetLegView"][];
             review?: components["schemas"]["BetReviewView"] | null;
             ev_snapshot?: components["schemas"]["BetEvSnapshotView"] | null;
+            /** Conservative Prob */
+            conservative_prob?: number | null;
+            /** Walk Away Floor */
+            walk_away_floor?: number | null;
+            /** Tax Group */
+            tax_group?: string | null;
             /** Price Source */
             price_source?: string | null;
             /** Edge Source */

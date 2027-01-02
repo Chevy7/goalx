@@ -23,12 +23,23 @@ export function AskAnalystPanel({ fixtureId, intels }: { fixtureId: number; inte
 	const [streaming, setStreaming] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const abortRef = useRef<AbortController | null>(null);
+	const prevFixtureIdRef = useRef(fixtureId);
 
 	useEffect(() => {
+		if (prevFixtureIdRef.current !== fixtureId) {
+			prevFixtureIdRef.current = fixtureId;
+			abortRef.current?.abort();
+			abortRef.current = null;
+			setMessages([]);
+			setInput("");
+			setStreaming(false);
+			setError(null);
+		}
 		return () => {
 			abortRef.current?.abort();
+			abortRef.current = null;
 		};
-	}, []);
+	}, [fixtureId]);
 
 	const intelsAsOf = (moment?: number): IntelItem[] => {
 		if (moment === undefined) return [];
@@ -58,6 +69,7 @@ export function AskAnalystPanel({ fixtureId, intels }: { fixtureId: number; inte
 				question: text,
 				signal: controller.signal,
 				onDelta: (delta) => {
+					if (controller.signal.aborted) return;
 					setMessages((prev) => prev.map((m) => (m.id === assistantId ? { ...m, text: m.text + delta } : m)));
 				},
 			});
@@ -66,8 +78,10 @@ export function AskAnalystPanel({ fixtureId, intels }: { fixtureId: number; inte
 				setError(err instanceof Error ? err.message : "追问失败");
 			}
 		} finally {
-			if (abortRef.current === controller) abortRef.current = null;
-			setStreaming(false);
+			if (abortRef.current === controller) {
+				abortRef.current = null;
+				setStreaming(false);
+			}
 		}
 	}
 

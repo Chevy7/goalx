@@ -14,6 +14,57 @@ test("parseSseBuffer handles split chunks and skips malformed data", () => {
 	expect(second.rest).toBe("");
 });
 
+test("parseSseBuffer handles CRLF frame delimiters even when split mid-delimiter across chunks", () => {
+	const chunk1 = 'event: message\r\ndata: {"type":"delta","delta":"首段CRLF"}\r\n\r';
+	const step1 = parseSseBuffer(chunk1);
+	expect(step1.frames).toEqual([]);
+
+	const chunk2 = '\ndata: {"type":"delta","delta":"次段CRLF"}\r';
+	const step2 = parseSseBuffer(`${step1.rest}${chunk2}`);
+	expect(step2.frames).toEqual([{ type: "delta", delta: "首段CRLF" }]);
+
+	const chunk3 = '\n\r\ndata: {"type":"done","model":"glm-5"}\r\n\r\n';
+	const step3 = parseSseBuffer(`${step2.rest}${chunk3}`);
+	expect(step3.frames).toEqual([
+		{ type: "delta", delta: "次段CRLF" },
+		{ type: "done", model: "glm-5" },
+	]);
+	expect(step3.rest).toBe("");
+});
+
+test("streamAskAnalyst cancels cleanly on AbortSignal abort without leaking late deltas", async () => {
+	const encoder = new TextEncoder();
+	let streamCtrl: ReadableStreamDefaultController<Uint8Array> | null = null;
+	const body = new ReadableStream<Uint8Array>({
+		start(controller) {
+			streamCtrl = controller;
+			controller.enqueue(encoder.encode('data: {"type":"delta","delta":"前段"}\r\n\r\n'));
+		},
+	});
+	vi.stubGlobal(
+		"fetch",
+		vi.fn(() => Promise.resolve(new Response(body, { headers: { "content-type": "text/event-stream" } }))),
+	);
+	const abortController = new AbortController();
+	const received: string[] = [];
+	const promise = streamAskAnalyst({
+		fixtureId: 101,
+		question: "切场测试",
+		signal: abortController.signal,
+		onDelta: (delta) => {
+			received.push(delta);
+			abortController.abort();
+			try {
+				streamCtrl?.enqueue(encoder.encode('data: {"type":"delta","delta":"已中止残片"}\r\n\r\n'));
+			} catch {
+				// Stream may already be cancelled once reader.cancel() fires.
+			}
+		},
+	});
+	await expect(promise).resolves.toBeUndefined();
+	expect(received).toEqual(["前段"]);
+});
+
 test("streamAskAnalyst streams delta and done frames", async () => {
 	const encoder = new TextEncoder();
 	const body = new ReadableStream<Uint8Array>({

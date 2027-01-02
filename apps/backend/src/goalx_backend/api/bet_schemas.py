@@ -153,6 +153,8 @@ class BetLegView(BaseModel):
     home_team: str | None = None
     away_team: str | None = None
     competition: str | None = None
+    business_date: str | None = None
+    kickoff_utc: str | None = None
 
 
 class BetEvSnapshotView(BaseModel):
@@ -225,6 +227,9 @@ class BetView(BaseModel):
     legs: list[BetLegView]
     review: BetReviewView | None = None
     ev_snapshot: BetEvSnapshotView | None = None
+    conservative_prob: float | None = None
+    walk_away_floor: float | None = None
+    tax_group: str | None = None
     # 价格来源三分类(票 04 裁决② 面板可见维度): system_paper/
     # live_backfill/manual_research;历史注 null
     price_source: str | None = None

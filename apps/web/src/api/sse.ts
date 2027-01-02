@@ -8,13 +8,13 @@ export type AskSseFrame =
 
 /** Parse complete SSE frames from a buffered chunk, returning parsed frames and remainder. */
 export function parseSseBuffer(buffer: string): { frames: AskSseFrame[]; rest: string } {
-	const blocks = buffer.split("\n\n");
+	const blocks = buffer.split(/\r?\n\r?\n/);
 	const rest = blocks.pop() ?? "";
 	const frames: AskSseFrame[] = [];
 	for (const block of blocks) {
-		for (const line of block.split("\n")) {
-			if (!line.startsWith("data: ")) continue;
-			const raw = line.slice(6).trim();
+		for (const line of block.split(/\r?\n/)) {
+			if (!line.startsWith("data:")) continue;
+			const raw = (line.startsWith("data: ") ? line.slice(6) : line.slice(5)).trim();
 			if (!raw) continue;
 			try {
 				const parsed = JSON.parse(raw) as AskSseFrame;
@@ -76,14 +76,25 @@ export async function streamAskAnalyst({
 	const reader = response.body.getReader();
 	const decoder = new TextDecoder();
 	let buffer = "";
+	const onAbort = () => {
+		void reader.cancel().catch(() => undefined);
+	};
+	if (signal?.aborted) {
+		onAbort();
+		return;
+	}
+	signal?.addEventListener("abort", onAbort, { once: true });
 	try {
 		for (;;) {
+			if (signal?.aborted) return;
 			const { done, value } = await reader.read();
+			if (signal?.aborted) return;
 			if (done) break;
 			buffer += decoder.decode(value, { stream: true });
 			const { frames, rest } = parseSseBuffer(buffer);
 			buffer = rest;
 			for (const frame of frames) {
+				if (signal?.aborted) return;
 				if (frame.type === "delta") {
 					onDelta(frame.delta);
 				} else if (frame.type === "error") {
@@ -93,15 +104,20 @@ export async function streamAskAnalyst({
 				}
 			}
 		}
-		if (buffer.trim()) {
+		if (!signal?.aborted && buffer.trim()) {
 			const { frames } = parseSseBuffer(`${buffer}\n\n`);
 			for (const frame of frames) {
+				if (signal?.aborted) return;
 				if (frame.type === "delta") onDelta(frame.delta);
 				else if (frame.type === "error") throw new Error(frame.message || "追问失败");
 				else if (frame.type === "done") onDone?.(frame);
 			}
 		}
+	} catch (err) {
+		if (signal?.aborted) return;
+		throw err;
 	} finally {
+		signal?.removeEventListener("abort", onAbort);
 		void reader.cancel().catch(() => undefined);
 	}
 }

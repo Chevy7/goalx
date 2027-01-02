@@ -780,6 +780,7 @@ def list_bets(
 'quote_source', l.quote_source,
 'quote_observed_at', l.quote_observed_at,
 'valuation_id',json_extract(l.meta,'$.valuation_id'),
+'valuation_receipt',json_extract(l.meta,'$.valuation_receipt'),
 'recheck_price',json_extract(l.meta,'$.recheck_price'),
 'goal_line', json_extract(l.meta, '$.goal_line')))
 FROM
@@ -819,6 +820,7 @@ def get_bet(conn: sqlite3.Connection, bet_id: int) -> sqlite3.Row | None:
 'quote_source', l.quote_source,
 'quote_observed_at', l.quote_observed_at,
 'valuation_id',json_extract(l.meta,'$.valuation_id'),
+'valuation_receipt',json_extract(l.meta,'$.valuation_receipt'),
 'recheck_price',json_extract(l.meta,'$.recheck_price'),
 'goal_line', json_extract(l.meta,
             '$.goal_line')))

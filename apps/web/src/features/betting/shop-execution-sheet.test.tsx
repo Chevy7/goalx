@@ -1,7 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import type { Bet } from "../../api/types";
+import { mockEvaluateTaxCliff } from "../../mocks/handlers";
+import { server } from "../../mocks/server";
 import { ShopExecutionSheet } from "./shop-execution-sheet";
 
 const SAMPLE_BET: Bet = {
@@ -36,6 +39,9 @@ const SAMPLE_BET: Bet = {
 	],
 	review: null,
 	ev_snapshot: { prob_model: 0.27, prob_consensus: 0.27, ev_model: 0.0846, ev_consensus: 0.0846 },
+	conservative_prob: 0.27,
+	walk_away_floor: 3.71,
+	tax_group: "2026-12-26",
 	price_source: null,
 	edge_source: null,
 	clv: null,
@@ -93,12 +99,145 @@ describe("ShopExecutionSheet", () => {
 		});
 	});
 
-	it("shows honest missing-snapshot message when ev_snapshot is absent", async () => {
-		renderSheet({ ...SAMPLE_BET, id: 902, mode: "paper", ev_snapshot: null });
+	it("shows honest missing-snapshot message when conservative_prob is absent even if legacy ev_snapshot exists", async () => {
+		renderSheet({
+			...SAMPLE_BET,
+			id: 902,
+			mode: "paper",
+			conservative_prob: null,
+			walk_away_floor: null,
+			ev_snapshot: { prob_model: 0.45, prob_consensus: 0.44, ev_model: 0.08, ev_consensus: 0.056 },
+		});
 		await waitFor(() => {
 			expect(screen.getByTestId("walk-away-floor-value")).toHaveTextContent("缺概率快照");
 		});
 		expect(screen.getByTestId("shop-printed-stake")).toBeDisabled();
+	});
+
+	it("Ex-H5.1: shows @2.50 floor for non-HAD live bet, isolates tax_group from unrelated open bets, and persists walk_away_floor", async () => {
+		const cliffRequests: Array<Record<string, unknown>> = [];
+		let capturedReceipt: Record<string, unknown> | null = null;
+		server.use(
+			http.get("*/api/v1/bets/tax-group-exposure", () =>
+				HttpResponse.json({
+					tax_free_threshold: 10000,
+					open_tax_group_exposure: { "2027-01-02": 9600 },
+					groups: [
+						{
+							tax_group: "2027-01-02",
+							open_bets_n: 1,
+							conservative_gross_prize: 9600,
+							remaining_tax_free_headroom: 400,
+						},
+					],
+					open_bets: [
+						{
+							bet_id: 777,
+							tax_group: "2027-01-02",
+							stake: 4800,
+							gross_prize: 9600,
+							legs: [{ fixture_id: 99, market_code: "had", selection_code: "h", goal_line: null }],
+						},
+					],
+				}),
+			),
+			http.post("*/api/v1/tax-cliff/evaluate", async ({ request }) => {
+				const body = (await request.json()) as Parameters<typeof mockEvaluateTaxCliff>[0];
+				cliffRequests.push(body as unknown as Record<string, unknown>);
+				return HttpResponse.json(mockEvaluateTaxCliff(body));
+			}),
+			http.post("*/api/v1/bets/:betId/execution-receipt", async ({ params, request }) => {
+				const body = (await request.json()) as Record<string, unknown>;
+				capturedReceipt = body;
+				return HttpResponse.json(
+					{
+						id: 55,
+						bet_id: Number(params["betId"]),
+						slip_id: null,
+						outcome: "aborted_below_floor",
+						decision_joint_odds: 2.65,
+						walk_away_floor: (body["walk_away_floor"] as number | null) ?? null,
+						terminal_odds: Number(body["terminal_odds"]),
+						slippage_odds: -0.25,
+						slippage_ev_delta: null,
+						printed_stake: null,
+						printed_at: "2027-01-03T11:00:00Z",
+						bankroll_delta: 0,
+						expected_payout: null,
+						note: null,
+						recorded_at: "2027-01-03T11:00:01Z",
+					},
+					{ status: 201 },
+				);
+			}),
+		);
+
+		const crsLiveBet: Bet = {
+			id: 950,
+			slip_id: null,
+			mode: "live",
+			market_kind: "fixed",
+			purchased: false,
+			decision_stage: "draft",
+			stake: 400,
+			actual_stake: null,
+			strategy_version: "v401-t05",
+			placed_at: null,
+			locked_at: null,
+			created_at: "2027-01-03T10:00:00Z",
+			status: "open",
+			payout: null,
+			profit: null,
+			settled_at: null,
+			legs: [
+				{
+					fixture_id: 308,
+					market_code: "crs",
+					selection_code: "2:1",
+					locked_odds: 2.65,
+					match_code: "周日008",
+					business_date: "2027-01-03",
+					kickoff_utc: "2027-01-03T13:00:00Z",
+					home_team: "利物浦",
+					away_team: "热刺",
+				},
+			],
+			review: null,
+			ev_snapshot: null,
+			conservative_prob: 0.4,
+			walk_away_floor: 2.5,
+			price_source: "live_backfill",
+			edge_source: null,
+			clv: null,
+			client_request_id: null,
+			execution_receipt: null,
+		};
+
+		const onRecorded = vi.fn();
+		renderSheet(crsLiveBet, onRecorded);
+
+		await waitFor(() => {
+			expect(screen.getByTestId("walk-away-floor-value")).toHaveTextContent("≥ 2.50");
+		});
+		expect(cliffRequests.length).toBeGreaterThan(0);
+		expect(cliffRequests[cliffRequests.length - 1]).toMatchObject({
+			same_group_existing_prize: 0,
+			conservative_prob: 0.4,
+		});
+
+		fireEvent.change(screen.getByTestId("shop-terminal-odds"), { target: { value: "2.40" } });
+		expect(screen.getByTestId("shop-floor-verdict")).toHaveAttribute("data-below-floor", "true");
+		expect(screen.getByTestId("shop-floor-verdict")).toHaveTextContent("跌破正边际红线");
+
+		fireEvent.click(screen.getByTestId("shop-abort-below-floor"));
+		await waitFor(() => {
+			expect(onRecorded).toHaveBeenCalledWith(expect.stringContaining("跌破红线弃单"));
+		});
+		expect(capturedReceipt).toMatchObject({
+			outcome: "aborted_below_floor",
+			terminal_odds: 2.4,
+			walk_away_floor: 2.5,
+		});
 	});
 
 	it("validates odd stake and surfaces server 409 conflict cleanly", async () => {

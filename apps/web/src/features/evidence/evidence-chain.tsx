@@ -172,7 +172,7 @@ function ChainBody({ data }: { data: FixtureEvidence }) {
 					盲评入口 → 双周匿名二选一（复核页）
 				</Link>
 			</p>
-			{askOpen ? <AskAnalystPanel fixtureId={data.fixture_id} intels={intels} /> : null}
+			{askOpen ? <AskAnalystPanel key={data.fixture_id} fixtureId={data.fixture_id} intels={intels} /> : null}
 		</>
 	);
 }
