@@ -973,6 +973,8 @@ def _solve_kernel_for_fixture(  # noqa: PLR0913
         ).get(sid)
     if inputs is None:
         return None
+    detail = fx_store.fixture_detail(conn, fixture_id)
+    league = str(detail["competition_name"] or "") if detail is not None else None
     return solve_pricing_kernel(
         build_market_bundle(
             str(fixture_id),
@@ -981,6 +983,7 @@ def _solve_kernel_for_fixture(  # noqa: PLR0913
             salestop_utc=salestop_utc,
             competition_tier=competition_tier,
             kickoff_utc=ko_utc,
+            league=league,
         ),
         allow_soft_fallback=True,
     )

@@ -77,8 +77,22 @@ def build_market_bundle(  # noqa: PLR0913 - explicit market bundle metadata
         tau_hint = sum(q.line for q in inputs.quotes_ou) / len(inputs.quotes_ou)
     else:
         tau_hint = 2.65
+    decision_utc = (
+        decision_clock.astimezone(UTC)
+        if decision_clock.tzinfo is not None
+        else decision_clock
+    )
+    prior_cutoff = (
+        min(decision_utc, salestop_utc.astimezone(UTC))
+        if (
+            salestop_utc is not None
+            and decision_utc.tzinfo is not None
+            and salestop_utc.tzinfo is not None
+        )
+        else decision_utc
+    )
     effective_league, rho_prior, kappa_prior = priors_mod.resolve_priors(
-        league, tau_hint, cutoff=decision_clock
+        league, tau_hint, cutoff=prior_cutoff
     )
     return MarketQuotesBundle(
         fixture_key=fixture_key,
@@ -633,6 +647,7 @@ def _solve(
             decision_clock=cut,
             competition_tier=face.tier,
             kickoff_utc=face.listing.kickoff,
+            league=face.competition,
         )
     )
 
