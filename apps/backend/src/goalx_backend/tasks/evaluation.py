@@ -156,12 +156,23 @@ def forecast_daily(business_date: str | None = None) -> dict[str, int]:
 
 
 def _freeze_canonical_at_anchor(
-    conn: sqlite3.Connection, *, cutoff_at: str
+    conn: sqlite3.Connection,
+    *,
+    cutoff_at: str,
+    settings: Settings | None = None,
 ) -> dict[str, int]:
     """Freeze pre-SaleStop ``PricingKernel`` canonical valuations at an anchor beat."""
     cut_dt = datetime.fromisoformat(cutoff_at.replace("Z", "+00:00"))
     if cut_dt.tzinfo is None:
         cut_dt = cut_dt.replace(tzinfo=UTC)
+    active_settings = (
+        settings if settings is not None else pkg_attr("get_settings", get_settings)()
+    )
+    cal_tag = calibrated.active_calibration_version_tag(
+        active_settings.calibration_artifact_path,
+        expected_model=calibrated.MODEL,
+    )
+    stamped_model_version = f"{calibrated.MODEL}@{cal_tag}"
     book = decision.read_book(conn, cut_dt)
     seen: set[int] = set()
     snapshots: list[CanonicalSnapshot] = []
@@ -179,7 +190,7 @@ def _freeze_canonical_at_anchor(
             CanonicalSnapshot(
                 fixture_id=fid,
                 matrix=ref.kernel.matrix,
-                model_version=calibrated.MODEL,
+                model_version=stamped_model_version,
                 ht_source=ref.kernel.ht_source,
                 effective_salestop_utc=stop,
             )
@@ -234,7 +245,9 @@ def baseline_freeze() -> dict[str, int]:
                 duck_con=duck_con,
                 silver_built_at=silver_built_at,
             )
-            canonical_stats = _freeze_canonical_at_anchor(conn, cutoff_at=cutoff)
+            canonical_stats = _freeze_canonical_at_anchor(
+                conn, cutoff_at=cutoff, settings=settings
+            )
         finally:
             if duck_con is not None:
                 duck_con.close()
@@ -687,7 +700,7 @@ def h8_drift_weekly(
                 return [], [], [], {"n_win": 0, "n_base": 0, "bronze_error": 1}
 
         jc_face = _jc_face
-    conn = pkg_attr("connect", connect)(resolved.db_path)
+    conn = pkg_attr("connect", connect)(resolved.db_path, writable_peers=True)
     try:
         migrate(conn)
         # 桥连接活到 compute 结束（anchor-sentinel F1 先例：提前 close=
@@ -763,7 +776,7 @@ def lottery_ann_weekly(
             bronze_error = True
     else:
         bronze_error = False
-    conn = pkg_attr("connect", connect)(resolved.db_path)
+    conn = pkg_attr("connect", connect)(resolved.db_path, writable_peers=True)
     try:
         migrate(conn)
         overround = jc_overround.compute_overround_week(
