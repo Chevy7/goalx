@@ -859,12 +859,16 @@ def test_read_book_fail_closed_and_certified_with_loaded_artifact(
     assert e_ok.value.sigma_p >= 0.015
 
     # 4. Insufficient top parent bucket -> Unpriced("insufficient_calibration_support")
-    # Put an entry on ttg (if present on official menu)
-    ttg_keys = [k for k in book_ok if k[1] == "ttg"]
-    if ttg_keys:
-        e_ttg = book_ok[ttg_keys[0]]
-        assert isinstance(e_ttg.value, Unpriced)
-        assert "insufficient_calibration_support" in e_ttg.value.reasons
+    # Filter identifiable ttg selection so PYTHONHASHSEED order never picks '1'.
+    ttg_keys = [
+        k
+        for k in sorted(book_ok)
+        if k[1] == "ttg" and ref_kernel.verdict("ttg", k[2], None).identifiable
+    ]
+    assert ttg_keys
+    e_ttg = book_ok[ttg_keys[0]]
+    assert isinstance(e_ttg.value, Unpriced)
+    assert "insufficient_calibration_support" in e_ttg.value.reasons
 
 
 @pytest.mark.usefixtures("official_page")

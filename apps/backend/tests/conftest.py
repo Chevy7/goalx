@@ -34,6 +34,7 @@ for _key, _sub in (
     ("GOALX_MODELS_DIR", "models"),
     ("GOALX_SHADOW_MODELS_DIR", "models-shadow"),
     ("GOALX_CORPUS_ROOT", "corpus"),
+    ("GOALX_REPO_SERVE_LOCK_PATH", "runtime/serve.lock"),
 ):
     # 硬赋值（同票 37 先例）：shell 已导出的同名 env 也钉死在隔离目录，
     # 不静默穿透到真实库/语料树

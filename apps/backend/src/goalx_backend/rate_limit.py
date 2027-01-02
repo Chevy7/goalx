@@ -255,11 +255,15 @@ def _default_serve_lock_candidates() -> tuple[Path, ...]:
         if settings.repo_serve_lock_path is not None
         else _REPO_SERVE_LOCK_PATH
     )
-    raw_candidates = (
+    raw_candidates: tuple[Path, ...] = (
         layout.runtime_dir / "serve.lock",
         settings.state_root / "runtime" / "serve.lock",
         repo_lock,
-        Path(".scratch") / "serve.lock",
+        *(
+            (Path(".scratch") / "serve.lock",)
+            if settings.repo_serve_lock_path is None
+            else ()
+        ),
     )
     seen: set[Path] = set()
     deduped: list[Path] = []

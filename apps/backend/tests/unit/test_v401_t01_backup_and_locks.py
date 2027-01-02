@@ -389,6 +389,7 @@ def test_serve_lock_detected_from_external_tmp_cwd_non_destructively(
         resolved_candidates = {
             p.resolve(strict=False) for p in rate_limit._default_serve_lock_candidates()
         }
+        assert Settings(_env_file=None).repo_serve_lock_path is None
     expected_repo_lock = (
         Path(rate_limit.__file__).resolve().parents[4] / ".scratch" / "serve.lock"
     ).resolve(strict=False)
@@ -396,7 +397,6 @@ def test_serve_lock_detected_from_external_tmp_cwd_non_destructively(
     assert runtime_lock.resolve(strict=False) in resolved_candidates
 
     # Typed Settings field check (Spec (b).1: zero raw os.environ in rate_limit.py):
-    assert Settings(_env_file=None).repo_serve_lock_path is None
     custom_lock = tmp_path / "typed_lock" / "serve.lock"
     with monkeypatch.context() as patch:
         patch.setenv("GOALX_REPO_SERVE_LOCK_PATH", str(custom_lock))
