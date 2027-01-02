@@ -67,20 +67,22 @@ def get_rho_prior(
     *,
     cutoff: datetime,
 ) -> RhoPrior | None:
-    """Return frozen pre-G3 ``RhoPrior`` matching ``(league, total_goals)``."""
+    """Return frozen pre-G3 ``RhoPrior`` schedule for ``(league, total_goals)``."""
     cut_utc = cutoff.astimezone(UTC) if cutoff.tzinfo is not None else cutoff
     if cut_utc.tzinfo is None or cut_utc < DEFAULT_PRIOR_AVAILABLE_AT:
         return None
     key = (league or "").strip() or "default"
-    idx, lo, hi = _band_index(total_goals)
+    idx, _, _ = _band_index(total_goals)
     vals = _LEAGUE_RHO_PRIORS.get(key, _DEFAULT_RHO_PRIOR)
+    bands = tuple((lo, hi, vals[i]) for i, (lo, hi) in enumerate(TAU_BANDS))
     return RhoPrior(
         league=key,
-        min_total=lo,
-        max_total=hi,
+        min_total=TAU_BANDS[0][0],
+        max_total=TAU_BANDS[-1][1],
         rho=vals[idx],
         available_at=DEFAULT_PRIOR_AVAILABLE_AT,
         version=PRIOR_VERSION,
+        bands=bands,
     )
 
 
@@ -90,20 +92,22 @@ def get_kappa_prior(
     *,
     cutoff: datetime,
 ) -> KappaPrior | None:
-    """Return frozen pre-G3 ``KappaPrior`` matching ``(league, total_goals)``."""
+    """Return frozen pre-G3 ``KappaPrior`` schedule for ``(league, total_goals)``."""
     cut_utc = cutoff.astimezone(UTC) if cutoff.tzinfo is not None else cutoff
     if cut_utc.tzinfo is None or cut_utc < DEFAULT_PRIOR_AVAILABLE_AT:
         return None
     key = (league or "").strip() or "default"
-    idx, lo, hi = _band_index(total_goals)
+    idx, _, _ = _band_index(total_goals)
     vals = _LEAGUE_KAPPA_PRIORS.get(key, _DEFAULT_KAPPA_PRIOR)
+    bands = tuple((lo, hi, vals[i]) for i, (lo, hi) in enumerate(TAU_BANDS))
     return KappaPrior(
         league=key,
-        min_total=lo,
-        max_total=hi,
+        min_total=TAU_BANDS[0][0],
+        max_total=TAU_BANDS[-1][1],
         kappa=vals[idx],
         available_at=DEFAULT_PRIOR_AVAILABLE_AT,
         version=PRIOR_VERSION,
+        bands=bands,
     )
 
 

@@ -200,7 +200,7 @@ class FundamentalResidualInput:
 
 @dataclass(frozen=True)
 class RhoPrior:
-    """One frozen league x total-goals bin from the training period."""
+    """Frozen league x total-goals prior (single bin or piecewise band schedule)."""
 
     league: str
     min_total: float
@@ -208,6 +208,7 @@ class RhoPrior:
     rho: float
     available_at: datetime
     version: str
+    bands: tuple[tuple[float, float, float], ...] = ()
 
     def at(self, league: str | None, total: float, cut: datetime) -> float:
         """Fail closed if the artifact cannot be used for this fixture."""
@@ -216,16 +217,25 @@ class RhoPrior:
             or not self.league
             or self.league != league
             or _require_aware_utc(self.available_at, "prior.available_at") > cut
+            or not math.isfinite(total)
             or not self.min_total <= total < self.max_total
+            or not math.isfinite(self.rho)
             or not abs(self.rho) <= MAX_RHO
         ):
             raise ValueError("wrong league, time or total bin for rho prior")
-        return self.rho
+        if not self.bands:
+            return self.rho
+        for lo, hi, val in self.bands:
+            if lo <= total < hi:
+                if not math.isfinite(val) or not abs(val) <= MAX_RHO:
+                    raise ValueError("wrong league, time or total bin for rho prior")
+                return val
+        raise ValueError("wrong league, time or total bin for rho prior")
 
 
 @dataclass(frozen=True)
 class KappaPrior:
-    """One frozen league x total-goals bin for NB overdispersion from training."""
+    """Frozen league x total-goals NB overdispersion prior (single bin or schedule)."""
 
     league: str
     min_total: float
@@ -233,6 +243,7 @@ class KappaPrior:
     kappa: float
     available_at: datetime
     version: str
+    bands: tuple[tuple[float, float, float], ...] = ()
 
     def at(self, league: str | None, total: float, cut: datetime) -> float:
         """Fail closed if the artifact cannot be used for this fixture."""
@@ -241,12 +252,20 @@ class KappaPrior:
             or not self.league
             or self.league != league
             or _require_aware_utc(self.available_at, "kappa_prior.available_at") > cut
+            or not math.isfinite(total)
             or not self.min_total <= total < self.max_total
             or not math.isfinite(self.kappa)
             or not 0.0 <= self.kappa <= MAX_KAPPA
         ):
             raise ValueError("wrong league, time or total bin for kappa prior")
-        return self.kappa
+        if not self.bands:
+            return self.kappa
+        for lo, hi, val in self.bands:
+            if lo <= total < hi:
+                if not math.isfinite(val) or not 0.0 <= val <= MAX_KAPPA:
+                    raise ValueError("wrong league, time or total bin for kappa prior")
+                return val
+        raise ValueError("wrong league, time or total bin for kappa prior")
 
 
 @dataclass(frozen=True)
