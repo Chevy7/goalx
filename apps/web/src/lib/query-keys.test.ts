@@ -52,13 +52,59 @@ describe("query-keys 注册表（票 07）", () => {
 		expect(reviewQueueKey).toEqual(["review-queue"]);
 	});
 
-	it("stakeAdviceKey：输入对象整进键——null 与数值不共享缓存（禁用态独立成键）", () => {
+	it("stakeAdviceKey：输入对象整进键——null 与数值不共享缓存，且区分 tax_group / p_hat / sigma_p", () => {
 		expect(stakeAdviceKey({ mode: "paper", bankroll: 1000, ev: 0.02, odds: 1.85, cap: 0.05 })).toEqual([
 			"stake-advice",
 			{ mode: "paper", bankroll: 1000, ev: 0.02, odds: 1.85, cap: 0.05 },
 		]);
 		expect(stakeAdviceKey({ mode: "paper", bankroll: null, ev: null, odds: null, cap: 0.05 })).not.toEqual(
 			stakeAdviceKey({ mode: "paper", bankroll: 0, ev: 0, odds: 0, cap: 0.05 }),
+		);
+		expect(
+			stakeAdviceKey({
+				mode: "live",
+				bankroll: 100_000,
+				ev: 0.35,
+				odds: 5,
+				cap: 0.05,
+				tax_group: "2027-01-02",
+				p_hat: 0.3,
+				sigma_p: 0.02,
+			}),
+		).not.toEqual(
+			stakeAdviceKey({
+				mode: "live",
+				bankroll: 100_000,
+				ev: 0.35,
+				odds: 5,
+				cap: 0.05,
+				tax_group: "2027-01-03",
+				p_hat: 0.3,
+				sigma_p: 0.02,
+			}),
+		);
+		expect(
+			stakeAdviceKey({
+				mode: "live",
+				bankroll: 100_000,
+				ev: 0.35,
+				odds: 5,
+				cap: 0.05,
+				tax_group: "2027-01-02",
+				p_hat: 0.3,
+				sigma_p: 0.02,
+			}),
+		).not.toEqual(
+			stakeAdviceKey({
+				mode: "live",
+				bankroll: 100_000,
+				ev: 0.35,
+				odds: 5,
+				cap: 0.05,
+				tax_group: "2027-01-02",
+				p_hat: 0.3,
+				sigma_p: 0.06,
+			}),
 		);
 	});
 

@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import math
 from typing import Literal
 
-from pydantic import BaseModel, Field, ValidationInfo, field_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
 from goalx_backend.betting import ticket
 from goalx_backend.betting.bet_review import BetReviewView
 from goalx_backend.betting.bets import (
     ActualTerms,
 )
+from goalx_backend.betting.tax_cliff import OpenLiveTaxLegView
 from goalx_backend.data.selection import CanonicalSelectionValuation as Priced
 from goalx_backend.data.selection import LegRef
 from goalx_backend.markets import (
@@ -358,15 +360,40 @@ def _bet_conflict_schema() -> dict[str, object]:
 
 
 class StakeAdviceRequest(BaseModel):
-    """建议仓位输入（票 wb-06 / v4 Ex-C8）：串关由调用方传联合赔率/联合 EV。"""
+    """建议仓位输入（票 wb-06 / v4.0.1 Ex-H3）：串关传联合赔率/联合 EV。"""
 
     mode: BetMode
     bankroll: float = Field(ge=0)
-    ev: float
+    ev: float | None = None
     odds: float = Field(gt=1)
-    cap_fraction: float = Field(default=0.05, gt=0, le=0.05)
-    same_group_existing_prize: float = Field(default=0.0, ge=0)
-    shrinkage_factor: float = Field(default=1.0, gt=0, le=1.0)
+    cap_fraction: float | None = Field(default=None, gt=0, le=0.05)
+    same_group_existing_prize: float | None = Field(default=None, ge=0)
+    shrinkage_factor: float | None = Field(default=None, gt=0, le=1.0)
+    tax_group: str | None = Field(default=None, max_length=64)
+    p_hat: float | None = Field(default=None, gt=0.0, lt=1.0)
+    sigma_p: float | None = Field(default=None, ge=0.0, le=0.5)
+    legs: list[OpenLiveTaxLegView] | None = Field(default=None, max_length=8)
+
+    @model_validator(mode="after")
+    def _validate_probability_or_ev(self) -> StakeAdviceRequest:
+        if self.ev is None and self.p_hat is None:
+            raise ValueError("必须提供 ev 或 p_hat")
+        if self.sigma_p is not None and self.p_hat is None:
+            raise ValueError("提供 sigma_p 时须同时提供 p_hat")
+        for val in (self.bankroll, self.odds):
+            if not math.isfinite(val):
+                raise ValueError("数值字段须为有限数")
+        for opt_val in (
+            self.ev,
+            self.cap_fraction,
+            self.same_group_existing_prize,
+            self.shrinkage_factor,
+            self.p_hat,
+            self.sigma_p,
+        ):
+            if opt_val is not None and not math.isfinite(opt_val):
+                raise ValueError("数值字段须为有限数")
+        return self
 
 
 class BetCancelPayload(BaseModel):

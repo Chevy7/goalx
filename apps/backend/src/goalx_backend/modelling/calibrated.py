@@ -70,6 +70,10 @@ type CalibrationHealthStatus = Literal[
 ]
 
 DEFAULT_CALIBRATION_WARN_HOURS = 168.0
+#: Conservative calm-book micro-sigma baseline for legacy zero-baseline artifacts
+#: (sits just above SINGLE_ANCHOR_DISPERSION_PRIOR = 0.018 so calm 1-2 book fixtures
+#: suffer zero double-deduction while torn books always widen sigma_eff).
+DEFAULT_LEGACY_CALM_MICRO_SIGMA = 0.020
 
 
 @dataclass(frozen=True)
@@ -789,17 +793,18 @@ def estimate(
             ends.append(projection(grid, split, market, line)[code])
         variance += ((ends[1] - ends[0]) / 2) ** 2
     sigma_oof = max(math.sqrt(variance), cell.floor)
-    micro = (
+    kernel_micro = (
         kernel_micro_sigma
         if kernel_micro_sigma is not None
-        else (
-            math.hypot(kernel.cross_book_dispersion, kernel.fit_rmse)
-            if cell.baseline_micro_sigma > 0.0
-            else None
-        )
+        else math.hypot(kernel.cross_book_dispersion, kernel.fit_rmse)
     )
-    if micro is not None and math.isfinite(micro):
-        sigma = effective_sigma(sigma_oof, max(0.0, micro), cell.baseline_micro_sigma)
+    effective_baseline = (
+        cell.baseline_micro_sigma
+        if cell.baseline_micro_sigma > 0.0
+        else DEFAULT_LEGACY_CALM_MICRO_SIGMA
+    )
+    if math.isfinite(kernel_micro):
+        sigma = effective_sigma(sigma_oof, max(0.0, kernel_micro), effective_baseline)
     else:
         sigma = sigma_oof
     if not 0 < sigma <= _MAX_SIGMA:

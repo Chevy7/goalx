@@ -310,10 +310,10 @@ export interface paths {
         put?: never;
         /**
          * 建议仓位(只读): 纸面 flat / 真金 ¼Kelly + 免税硬帽截断
-         * @description 只读注额建议（票 wb-06 / v4 Ex-C8，不自动改单）。
+         * @description 只读注额建议（票 wb-06 / v4 Ex-C8 / v4.0.1 Ex-H3，不自动改单）。
          *
-         *     EV≤0 → ¥0；paper 一律 flat；live = ¼ fractional Kelly × 收缩系数 +
-         *     ``evaluate_tax_cliff`` 免税硬帽截断（感知同计税组在途潜在最高奖金）。
+         *     EV≤0 → ¥0；paper 一律 flat；live = ¼ fractional Kelly × Baker-McHale 收缩 +
+         *     ``evaluate_tax_cliff`` 免税硬帽截断（实时汇总同计税组在途真金潜在最高奖金）。
          */
         post: operations["stake_advice_api_v1_stake_advice_post"];
         delete?: never;
@@ -6677,31 +6677,30 @@ export interface components {
         };
         /**
          * StakeAdviceRequest
-         * @description 建议仓位输入（票 wb-06 / v4 Ex-C8）：串关由调用方传联合赔率/联合 EV。
+         * @description 建议仓位输入（票 wb-06 / v4.0.1 Ex-H3）：串关传联合赔率/联合 EV。
          */
         StakeAdviceRequest: {
             mode: components["schemas"]["BetMode"];
             /** Bankroll */
             bankroll: number;
             /** Ev */
-            ev: number;
+            ev?: number | null;
             /** Odds */
             odds: number;
-            /**
-             * Cap Fraction
-             * @default 0.05
-             */
-            cap_fraction: number;
-            /**
-             * Same Group Existing Prize
-             * @default 0
-             */
-            same_group_existing_prize: number;
-            /**
-             * Shrinkage Factor
-             * @default 1
-             */
-            shrinkage_factor: number;
+            /** Cap Fraction */
+            cap_fraction?: number | null;
+            /** Same Group Existing Prize */
+            same_group_existing_prize?: number | null;
+            /** Shrinkage Factor */
+            shrinkage_factor?: number | null;
+            /** Tax Group */
+            tax_group?: string | null;
+            /** P Hat */
+            p_hat?: number | null;
+            /** Sigma P */
+            sigma_p?: number | null;
+            /** Legs */
+            legs?: components["schemas"]["OpenLiveTaxLegView"][] | null;
         };
         /**
          * StakeSuggestion
@@ -6729,6 +6728,11 @@ export interface components {
              * @default 0
              */
             same_group_existing_prize: number;
+            /**
+             * Shrinkage Factor
+             * @default 1
+             */
+            shrinkage_factor: number;
             /** Reason */
             reason: string;
         };

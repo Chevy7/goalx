@@ -70,12 +70,15 @@ from goalx_backend.betting.tax_cliff import (
     TaxCliffEvaluation,
     TaxCliffRequest,
     TaxGroupExposureView,
+    TaxLegRef,
     build_tax_group_exposure_view,
+    compute_conditional_tax_group_prize,
     evaluate_tax_cliff,
 )
 from goalx_backend.config import Settings, get_settings
 from goalx_backend.data import corpus_duckdb, mapping
 from goalx_backend.data.quote_evidence import bind_quote_reads
+from goalx_backend.db import connect, table_exists
 from goalx_backend.errors import GoalxError
 from goalx_backend.models import (
     BetMode,
@@ -91,26 +94,75 @@ DbDep = Annotated[sqlite3.Connection, Depends(get_db)]
 LIST_LIMIT = 100
 
 
+def _normalize_tax_group(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    cleaned = raw.strip()
+    if cleaned.startswith("jingcai:"):
+        cleaned = cleaned.removeprefix("jingcai:").strip()
+    return cleaned or None
+
+
 @router.post(
     "/api/v1/stake-advice",
     summary="建议仓位(只读): 纸面 flat / 真金 ¼Kelly + 免税硬帽截断",
     response_model=StakeSuggestion,
 )
-def stake_advice(payload: StakeAdviceRequest) -> StakeSuggestion:
+def stake_advice(request: Request, payload: StakeAdviceRequest) -> StakeSuggestion:
     """
-    只读注额建议（票 wb-06 / v4 Ex-C8，不自动改单）。
+    只读注额建议（票 wb-06 / v4 Ex-C8 / v4.0.1 Ex-H3，不自动改单）。
 
-    EV≤0 → ¥0；paper 一律 flat；live = ¼ fractional Kelly × 收缩系数 +
-    ``evaluate_tax_cliff`` 免税硬帽截断（感知同计税组在途潜在最高奖金）。
+    EV≤0 → ¥0；paper 一律 flat；live = ¼ fractional Kelly × Baker-McHale 收缩 +
+    ``evaluate_tax_cliff`` 免税硬帽截断（实时汇总同计税组在途真金潜在最高奖金）。
     """
+    eff_existing = (
+        0.0
+        if payload.same_group_existing_prize is None
+        else payload.same_group_existing_prize
+    )
+    eff_cap = 0.05 if payload.cap_fraction is None else payload.cap_fraction
+    eff_shrink = 1.0 if payload.shrinkage_factor is None else payload.shrinkage_factor
+    norm_tg = _normalize_tax_group(payload.tax_group)
+    if payload.mode is BetMode.LIVE and norm_tg is not None:
+        settings: Settings = (
+            getattr(request.app.state, "settings", None) or get_settings()
+        )
+        if settings.db_path.is_file():
+            ro_conn = connect(settings.db_path, readonly=True)
+            try:
+                if table_exists(ro_conn, "bets"):
+                    open_bets = bt_store.open_live_fixed_bets_for_tax(ro_conn)
+                    draft_legs = (
+                        [
+                            TaxLegRef(
+                                fixture_id=lg.fixture_id,
+                                market_code=lg.market_code,
+                                selection_code=lg.selection_code,
+                                goal_line=lg.goal_line,
+                            )
+                            for lg in payload.legs
+                        ]
+                        if payload.legs
+                        else None
+                    )
+                    server_existing = compute_conditional_tax_group_prize(
+                        open_bets,
+                        target_tax_group=norm_tg,
+                        draft_legs=draft_legs,
+                    )
+                    eff_existing = max(eff_existing, server_existing)
+            finally:
+                ro_conn.close()
     return suggest_stake(
         payload.mode,
         payload.bankroll,
         payload.ev,
         payload.odds,
-        payload.cap_fraction,
-        same_group_existing_prize=payload.same_group_existing_prize,
-        shrinkage_factor=payload.shrinkage_factor,
+        eff_cap,
+        same_group_existing_prize=eff_existing,
+        shrinkage_factor=eff_shrink,
+        p_hat=payload.p_hat,
+        sigma_p=payload.sigma_p,
     )
 
 
