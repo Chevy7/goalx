@@ -1496,3 +1496,22 @@ def test_apply_resource_limits_disables_preserve_insertion_order(
         assert setting[0] is False
     finally:
         con.close()
+
+
+def test_build_gold_succeeds_when_v2_understat_table_dropped(built: Built) -> None:
+    """Schema v2 删 understat_matches 后 Gold 构建零行平稳退化。"""
+    store, settings, _report = built
+    conn = sqlite3.connect(settings.db_path)
+    try:
+        conn.execute("DROP TABLE understat_matches")
+        conn.commit()
+    finally:
+        conn.close()
+
+    report = _build_gold(store, settings, today=TODAY)
+    assert report.rows == 5
+    assert report.understat_paired == 0
+    assert report.understat_ambiguous == 0
+    assert report.understat_no_mapping == 0
+    assert report.understat_no_candidate == 0
+    assert report.face_inputs["understat_rows"] == 0

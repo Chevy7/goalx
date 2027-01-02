@@ -1292,18 +1292,20 @@ def _understat_pairing(
     与语料不一致）分列——两者都诚实留空，xg 回退源T 或 NULL 不硬凑。
     逐行溯源（match_id/源 team_id/路径）见 ``understat_pairing_ledger``。
     """
+    counts = {
+        "understat_paired": 0,
+        "understat_ambiguous": 0,
+        "understat_no_mapping": 0,
+        "understat_no_candidate": 0,
+    }
     if not under_rows:
-        return {}, {}
+        return {}, counts
     under_by_id = {id(h): xg for h, xg, _ in under_rows}
     matched = match_fixtures(
         fixture_rows, [h for h, _, _ in under_rows], policy=UNDERSTAT_PAIRING_POLICY
     )
-    counts = {
-        "understat_paired": len(matched.pairs),
-        "understat_ambiguous": len(matched.ambiguous),
-        "understat_no_mapping": 0,
-        "understat_no_candidate": 0,
-    }
+    counts["understat_paired"] = len(matched.pairs)
+    counts["understat_ambiguous"] = len(matched.ambiguous)
     for hist in matched.gaps:
         # 歧义桶已映射（候选来自映射）不重分类；缺口行按双侧是否已学得
         # 映射分列弃配原因
