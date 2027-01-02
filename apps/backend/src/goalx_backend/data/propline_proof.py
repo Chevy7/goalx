@@ -299,9 +299,25 @@ def _side_matches(outcome: dict[str, object], role: str) -> bool:
     return raw_side is None or raw_side == role
 
 
+def _coerce_team_candidates(
+    home_or_candidates: _TeamCandidateIndex | str,
+    away: str | None = None,
+) -> _TeamCandidateIndex | None:
+    if isinstance(home_or_candidates, _TeamCandidateIndex):
+        return home_or_candidates if away is None else None
+    if away is None:
+        return None
+    return _build_team_candidates(home_or_candidates, away)
+
+
 def _line_prices(  # noqa: PLR0911 逐项拒绝外部无效输入
-    market: dict[str, object], candidates: _TeamCandidateIndex
+    market: dict[str, object],
+    home_or_candidates: _TeamCandidateIndex | str,
+    away: str | None = None,
 ) -> dict[str, float] | None:
+    candidates = _coerce_team_candidates(home_or_candidates, away)
+    if candidates is None:
+        return None
     outcomes = items(market.get("outcomes"))
     if (
         len(outcomes) != _SIDE_COUNT
@@ -417,8 +433,13 @@ def _market_header_ok(market: dict[str, object]) -> bool:
 
 
 def _spreads_quote(  # noqa: PLR0911
-    market: dict[str, object], candidates: _TeamCandidateIndex
+    market: dict[str, object],
+    home_or_candidates: _TeamCandidateIndex | str,
+    away: str | None = None,
 ) -> LineQuote | None:
+    candidates = _coerce_team_candidates(home_or_candidates, away)
+    if candidates is None:
+        return None
     outcomes = items(market.get("outcomes"))
     if len(outcomes) != _TWO_WAY_COUNT or not _market_header_ok(market):
         return None

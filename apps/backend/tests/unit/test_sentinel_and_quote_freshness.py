@@ -975,30 +975,14 @@ def test_adjudication_queue_exempts_unruled_pending_source_horizon_league_day_em
         conn.close()
 
 
-def test_propline_outcome_role_variants_and_monotonic_alias_scope_approval(
-    db: sqlite3.Connection, tmp_path: Path
-) -> None:
+def test_propline_outcome_role_variants_and_derby_ambiguity_rejection() -> None:
     """
-    1. PropLine Pinnacle outcomes using affix/punctuation variants
-       (``Man.United`` <-> ``Manchester United``, ``Académico Viseu`` <->
-       ``Academico de Viseu``) or verified ``team_aliases`` (``Estoril Praia``
-       <-> ``Estoril``, ``Newcastle`` <-> ``Newcastle United``) must resolve
-       cleanly in both ``outcome_prices`` and ``line_quotes``, while rejecting
-       ambiguous city-only names (``Manchester`` in a Manchester derby),
-       unverified extra words (``Sabah Baku`` vs ``FC Sabah``), and wrong ``side``.
-    2. Adding a disjoint ``manual`` alias (e.g. ``Santa Clara Azores`` on an
-       already-bound ``Santa Clara`` club, or ``Estoril`` on ``Estoril Praia``)
-       must keep existing ``propline_verified_binds`` approvals & snapshots valid
-       and allow archive backfill + live ``store_events`` to certify quotes under
-       the expanded alias set, while removing/excluding a signed alias or
-       mutating ``kickoff_utc`` immediately invalidates approval.
+    PropLine Pinnacle outcomes using affix/punctuation variants
+    (``Man.United`` <-> ``Manchester United``, ``Académico Viseu`` <->
+    ``Academico de Viseu``) must resolve cleanly in ``outcome_prices`` and
+    ``line_quotes``, while rejecting ambiguous city-only names (``Manchester``
+    in a Manchester derby).
     """
-    import json
-
-    from goalx_backend.data import observations
-    from goalx_backend.data.ingest import propline
-
-    # Part A: Pure lexical affix/punctuation equivalence + anti-spoof rejections
     variant_event = {
         "id": 989500,
         "sport_key": "soccer_epl",
@@ -1091,13 +1075,50 @@ def test_propline_outcome_role_variants_and_monotonic_alias_scope_approval(
     }
     assert propline_proof.outcome_prices(derby_ambiguous) == {}
 
-    # Part B: Monotonic manual alias expansion preserves existing bind & unlocks
-    # short-name Pinnacle outcomes ("Estoril" on "Estoril Praia") + second fixture bind
+
+def _save_propline_obs(
+    db: sqlite3.Connection,
+    raw_root: Path,
+    *,
+    obs_at: str,
+    sport: str,
+    payload: list[dict[str, object]],
+) -> int:
+    import json
+
+    from goalx_backend.data import observations
+
+    sha, ref = observations.save_raw(raw_root, "propline", json.dumps(payload).encode())
+    cur = db.execute(
+        """
+        INSERT INTO quote_observations (
+            source, purpose, observed_at, created_at, parse_version, endpoint,
+            raw_sha256, raw_ref
+        ) VALUES ('propline', 'live', ?, ?, 'propline_h2h_v2', ?, ?, ?)
+        """,
+        (obs_at, obs_at, f"/sports/{sport}/odds", sha, ref),
+    )
+    oid = int(cur.lastrowid)
+    db.commit()
+    return oid
+
+
+def test_propline_monotonic_alias_scope_approval_and_collision_guard(
+    db: sqlite3.Connection, tmp_path: Path
+) -> None:
+    """
+    Adding a disjoint ``manual`` alias (e.g. ``Santa Clara Azores`` or ``Estoril``)
+    keeps existing ``propline_verified_binds`` approvals & snapshots valid across
+    archive backfill and live ``store_events``, while competing events on the same
+    raw page or removal of a signed alias immediately fail closed.
+    """
+    from goalx_backend.data.ingest import propline
+
+    sport = "soccer_portugal_primeira_liga"
     comp_id = fixtures.upsert_competition(db, "葡超")
     db.execute(
-        "UPDATE competitions SET odds_api_sport_key = 'soccer_portugal_primeira_liga'"
-        " WHERE id = ?",
-        (comp_id,),
+        "UPDATE competitions SET odds_api_sport_key = ? WHERE id = ?",
+        (sport, comp_id),
     )
     sporting_id = fixtures.upsert_team(db, "里斯本竞技")
     estoril_id = fixtures.upsert_team(db, "埃斯托里尔")
@@ -1116,9 +1137,9 @@ def test_propline_outcome_role_variants_and_monotonic_alias_scope_approval(
         ],
     )
 
-    ev1 = {
+    ev1: dict[str, object] = {
         "id": 1029441,
-        "sport_key": "soccer_portugal_primeira_liga",
+        "sport_key": sport,
         "commence_time": "2026-12-22T20:45:00Z",
         "home_team": "Sporting CP",
         "away_team": "Estoril Praia",
@@ -1154,9 +1175,9 @@ def test_propline_outcome_role_variants_and_monotonic_alias_scope_approval(
             }
         ],
     }
-    ev2 = {
+    ev2: dict[str, object] = {
         "id": 1098784,
-        "sport_key": "soccer_portugal_primeira_liga",
+        "sport_key": sport,
         "commence_time": "2026-12-27T15:30:00Z",
         "home_team": "Santa Clara Azores",
         "away_team": "Estoril Praia",
@@ -1192,56 +1213,39 @@ def test_propline_outcome_role_variants_and_monotonic_alias_scope_approval(
             }
         ],
     }
-    obs1_at = "2026-12-22T18:30:00+00:00"
-    obs2_at = "2026-12-27T14:30:00+00:00"
-    for obs_at, payload in ((obs1_at, [ev1]), (obs2_at, [ev2])):
-        sha, ref = observations.save_raw(
-            tmp_path, "propline", json.dumps(payload).encode()
-        )
-        db.execute(
-            """
-            INSERT INTO quote_observations (
-                source, purpose, observed_at, created_at, parse_version, endpoint,
-                raw_sha256, raw_ref
-            ) VALUES ('propline', 'live', ?, ?, 'propline_h2h_v2',
-                      '/sports/soccer_portugal_primeira_liga/odds', ?, ?)
-            """,
-            (obs_at, obs_at, sha, ref),
-        )
-    db.commit()
+    _save_propline_obs(
+        db, tmp_path, obs_at="2026-12-22T18:30:00+00:00", sport=sport, payload=[ev1]
+    )
+    _save_propline_obs(
+        db, tmp_path, obs_at="2026-12-27T14:30:00+00:00", sport=sport, payload=[ev2]
+    )
 
-    # Bind fid1 BEFORE adding "Estoril" alias
     v1 = propline.verify_event_pair(db, fid1, "1029441", raw_root=tmp_path)
     assert v1["passed"] is True
     propline.bind_verified(
         db,
         fid1,
         "1029441",
-        "soccer_portugal_primeira_liga",
+        sport,
         v1,
         raw_root=tmp_path,
         reviewer="chevy",
         reference="test-monotonic-1",
     )
 
-    # Monotonically add verified manual aliases "Estoril" and "Santa Clara Azores"
     db.executemany(
         "INSERT INTO team_aliases (team_id, source, alias) VALUES (?, 'manual', ?)",
-        [
-            (estoril_id, "Estoril"),
-            (santa_id, "Santa Clara Azores"),
-        ],
+        [(estoril_id, "Estoril"), (santa_id, "Santa Clara Azores")],
     )
     db.commit()
 
-    # fid1's prior approval must remain valid, AND fid2 can now be verified & bound!
     v2 = propline.verify_event_pair(db, fid2, "1098784", raw_root=tmp_path)
     assert v2["passed"] is True
     propline.bind_verified(
         db,
         fid2,
         "1098784",
-        "soccer_portugal_primeira_liga",
+        sport,
         v2,
         raw_root=tmp_path,
         reviewer="chevy",
@@ -1256,6 +1260,38 @@ def test_propline_outcome_role_variants_and_monotonic_alias_scope_approval(
     assert quote_evidence.propline_pinnacle_closing_triplet(
         db, fid2, ko2, raw_root=tmp_path
     ) == pytest.approx((2.2, 3.2, 3.4))
+
+    # Live store_events certifies replayed archive prices even when raw parse_events
+    # without DB aliases yielded books={}.
+    live_obs_at = "2026-12-22T19:00:00+00:00"
+    ev1_live = {**ev1, "last_update": "2026-12-22T18:55:00Z"}
+    live_oid = _save_propline_obs(
+        db, tmp_path, obs_at=live_obs_at, sport=sport, payload=[ev1_live]
+    )
+    raw_parsed = propline.parse_events(
+        sport, [ev1_live], observed_at=live_obs_at, observation_id=live_oid
+    )
+    assert raw_parsed[0].books == {}
+    assert propline.store_events(db, raw_parsed, raw_root=tmp_path).snapshots == 3
+
+    # Competing event on the same archived raw page unlocked by the added alias
+    # must fail closed via proof.unique(page, effective_scope, event_id).
+    ev1_competing = {**ev1_live, "id": 9999999, "away_team": "Estoril"}
+    collide_obs_at = "2026-12-22T19:15:00+00:00"
+    col_oid = _save_propline_obs(
+        db,
+        tmp_path,
+        obs_at=collide_obs_at,
+        sport=sport,
+        payload=[ev1_live, ev1_competing],
+    )
+    col_parsed = propline.parse_events(
+        sport,
+        [ev1_live, ev1_competing],
+        observed_at=collide_obs_at,
+        observation_id=col_oid,
+    )
+    assert propline.store_events(db, col_parsed, raw_root=tmp_path).snapshots == 0
 
     # Removing a signed alias ("Estoril Praia") MUST still invalidate fid1!
     db.execute(
