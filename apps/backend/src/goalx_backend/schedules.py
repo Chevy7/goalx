@@ -363,6 +363,7 @@ class EmbeddedScheduler:
         self._last_catchup_jobs: tuple[str, ...] = ()
         self._last_wakeup_jump_seconds: float | None = None
         self._running = False
+        self._stopping = False
         self._post_job_hook: Callable[[str], None] | None = None
 
     def set_post_job_hook(self, hook: Callable[[str], None] | None) -> None:
@@ -411,18 +412,71 @@ class EmbeddedScheduler:
             self._job_cond = asyncio.Condition()
         return self._job_cond
 
-    async def _wait_for_deps(self, job: ScheduledJob) -> None:
+    async def _wait_for_deps(self, job: ScheduledJob) -> bool:
+        if self._stopping:
+            return False
         if not job.catchup_after:
-            return
+            return True
         cond = self._get_job_cond()
         async with cond:
             while any(dep in self._active_jobs for dep in job.catchup_after):
+                if self._stopping:
+                    return False
                 logger.debug(
                     "scheduler deferring {} until deps finish: {}",
                     job.key,
                     sorted(set(job.catchup_after) & self._active_jobs),
                 )
                 await cond.wait()
+                if self._stopping:
+                    return False
+        return not self._stopping
+
+    async def _run_active_job(
+        self, job: ScheduledJob, *, missed_runs_delta: int
+    ) -> bool:
+        """Record start/finish watermarks around executing ``job``."""
+        started_at = self._now_fn().isoformat()
+        self._safe_record_start(job.key, started_at=started_at)
+        try:
+            if job.heavy and self._run_heavy_in_subprocess:
+                await self._executor.run_entrypoint_async(job.entrypoint)
+            else:
+                await asyncio.to_thread(job.func)
+        except asyncio.CancelledError:
+            self._safe_record_finish(
+                job.key,
+                status="cancelled",
+                finished_at=self._now_fn().isoformat(),
+                error="scheduler shutdown",
+                missed_runs_delta=missed_runs_delta,
+            )
+            raise
+        except Exception as exc:
+            finished_at = self._now_fn().isoformat()
+            logger.warning("scheduled job {} failed: {}", job.key, exc)
+            self._safe_record_finish(
+                job.key,
+                status="failed",
+                finished_at=finished_at,
+                error=f"{type(exc).__name__}: {exc}"[:400],
+                missed_runs_delta=missed_runs_delta,
+            )
+            return False
+        finished_at = self._now_fn().isoformat()
+        self._safe_record_finish(
+            job.key,
+            status="ok",
+            finished_at=finished_at,
+            error=None,
+            missed_runs_delta=missed_runs_delta,
+        )
+        if self._post_job_hook is not None:
+            try:
+                self._post_job_hook(job.key)
+            except Exception as exc:
+                logger.warning("post-job hook failed for {}: {}", job.key, exc)
+        return True
 
     async def execute_job(
         self,
@@ -431,64 +485,33 @@ class EmbeddedScheduler:
         missed_runs_delta: int = 0,
     ) -> bool:
         """Execute one job safely with DAG wait, overlap guard, and watermark."""
-        cond = self._get_job_cond()
-        await self._wait_for_deps(job)
-        if job.key in self._active_jobs:
-            logger.debug("scheduler skipping overlapping job: {}", job.key)
+        if self._stopping:
             return False
-        self._active_jobs.add(job.key)
+        cond = self._get_job_cond()
         task = asyncio.current_task()
         if task is not None:
             self._running_tasks.add(task)
+        added_active = False
         try:
-            started_at = self._now_fn().isoformat()
-            self._safe_record_start(job.key, started_at=started_at)
             try:
-                if job.heavy and self._run_heavy_in_subprocess:
-                    await self._executor.run_entrypoint_async(job.entrypoint)
-                else:
-                    await asyncio.to_thread(job.func)
+                deps_ready = await self._wait_for_deps(job)
             except asyncio.CancelledError:
-                self._safe_record_finish(
-                    job.key,
-                    status="cancelled",
-                    finished_at=self._now_fn().isoformat(),
-                    error="scheduler shutdown",
-                    missed_runs_delta=missed_runs_delta,
-                )
-                raise
-            except Exception as exc:
-                finished_at = self._now_fn().isoformat()
-                logger.warning("scheduled job {} failed: {}", job.key, exc)
-                self._safe_record_finish(
-                    job.key,
-                    status="failed",
-                    finished_at=finished_at,
-                    error=f"{type(exc).__name__}: {exc}"[:400],
-                    missed_runs_delta=missed_runs_delta,
-                )
                 return False
-            else:
-                finished_at = self._now_fn().isoformat()
-                self._safe_record_finish(
-                    job.key,
-                    status="ok",
-                    finished_at=finished_at,
-                    error=None,
-                    missed_runs_delta=missed_runs_delta,
-                )
-                if self._post_job_hook is not None:
-                    try:
-                        self._post_job_hook(job.key)
-                    except Exception as exc:
-                        logger.warning("post-job hook failed for {}: {}", job.key, exc)
-                return True
+            if not deps_ready or self._stopping:
+                return False
+            if job.key in self._active_jobs:
+                logger.debug("scheduler skipping overlapping job: {}", job.key)
+                return False
+            self._active_jobs.add(job.key)
+            added_active = True
+            return await self._run_active_job(job, missed_runs_delta=missed_runs_delta)
         finally:
-            self._active_jobs.discard(job.key)
             if task is not None:
                 self._running_tasks.discard(task)
-            async with cond:
-                cond.notify_all()
+            if added_active:
+                self._active_jobs.discard(job.key)
+                async with cond:
+                    cond.notify_all()
 
     async def run_catchup(self, *, lookback_hours: int = 24) -> list[str]:
         """Compare watermarks against recent cron fire times and run missed jobs."""
@@ -569,6 +592,7 @@ class EmbeddedScheduler:
         """Register all jobs, start AsyncIOScheduler, and schedule startup catch-up."""
         if self._running:
             return
+        self._stopping = False
         for job in self._jobs:
             tz = ZoneInfo(job.timezone)
             trigger = CronTrigger.from_crontab(job.cron, timezone=tz)
@@ -619,6 +643,7 @@ class EmbeddedScheduler:
 
     async def stop(self) -> None:
         """Gracefully stop scheduler, drain in-flight tasks, and close executor."""
+        self._stopping = True
         if self._running:
             self._scheduler.shutdown(wait=False)
             self._running = False

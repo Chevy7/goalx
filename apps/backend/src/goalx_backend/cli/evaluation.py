@@ -46,6 +46,7 @@ from goalx_backend.db import (
     connect,
     connect_research,
     migrate,
+    table_exists,
 )
 from goalx_backend.evaluation import backtest as bt
 from goalx_backend.evaluation import (
@@ -290,15 +291,23 @@ def _cmd_book_close_align(args: argparse.Namespace) -> None:
     全量重建；``--coverage-only`` 跳物化只出覆盖率账。报告 JSON 落 stdout。
     """
     settings = resolve_settings()
+    rconn = connect_research(args.db)
+    if not table_exists(rconn, "book_close_alignment"):
+        rconn.close()
+        raise SystemExit(
+            "book-close-align 已随五域 Schema v2 退役（旧表 book_close_alignment "
+            "已归档移除；收盘共识直接经银层/金层 DuckDB 视图读取）"
+        )
     bridge = corpus_duckdb.corpus_duckdb_path(settings.corpus_root)
     if not bridge.exists():
+        rconn.close()
         raise SystemExit(f"corpus.duckdb 不存在（先建桥）: {bridge}")
     try:
         duck_con = duckdb.connect(str(bridge), read_only=True)
     except duckdb.Error as exc:
+        rconn.close()
         raise SystemExit(f"corpus.duckdb 打不开（写方持锁等）: {exc}") from exc
     apply_resource_limits(duck_con, settings.corpus_root / "tmp")
-    rconn = connect_research(args.db)
     try:
         report: dict[str, object] = {}
         if not args.coverage_only:
@@ -542,7 +551,7 @@ def _cmd_edge_scan(
         raise FileNotFoundError(f"运行面库不存在: {resolved.db_path}")
     if args.mark:
         scanner, segment, status = (p.strip() for p in args.mark.split(","))
-        conn = connect(resolved.db_path)
+        conn = connect(resolved.db_path, writable_peers=True)
         try:
             migrate(conn)
             updated = edge_scan.mark_finding_status(
@@ -560,7 +569,7 @@ def _cmd_edge_scan(
         except (duckdb.Error, OSError) as exc:
             sys.stderr.write(f"corpus.duckdb 不可用（S4 drift 将记零）: {exc}\n")
     try:
-        conn = connect(resolved.db_path)
+        conn = connect(resolved.db_path, writable_peers=True)
         try:
             migrate(conn)  # 写台账前确保 schema 在位（task_conn 同款）
             payload = _edge_scan_payload(conn, args, duck_con, resolved)

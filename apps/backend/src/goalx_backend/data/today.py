@@ -527,8 +527,9 @@ def _run_sync_leader(
             flight.event.set()
 
 
+_WM_CACHE_MAXSIZE = 128
 _WM_CACHE_LOCK = threading.Lock()
-_WM_CACHE: dict[str, tuple[float, tuple[str, ...]]] = {}
+_WM_CACHE: OrderedDict[str, tuple[float, tuple[str, ...]]] = OrderedDict()
 
 
 def cached_today_watermarks(
@@ -543,10 +544,14 @@ def cached_today_watermarks(
     with _WM_CACHE_LOCK:
         entry = _WM_CACHE.get(namespace)
         if entry is not None and (now - entry[0]) < ttl_seconds:
+            _WM_CACHE.move_to_end(namespace)
             return entry[1]
     values = builder()
     with _WM_CACHE_LOCK:
         _WM_CACHE[namespace] = (clock(), values)
+        _WM_CACHE.move_to_end(namespace)
+        while len(_WM_CACHE) > _WM_CACHE_MAXSIZE:
+            _WM_CACHE.popitem(last=False)
     return values
 
 

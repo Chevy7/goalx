@@ -10,9 +10,51 @@ import {
 	runPoolSync,
 } from "../features/pool";
 import { invalidatePoolViews } from "../lib/query-keys";
-import { shortTime, TABULAR_NUMS } from "../lib/ui";
+import { pct, shortTime, TABULAR_NUMS } from "../lib/ui";
 
 const MARKET = "htft6";
+
+function formatPoolYuan(amount: number | null | undefined): string {
+	if (typeof amount !== "number" || !Number.isFinite(amount)) {
+		return "—";
+	}
+	if (amount >= 10_000) {
+		return `¥${(amount / 10_000).toFixed(1)} 万`;
+	}
+	return `¥${amount.toFixed(0)}`;
+}
+
+interface HafuOptionLike {
+	readonly code: string;
+	readonly label: string;
+	readonly prob?: number | null | undefined;
+}
+
+function HafuNineWaySummary({ selections }: { readonly selections: readonly HafuOptionLike[] | undefined }) {
+	const list = selections ?? [];
+	const priced = list.filter((s): s is HafuOptionLike & { readonly prob: number } => typeof s.prob === "number");
+	if (priced.length === 0) {
+		return <span className="text-xs text-muted-foreground">暂无模型概率</span>;
+	}
+	const top = [...priced].sort((a, b) => b.prob - a.prob)[0];
+	return (
+		<div className={`flex flex-wrap items-center gap-1 text-xs ${TABULAR_NUMS}`}>
+			{top ? (
+				<span className="rounded border border-border bg-muted px-1.5 py-0.5 font-medium text-foreground">
+					首选 {top.label} {pct(top.prob, 1)}
+				</span>
+			) : null}
+			{list.map((sel) => (
+				<span
+					key={sel.code}
+					className="rounded border border-border bg-surface-1 px-1 py-0.5 text-[11px] text-muted-foreground"
+				>
+					{sel.label} {pct(sel.prob, 0)}
+				</span>
+			))}
+		</div>
+	);
+}
 
 export function MarketPool6Page({ embedded = false }: { embedded?: boolean } = {}) {
 	const queryClient = useQueryClient();
@@ -106,6 +148,26 @@ export function MarketPool6Page({ embedded = false }: { embedded?: boolean } = {
 									截止：{shortTime(detail.sales_deadline)}
 								</span>
 							) : null}
+							{detail?.state || typeof detail?.effective_return_ratio === "number" ? (
+								<div
+									data-testid="pool6-state-summary"
+									className={`flex flex-wrap items-center gap-2 text-muted-foreground ${TABULAR_NUMS}`}
+								>
+									<span className="rounded border border-border bg-surface-1 px-2 py-0.5 text-foreground">
+										滚存 {formatPoolYuan(detail.state?.rollover_in)}
+									</span>
+									{typeof detail.state?.sales_amount === "number" && detail.state.sales_amount > 0 ? (
+										<span className="rounded border border-border bg-surface-1 px-2 py-0.5">
+											销量 {formatPoolYuan(detail.state.sales_amount)}
+										</span>
+									) : null}
+									{typeof detail.effective_return_ratio === "number" ? (
+										<span className="rounded border border-border bg-surface-1 px-2 py-0.5">
+											有效返奖率 {pct(detail.effective_return_ratio, 1)}
+										</span>
+									) : null}
+								</div>
+							) : null}
 						</div>
 
 						{detailQuery.isPending ? (
@@ -123,6 +185,7 @@ export function MarketPool6Page({ embedded = false }: { embedded?: boolean } = {
 											<TableHead>联赛</TableHead>
 											<TableHead>对阵</TableHead>
 											<TableHead>开赛时间</TableHead>
+											<TableHead>半全场九态概率</TableHead>
 										</TableRow>
 									</TableHeader>
 									<TableBody>
@@ -135,6 +198,9 @@ export function MarketPool6Page({ embedded = false }: { embedded?: boolean } = {
 												</TableCell>
 												<TableCell className={`${TABULAR_NUMS} text-muted-foreground`}>
 													{shortTime(match.kickoff_utc)}
+												</TableCell>
+												<TableCell data-testid="pool6-hafu-summary">
+													<HafuNineWaySummary selections={match.selections} />
 												</TableCell>
 											</TableRow>
 										))}

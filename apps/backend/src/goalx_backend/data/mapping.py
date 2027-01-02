@@ -2808,8 +2808,9 @@ def _collect_fotmob_candidates(
     fixtures: Sequence[tuple[int, int, int, datetime | None]],
     name_idx: MappingABC[str, set[int]],
     tol_seconds: float,
-) -> tuple[dict[int, list[str]], int]:
+) -> tuple[dict[int, list[str]], dict[str, set[int]], int]:
     candidates_by_fixture: dict[int, list[str]] = {}
+    fixtures_by_mid: dict[str, set[int]] = {}
     unmatched = 0
     for item in schedule_matches:
         mid = str(item.get("id") or item.get("match_id") or "").strip()
@@ -2836,7 +2837,8 @@ def _collect_fotmob_candidates(
             continue
         for fid in hits:
             candidates_by_fixture.setdefault(fid, []).append(mid)
-    return candidates_by_fixture, unmatched
+            fixtures_by_mid.setdefault(mid, set()).add(fid)
+    return candidates_by_fixture, fixtures_by_mid, unmatched
 
 
 def auto_link_fotmob_schedule(
@@ -2849,8 +2851,10 @@ def auto_link_fotmob_schedule(
     """
     Auto-link FotMob daily schedule items via deterministic ``srct_en`` + ``±10m`` gate.
 
-    - Multi-candidate collisions (e.g. youth/women's team within window) are written
-      as ``status='ambiguous'`` for human review, never force-linked.
+    - Bijection ``1:1`` guard: both multi-candidate forward hits (``fid -> mids``) and
+      reverse collisions where multiple local ``Fixture``s claim the same external
+      FotMob ``match_id`` (including pre-existing linked rows) are written as
+      ``status='ambiguous'`` for human review, never force-linked.
     - Existing ``linked`` or ``manual`` links are strictly preserved.
     """
     ts = now or utc_now_iso()
@@ -2861,16 +2865,23 @@ def auto_link_fotmob_schedule(
             "SELECT id, home_team_id, away_team_id, kickoff_utc FROM fixtures"
         ).fetchall()
     ]
+    existing_rows = conn.execute(
+        "SELECT fixture_id, status, method, source_match_id "
+        "FROM source_match_links WHERE source = 'fotmob'"
+    ).fetchall()
     existing_links: dict[int, tuple[str, str | None]] = {
         int(r[0]): (str(r[1]), str(r[2]) if r[2] is not None else None)
-        for r in conn.execute(
-            "SELECT fixture_id, status, method FROM source_match_links "
-            "WHERE source = 'fotmob'"
-        ).fetchall()
+        for r in existing_rows
     }
-    candidates_by_fixture, unmatched = _collect_fotmob_candidates(
+    candidates_by_fixture, fixtures_by_mid, unmatched = _collect_fotmob_candidates(
         schedule_matches, fixtures, name_idx, float(tolerance_minutes) * 60.0
     )
+    for r in existing_rows:
+        if str(r[1]) == "linked" and r[3] is not None:
+            ext_mid = str(r[3]).strip()
+            if ext_mid:
+                fixtures_by_mid.setdefault(ext_mid, set()).add(int(r[0]))
+
     stats = {
         "linked": 0,
         "ambiguous": 0,
@@ -2884,7 +2895,7 @@ def auto_link_fotmob_schedule(
             stats["skipped_existing"] += 1
             continue
         uniq_mids = list(dict.fromkeys(mids))
-        if len(uniq_mids) == 1:
+        if len(uniq_mids) == 1 and len(fixtures_by_mid.get(uniq_mids[0], ())) == 1:
             conn.execute(
                 """
                 INSERT INTO source_match_links (
@@ -2911,6 +2922,16 @@ def auto_link_fotmob_schedule(
             )
             stats["linked"] += 1
         else:
+            collision_fids = sorted(
+                {
+                    other_fid
+                    for mid in uniq_mids
+                    for other_fid in fixtures_by_mid.get(mid, ())
+                }
+            )
+            meta_payload: dict[str, object] = {"candidates": uniq_mids}
+            if len(collision_fids) > 1:
+                meta_payload["collision_fixtures"] = collision_fids
             conn.execute(
                 """
                 INSERT INTO source_match_links (
@@ -2928,7 +2949,7 @@ def auto_link_fotmob_schedule(
                 """,
                 (
                     fid,
-                    json.dumps({"candidates": uniq_mids}),
+                    json.dumps(meta_payload),
                     ts,
                     "fotmob_schedule_ambiguous",
                 ),

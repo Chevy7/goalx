@@ -104,6 +104,19 @@ def _db_file_sig(path: Path) -> str:
     return "/".join(parts)
 
 
+def _reference_db_path(db: sqlite3.Connection, settings: Settings) -> Path | None:
+    """Resolve attached v2 ``reference.sqlite`` path for watermark signatures."""
+    for row in db.execute("PRAGMA database_list").fetchall():
+        if str(row[1]) == "reference" and row[2]:
+            return Path(str(row[2]))
+    if (
+        settings.db_path.name == "workstation.sqlite"
+        and settings.db_path.parent.name == "workstation"
+    ):
+        return settings.db_path.parent.parent / "reference" / "reference.sqlite"
+    return None
+
+
 def _live_today_cache_key(
     db: sqlite3.Connection,
     settings: Settings,
@@ -115,6 +128,7 @@ def _live_today_cache_key(
     include_all_markets: bool,
 ) -> today.LiveTodayCacheKey:
     data_version = int(db.execute("PRAGMA data_version").fetchone()[0])
+    ref_db_path = _reference_db_path(db, settings)
     namespace = (
         f"{settings.db_path.resolve(strict=False)}|"
         f"{settings.research_db_path.resolve(strict=False)}|"
@@ -125,6 +139,12 @@ def _live_today_cache_key(
         f"{namespace}|dv={data_version}|tc={db.total_changes}"
         f"|ws={_db_file_sig(settings.db_path)}"
         f"|rs={_db_file_sig(settings.research_db_path)}"
+        f"|rf={_db_file_sig(ref_db_path) if ref_db_path is not None else 'none'}"
+    )
+    adj_db_path = (
+        ref_db_path
+        if (ref_db_path is not None and ref_db_path.exists())
+        else settings.research_db_path
     )
 
     def _probe_watermarks() -> tuple[str, ...]:
@@ -138,7 +158,7 @@ def _live_today_cache_key(
             (
                 f"{mapping.identity_link_watermark(db)}|"
                 f"{team_align.team_aliases_watermark(db)}|"
-                f"{jc_srct_identity.adjudication_watermark(settings.research_db_path)}"
+                f"{jc_srct_identity.adjudication_watermark(adj_db_path)}"
             ),
             (
                 f"{calibrated.MODEL}|{saleable.STRICT.version}|"

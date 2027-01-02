@@ -121,6 +121,12 @@ CALIBER_TEXT_GOALS4 = (
     "概率映射场次有赛前 Forecast 时可得，无映射/无预测为空，无三向欧指"
     "兜底；份额无源时估计派彩赔率与 EV 不可算。"
 )
+CALIBER_TEXT_HTFT6 = (
+    "六场半全场每场对半场×全场九态（hh/hd/ha/dh/dd/da/ah/ad/aa，即胜胜至负负）"
+    "择一；概率来自已映射竞彩场次的赛前比分矩阵 hafu() 边际（9 项概率总和恒为 1.0，"
+    "无映射/无赛前预测为空，无三向欧指兜底）；单设一等奖奖池（bqc 面，官方计提"
+    " 64% 当期返奖池 + 1% 调节基金 + 上期滚存），份额无源时估计派彩赔率与 EV 不可算。"
+)
 
 
 class PoolSyncRunView(BaseModel):
@@ -151,7 +157,7 @@ class PoolStateImportPayload(BaseModel):
     """
 
     period_no: str = Field(min_length=1)
-    market_code: Literal["ttt14", "pick9", "goals4"] = "ttt14"
+    market_code: Literal["ttt14", "pick9", "goals4", "htft6"] = "ttt14"
     sales_amount: float | None = Field(default=None, ge=0)
     rollover_in: float | None = Field(default=None, ge=0)
     first_prize: float | None = Field(default=None, ge=0)
@@ -417,7 +423,13 @@ def get_pool_period(
         matches=views,
         state=state,
         shares_captured_at=pool_store.shares_captured_at(db, pool_period_id),
-        caliber=CALIBER_TEXT_GOALS4 if market_code == "goals4" else CALIBER_TEXT,
+        caliber=(
+            CALIBER_TEXT_GOALS4
+            if market_code == "goals4"
+            else CALIBER_TEXT_HTFT6
+            if market_code == "htft6"
+            else CALIBER_TEXT
+        ),
         pool_regime=regime,
         effective_return_ratio=(round(eff_ratio, 4) if eff_ratio is not None else None),
         bonus_yuan=bonus_yuan if bonus_yuan > 0 else None,
@@ -888,7 +900,12 @@ def _sync_status(db: sqlite3.Connection) -> PoolSyncStatusView:
     )
 
 
-_POOL_FACE_BY_MARKET = {"ttt14": "sfc", "pick9": "rj", "goals4": "jqc"}
+_POOL_FACE_BY_MARKET = {
+    "ttt14": "sfc",
+    "pick9": "rj",
+    "goals4": "jqc",
+    "htft6": "bqc",
+}
 
 
 def _merge_structured_prize_tiers(
@@ -948,6 +965,12 @@ def _merge_structured_prize_tiers(
 
 
 @router.post(
+    "/api/v1/pool/states",
+    status_code=200,
+    response_model=PoolStateImportView,
+    include_in_schema=False,
+)
+@router.post(
     "/api/v1/pool-states",
     summary="官方彩池销量/滚存与奖级派彩奖金录入(触发纸面池票自动结算)",
     status_code=201,
@@ -979,7 +1002,13 @@ def import_pool_state(
             status_code=404,
             detail=f"period {payload.period_no} not found; run pool-sync first",
         )
-    max_seq = 4 if payload.market_code == "goals4" else 14
+    max_seq = (
+        4
+        if payload.market_code == "goals4"
+        else 6
+        if payload.market_code == "htft6"
+        else 14
+    )
     existing_state = pool_store.pool_state_for_period(db, pool_period_id)
     existing_tiers = (
         _parse_tiers_dict(existing_state["prize_tiers"])

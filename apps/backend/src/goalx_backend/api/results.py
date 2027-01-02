@@ -18,6 +18,7 @@ from goalx_backend.betting import store as bt_store
 from goalx_backend.betting.settle import preview_draw_result_change, run_settlement
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import results as rs_store
+from goalx_backend.data import today
 from goalx_backend.data.ingest import uniform
 from goalx_backend.data.ingest.results import import_draw_results
 from goalx_backend.db import atomic
@@ -342,6 +343,7 @@ def create_draw_results(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    today.invalidate_today_watermarks()
     return ImportResultView(imported=imported)
 
 

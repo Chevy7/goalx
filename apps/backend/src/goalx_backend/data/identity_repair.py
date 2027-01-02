@@ -255,7 +255,15 @@ def _baseline_recheck(baseline_path: Path) -> dict[str, Any]:
 
 
 def _bridge_account(bridge_conn: sqlite3.Connection) -> dict[str, Any]:
-    """研究桥面现账（冻结基线 32,648/29,943 的对账面）。"""
+    """研究桥面现账（冻结基线 32,648/29,943 的对账面；v2 旧表已退役降级）。"""
+    if not table_exists(bridge_conn, "jc_srct_identity"):
+        return {
+            "status": "retired_v2",
+            "rows": 0,
+            "linked": 0,
+            "input_fingerprint": None,
+            "last_build_at": None,
+        }
     total = bridge_conn.execute(
         "SELECT COUNT(*) AS n FROM jc_srct_identity"
     ).fetchone()["n"]

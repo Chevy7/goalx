@@ -15834,7 +15834,8 @@
             "enum": [
               "ttt14",
               "pick9",
-              "goals4"
+              "goals4",
+              "htft6"
             ],
             "title": "Market Code",
             "default": "ttt14"
