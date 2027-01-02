@@ -6134,7 +6134,7 @@ export interface components {
              * @default ttt14
              * @enum {string}
              */
-            market_code: "ttt14" | "pick9" | "goals4";
+            market_code: "ttt14" | "pick9" | "goals4" | "htft6";
             /** Sales Amount */
             sales_amount?: number | null;
             /** Rollover In */
