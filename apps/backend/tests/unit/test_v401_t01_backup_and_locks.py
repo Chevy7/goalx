@@ -557,3 +557,36 @@ def test_multi_step_v1_v2_v3_observation_versions_and_dr_state_root_isolation(
     # Live calibration artifact and live obs_0 remain completely untouched!
     assert cal_path.read_bytes() == live_cal_sentinel
     assert obs_0.read_bytes() == v3_bytes
+
+
+def test_cli_ops_deploy_macos_precheck_resolves_repo_root(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """CLI ``ops deploy-macos --mode precheck`` 定位真实仓根 pyproject.toml。"""
+    v2root = tmp_path / "v2root"
+    layout = StorageLayout(state_root=v2root, lake_root=v2root / "lake")
+    storage_schemas.init_storage_v2(layout)
+    plist_path = tmp_path / "LaunchAgents" / "org.goalx.test.plist"
+
+    with monkeypatch.context() as mp:
+        mp.setenv("GOALX_DB_PATH", str(layout.workstation_db_path))
+        mp.setenv("GOALX_RESEARCH_DB_PATH", str(layout.catalog_db_path))
+        rc = cli.main(
+            [
+                "ops",
+                "deploy-macos",
+                "--mode",
+                "precheck",
+                "--plist-path",
+                str(plist_path),
+            ]
+        )
+    payload = cast("dict[str, object]", json.loads(capsys.readouterr().out))
+    checks = cast("dict[str, object]", payload["checks"])
+    assert rc == 0
+    assert payload["ok"] is True
+    assert checks["repo_pyproject_exists"] is True
+    assert checks["db_readable"] is True
+    assert checks["research_db_readable"] is True

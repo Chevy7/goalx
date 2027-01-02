@@ -47,6 +47,11 @@ from goalx_backend.tasks import (
 )
 
 
+def _repo_root() -> Path:
+    """Resolve repository root from ``apps/backend/src/goalx_backend/cli/ops.py``."""
+    return Path(__file__).resolve().parents[5]
+
+
 def _cmd_migrate() -> None:
     """执行 schema 迁移。"""
     conn = connect(writable_peers=True)
@@ -162,7 +167,7 @@ def _cmd_ops_deploy_macos(args: argparse.Namespace) -> None:
         )
         raise SystemExit(2)
     settings = resolve_settings()
-    repo_root = Path(__file__).resolve().parents[4]
+    repo_root = _repo_root()
     web_dist_dir = (
         Path(args.web_dist).expanduser().absolute()
         if args.web_dist
@@ -217,7 +222,7 @@ def _cmd_migrate_storage_v2(args: argparse.Namespace) -> None:
         research_db_path=research_db,
         checkpoint_db_path=checkpoint_db,
     )
-    repo_root = Path(__file__).resolve().parents[4]
+    repo_root = _repo_root()
     dry_run = not bool(args.yes)
     try:
         report = storage_cutover.migrate_storage_v2(
@@ -329,7 +334,7 @@ def _cmd_ops_restore_core(args: argparse.Namespace) -> None:
         observations_dir=obs_target,
         calibration_artifact_path=cal_target,
     )
-    repo_root = Path(__file__).resolve().parents[4]
+    repo_root = _repo_root()
     try:
         dbs = [args.dbs] if args.dbs is not None else None
         receipt = storage_backup.restore_workstation(
@@ -390,7 +395,7 @@ def _cmd_ops_relocate_rag_embeddings(args: argparse.Namespace) -> None:
     base_layout = storage_layout.StorageLayout.from_settings(settings)
     state_root = Path(args.state_root) if args.state_root else base_layout.state_root
     layout = replace(base_layout, state_root=state_root)
-    repo_root = Path(__file__).resolve().parents[4]
+    repo_root = _repo_root()
     dry_run = not bool(args.yes)
     try:
         report = storage_cutover.relocate_rag_embeddings(
