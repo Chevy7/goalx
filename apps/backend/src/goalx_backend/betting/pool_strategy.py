@@ -38,7 +38,7 @@ from goalx_backend.betting.tax import (
     TAX_FREE_THRESHOLD,
     tax_on_prize,
 )
-from goalx_backend.data import decision_supply, kernel_reads, pool
+from goalx_backend.data import decision_supply, fixtures, kernel_reads, pool
 from goalx_backend.data.pit import utc_time
 from goalx_backend.data.pool import (
     COLD_SHARE_MAX,
@@ -175,9 +175,17 @@ def market_views(
             and utc_time(row.kickoff_utc) != kickoff
         ):
             continue
+        detail = fixtures.fixture_detail(conn, fid)
+        league = (
+            str(detail["competition_name"] or "") if detail is not None else ""
+        ) or row.league
         k = solve_pricing_kernel(
             decision.build_market_bundle(
-                str(fid), inputs[fid], decision_clock=at, kickoff_utc=kickoff
+                str(fid),
+                inputs[fid],
+                decision_clock=at,
+                kickoff_utc=kickoff,
+                league=league,
             )
         )
         if not k or not all(

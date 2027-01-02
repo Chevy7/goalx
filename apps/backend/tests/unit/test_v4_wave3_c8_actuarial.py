@@ -367,6 +367,18 @@ def test_build_market_bundle_solves_when_sharp_init_total_crosses_tau_band() -> 
         replace(p_rho, rho=pk.MAX_RHO + 0.05).at("意甲", 2.8, cutoff)
     with pytest.raises(ValueError, match="kappa prior"):
         replace(p_kap, kappa=-0.01).at("意甲", 2.8, cutoff)
+    with pytest.raises(ValueError, match="rho prior"):
+        replace(p_rho, bands=((0.0, 2.3, -0.05), (3.1, 12.0, -0.03))).at(
+            "意甲", 2.8, cutoff
+        )
+    with pytest.raises(ValueError, match="rho prior"):
+        replace(p_rho, bands=((0.0, 12.0, pk.MAX_RHO + 0.05),)).at("意甲", 2.8, cutoff)
+    with pytest.raises(ValueError, match="kappa prior"):
+        replace(p_kap, bands=((0.0, 2.3, 0.02), (3.1, 12.0, 0.03))).at(
+            "意甲", 2.8, cutoff
+        )
+    with pytest.raises(ValueError, match="kappa prior"):
+        replace(p_kap, bands=((0.0, 12.0, -0.01),)).at("意甲", 2.8, cutoff)
 
 
 def test_decision_solve_kernel_forwards_face_competition_to_priors() -> None:
