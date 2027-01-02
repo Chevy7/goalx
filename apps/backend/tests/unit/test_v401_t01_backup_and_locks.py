@@ -21,7 +21,6 @@ from goalx_backend import (
     cli,
     morning_check,
     rate_limit,
-    schedules,
     storage_backup,
     storage_schemas,
     tasks,
@@ -363,11 +362,11 @@ def _probe_srct_rate_in_subprocess(
 
 def test_serve_lock_detected_from_external_tmp_cwd_non_destructively(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Ex-H1.2 (R-14): external /tmp cwd detects inferred runtime & repo serve.lock."""
-    ext_cwd = Path("/tmp") if Path("/tmp").is_dir() else tmp_path / "ext_cwd"
-    if not ext_cwd.exists():
-        ext_cwd.mkdir(parents=True)
+    ext_cwd = tmp_path / "ext_cwd"
+    ext_cwd.mkdir(parents=True)
 
     v2root = tmp_path / "v2root"
     runtime_lock = v2root / "runtime" / "serve.lock"
@@ -375,20 +374,49 @@ def test_serve_lock_detected_from_external_tmp_cwd_non_destructively(
     sentinel = b"pid=4242\n"
     runtime_lock.write_bytes(sentinel)
 
+    # 1. With GOALX_REPO_SERVE_LOCK_PATH unset, default candidates include BOTH the
+    # real repo-anchored .scratch/serve.lock and inferred <v2root>/runtime/serve.lock.
+    with monkeypatch.context() as patch:
+        patch.chdir(ext_cwd)
+        patch.delenv("GOALX_REPO_SERVE_LOCK_PATH", raising=False)
+        patch.delenv("GOALX_STATE_ROOT", raising=False)
+        patch.setenv(
+            "GOALX_DB_PATH", str(v2root / "workstation" / "workstation.sqlite")
+        )
+        patch.setenv(
+            "GOALX_RESEARCH_DB_PATH", str(v2root / "catalog" / "catalog.sqlite")
+        )
+        resolved_candidates = {
+            p.resolve(strict=False) for p in rate_limit._default_serve_lock_candidates()
+        }
+    expected_repo_lock = (
+        Path(rate_limit.__file__).resolve().parents[4] / ".scratch" / "serve.lock"
+    ).resolve(strict=False)
+    assert expected_repo_lock in resolved_candidates
+    assert runtime_lock.resolve(strict=False) in resolved_candidates
+
+    # 2. Hermetic subprocess probes (isolated from any live host .scratch/serve.lock).
+    repo_anchor_lock = tmp_path / "repo_anchor" / "serve.lock"
+    repo_anchor_lock.parent.mkdir(parents=True, exist_ok=True)
+    repo_sentinel = b"repo-serve-active\n"
+    repo_anchor_lock.write_bytes(repo_sentinel)
+
     v2_env: dict[str, str | None] = {
         "GOALX_STATE_ROOT": None,
         "GOALX_DB_PATH": str(v2root / "workstation" / "workstation.sqlite"),
         "GOALX_RESEARCH_DB_PATH": str(v2root / "catalog" / "catalog.sqlite"),
+        "GOALX_REPO_SERVE_LOCK_PATH": str(repo_anchor_lock),
     }
 
-    # Stale unlocked serve.lock must NOT throttle and must NOT be deleted/truncated.
+    # (a) Stale unlocked serve.lock files must NOT throttle or be deleted/truncated.
     assert (
         _probe_srct_rate_in_subprocess(cwd=ext_cwd, env_overrides=v2_env)
         == rate_limit.DEFAULT_SRCT_RATE_PER_MINUTE
     )
     assert runtime_lock.read_bytes() == sentinel
+    assert repo_anchor_lock.read_bytes() == repo_sentinel
 
-    # Active flock on inferred <v2root>/runtime/serve.lock halves rate from /tmp cwd.
+    # (b) Active flock on inferred <v2root>/runtime/serve.lock halves rate from ext_cwd.
     with runtime_lock.open("r+b") as fh:
         fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
@@ -400,34 +428,22 @@ def test_serve_lock_detected_from_external_tmp_cwd_non_destructively(
         finally:
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
-    # Active flock on repo-anchored .scratch/serve.lock halves rate from /tmp cwd.
-    repo_lock = schedules.serve_lock_path()
-    had_repo_lock = repo_lock.exists()
-    repo_lock.parent.mkdir(parents=True, exist_ok=True)
-    repo_sentinel = b"worktree-serve-active\n"
-    if not had_repo_lock:
-        repo_lock.write_bytes(repo_sentinel)
-    try:
-        with repo_lock.open("r+b") as fh:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            try:
-                isolated_env: dict[str, str | None] = {
-                    "GOALX_STATE_ROOT": str(tmp_path / "other_state"),
-                    "GOALX_DB_PATH": str(tmp_path / "other_state" / "goalx.db"),
-                }
-                assert (
-                    _probe_srct_rate_in_subprocess(
-                        cwd=ext_cwd, env_overrides=isolated_env
-                    )
-                    == rate_limit.CLI_BACKOFF_SRCT_RATE_PER_MINUTE
-                )
-                if not had_repo_lock:
-                    assert repo_lock.read_bytes() == repo_sentinel
-            finally:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-    finally:
-        if not had_repo_lock:
-            repo_lock.unlink(missing_ok=True)
+    # (c) Active flock on repo-anchored serve.lock halves rate from ext_cwd.
+    with repo_anchor_lock.open("r+b") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            isolated_env: dict[str, str | None] = {
+                "GOALX_STATE_ROOT": str(tmp_path / "other_state"),
+                "GOALX_DB_PATH": str(tmp_path / "other_state" / "goalx.db"),
+                "GOALX_REPO_SERVE_LOCK_PATH": str(repo_anchor_lock),
+            }
+            assert (
+                _probe_srct_rate_in_subprocess(cwd=ext_cwd, env_overrides=isolated_env)
+                == rate_limit.CLI_BACKOFF_SRCT_RATE_PER_MINUTE
+            )
+            assert repo_anchor_lock.read_bytes() == repo_sentinel
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 def test_sliding_window_limiter_leaks_expired_items_across_200_windows() -> None:
