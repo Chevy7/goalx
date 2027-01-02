@@ -900,7 +900,7 @@
           "bets"
         ],
         "summary": "建议仓位(只读): 纸面 flat / 真金 ¼Kelly + 免税硬帽截断",
-        "description": "只读注额建议（票 wb-06 / v4 Ex-C8，不自动改单）。\n\nEV≤0 → ¥0；paper 一律 flat；live = ¼ fractional Kelly × 收缩系数 +\n``evaluate_tax_cliff`` 免税硬帽截断（感知同计税组在途潜在最高奖金）。",
+        "description": "只读注额建议（票 wb-06 / v4 Ex-C8 / v4.0.1 Ex-H3，不自动改单）。\n\nEV≤0 → ¥0；paper 一律 flat；live = ¼ fractional Kelly × Baker-McHale 收缩 +\n``evaluate_tax_cliff`` 免税硬帽截断（实时汇总同计税组在途真金潜在最高奖金）。",
         "operationId": "stake_advice_api_v1_stake_advice_post",
         "requestBody": {
           "content": {
@@ -17344,7 +17344,14 @@
             "title": "Bankroll"
           },
           "ev": {
-            "type": "number",
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Ev"
           },
           "odds": {
@@ -17353,35 +17360,105 @@
             "title": "Odds"
           },
           "cap_fraction": {
-            "type": "number",
-            "maximum": 0.05,
-            "exclusiveMinimum": 0.0,
-            "title": "Cap Fraction",
-            "default": 0.05
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 0.05,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cap Fraction"
           },
           "same_group_existing_prize": {
-            "type": "number",
-            "minimum": 0.0,
-            "title": "Same Group Existing Prize",
-            "default": 0.0
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Same Group Existing Prize"
           },
           "shrinkage_factor": {
-            "type": "number",
-            "maximum": 1.0,
-            "exclusiveMinimum": 0.0,
-            "title": "Shrinkage Factor",
-            "default": 1.0
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shrinkage Factor"
+          },
+          "tax_group": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tax Group"
+          },
+          "p_hat": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMaximum": 1.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P Hat"
+          },
+          "sigma_p": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 0.5,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sigma P"
+          },
+          "legs": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/OpenLiveTaxLegView"
+                },
+                "type": "array",
+                "maxItems": 8
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Legs"
           }
         },
         "type": "object",
         "required": [
           "mode",
           "bankroll",
-          "ev",
           "odds"
         ],
         "title": "StakeAdviceRequest",
-        "description": "建议仓位输入（票 wb-06 / v4 Ex-C8）：串关由调用方传联合赔率/联合 EV。"
+        "description": "建议仓位输入（票 wb-06 / v4.0.1 Ex-H3）：串关传联合赔率/联合 EV。"
       },
       "StakeSuggestion": {
         "properties": {
@@ -17445,6 +17522,11 @@
             "type": "number",
             "title": "Same Group Existing Prize",
             "default": 0.0
+          },
+          "shrinkage_factor": {
+            "type": "number",
+            "title": "Shrinkage Factor",
+            "default": 1.0
           },
           "reason": {
             "type": "string",

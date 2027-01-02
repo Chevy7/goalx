@@ -35,11 +35,29 @@ _TABLE_SQL: dict[str, str] = {
 
 def table_fingerprints(conn: sqlite3.Connection) -> dict[str, dict[str, object]]:
     """Data 域表指纹面：{表: {"rows": n, "content_sha256": ...}}。"""
+    from goalx_backend.data import results as rs_store  # noqa: PLC0415
     from goalx_backend.db import table_exists  # noqa: PLC0415
 
     faces: dict[str, dict[str, object]] = {}
     for table, sql in _TABLE_SQL.items():
         if not table_exists(conn, table):
+            if table == "hist_matches":
+                pq = rs_store.hist_matches_parquet_path(conn)
+                if pq is not None and pq.is_file():
+                    rows = sorted(
+                        rs_store.hist_all_dicts(conn), key=lambda r: int(r["id"])
+                    )
+                    columns = tuple(rows[0].keys()) if rows else ()
+                    digest = hashlib.sha256()
+                    digest.update(repr(columns).encode())
+                    for row in rows:
+                        digest.update(
+                            repr(tuple(row.get(col) for col in columns)).encode()
+                        )
+                    faces[table] = {
+                        "rows": len(rows),
+                        "content_sha256": digest.hexdigest(),
+                    }
             continue
         digest = hashlib.sha256()
         cursor = conn.execute(sql)

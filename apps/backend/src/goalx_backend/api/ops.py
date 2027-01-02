@@ -21,7 +21,7 @@ from goalx_backend.api.deps import (
     WritablePeersDbDep,
 )
 from goalx_backend.config import Settings, get_settings
-from goalx_backend.data import jc_srct_identity, ops_sentinel
+from goalx_backend.data import jc_srct_identity, ops_sentinel, today
 from goalx_backend.data.corpus_store import CorpusStore
 from goalx_backend.db import connect as db_connect
 from goalx_backend.db import connect_research, utc_now_iso
@@ -538,6 +538,7 @@ def create_ops_adjudication(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
         ) from exc
+    today.invalidate_today_watermarks()
     row = jc_srct_identity.adjudication_row(rdb, adj_id)
     if not row:
         raise HTTPException(

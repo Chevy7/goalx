@@ -46,6 +46,7 @@ from goalx_backend.db import (
     connect,
     connect_research,
     migrate,
+    table_exists,
 )
 from goalx_backend.modelling import team_align
 from goalx_backend.tasks import (
@@ -91,16 +92,24 @@ def _cmd_jc_srct_identity(args: argparse.Namespace) -> None:
     只出按季对齐率账。报告 JSON 落 stdout。
     """
     settings = resolve_settings()
+    rconn = connect_research(args.db)
+    if not table_exists(rconn, "jc_srct_identity"):
+        rconn.close()
+        raise SystemExit(
+            "jc-srct-identity 已随五域 Schema v2 退役（v1 桥表 jc_srct_identity "
+            "已归档移除；现役身份目录请改用 srct-identity-reconcile）"
+        )
     bridge = corpus_duckdb.corpus_duckdb_path(settings.corpus_root)
     if not bridge.exists():
+        rconn.close()
         raise SystemExit(f"corpus.duckdb 不存在（先建桥）: {bridge}")
     try:
         duck_con = duckdb.connect(str(bridge), read_only=True)
     except duckdb.Error as exc:
+        rconn.close()
         raise SystemExit(f"corpus.duckdb 打不开（写方持锁等）: {exc}") from exc
     apply_resource_limits(duck_con, settings.corpus_root / "tmp")
     store = CorpusStore(settings.corpus_root)
-    rconn = connect_research(args.db)
     try:
         report: dict[str, object] = {}
         if not args.account_only:

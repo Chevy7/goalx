@@ -28,7 +28,7 @@ depends_on = ["goalx_backend.api", "goalx_backend.evaluation"]
 
 [[modules]]
 path = "goalx_backend.api.ops"
-depends_on = ["goalx_backend.api", "goalx_backend.config", "goalx_backend.data.corpus_store", "goalx_backend.data.jc_srct_identity", "goalx_backend.data.ops_sentinel", "goalx_backend.db", "goalx_backend.evaluation", "goalx_backend.tasks"]
+depends_on = ["goalx_backend.api", "goalx_backend.config", "goalx_backend.data.corpus_store", "goalx_backend.data.jc_srct_identity", "goalx_backend.data.ops_sentinel", "goalx_backend.data.today", "goalx_backend.db", "goalx_backend.evaluation", "goalx_backend.tasks"]
 
 [[modules]]
 path = "goalx_backend.api.polymarket"
@@ -148,7 +148,7 @@ depends_on = ["goalx_backend.data.coverage_types"]
 
 [[modules]]
 path = "goalx_backend.data.fingerprint"
-depends_on = ["goalx_backend.db"]
+depends_on = ["goalx_backend.data.results", "goalx_backend.db"]
 
 [[modules]]
 path = "goalx_backend.data.fixtures"
@@ -316,7 +316,7 @@ depends_on = ["goalx_backend.data.corpus_store"]
 
 [[modules]]
 path = "goalx_backend.data.silver_compaction"
-depends_on = ["goalx_backend.data.corpus_store"]
+depends_on = ["goalx_backend.data.corpus_duckdb", "goalx_backend.data.corpus_store"]
 
 [[modules]]
 path = "goalx_backend.data.srct_identity"

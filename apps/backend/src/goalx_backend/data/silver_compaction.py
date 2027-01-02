@@ -16,7 +16,10 @@ Safety invariants:
 
 from __future__ import annotations
 
+import fcntl
 import re
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -24,12 +27,16 @@ from pathlib import Path
 import polars as pl
 from loguru import logger
 
+from goalx_backend.data import corpus_duckdb
 from goalx_backend.data.corpus_store import CorpusStore
 
 _OBS_DATE_RE = re.compile(r"^obs_date=(\d{4}-\d{2}-\d{2})$")
 _COMPACT_NAME = "compact.parquet"
-_TMP_NAME = ".compact.tmp.parquet"
+_TMP_NAME = ".compact.parquet.tmp"
+_LEGACY_TMP_NAME = ".compact.tmp.parquet"
+_WRITE_LOCK_NAME = ".write.lock"
 _DATA_PAGE_SIZE = 65_536
+_OPTIONAL_DEDUPE_KEYS: frozenset[str] = frozenset({"side", "player_name"})
 
 #: (provider, dataset, candidate_dedupe_keys)
 COMPACTION_TARGETS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
@@ -41,8 +48,16 @@ COMPACTION_TARGETS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         "prematch_weather_forecast",
         ("fixture_key", "forecast_hour_utc", "forecast_issued_at"),
     ),
-    ("fotmob", "fotmob_expected_lineups", ("match_id", "player_id", "observed_at")),
-    ("fotmob", "fotmob_injuries", ("match_id", "player_id", "observed_at")),
+    (
+        "fotmob",
+        "fotmob_expected_lineups",
+        ("match_id", "side", "player_id", "player_name", "observed_at"),
+    ),
+    (
+        "fotmob",
+        "fotmob_injuries",
+        ("match_id", "side", "player_id", "player_name", "observed_at"),
+    ),
     ("fotmob", "fotmob_xg", ("match_id", "observed_at")),
 )
 
@@ -92,17 +107,56 @@ def _find_obs_date_partitions(dataset_root: Path) -> list[tuple[date, Path]]:
     return found
 
 
+@contextmanager
+def _dataset_write_lock(dataset_root: Path) -> Generator[None]:
+    """Acquire exclusive per-dataset ``.write.lock`` shared with Silver writers."""
+    lock_path = dataset_root / _WRITE_LOCK_NAME
+    with lock_path.open("a+", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+
+
+def _cleanup_stale_temps(part_dir: Path) -> bool:
+    """Remove leftover atomic temp files from an interrupted prior run."""
+    removed_legacy_parquet_tmp = False
+    for tmp_name in (_TMP_NAME, _LEGACY_TMP_NAME):
+        candidate = part_dir / tmp_name
+        if candidate.exists():
+            if tmp_name == _LEGACY_TMP_NAME:
+                removed_legacy_parquet_tmp = True
+            candidate.unlink(missing_ok=True)
+    return removed_legacy_parquet_tmp
+
+
+def _list_partition_parquets(part_dir: Path) -> list[Path]:
+    files = [
+        p
+        for p in part_dir.iterdir()
+        if p.is_file()
+        and p.suffix == ".parquet"
+        and p.name not in (_TMP_NAME, _LEGACY_TMP_NAME)
+    ]
+    has_compact = any(p.name == _COMPACT_NAME for p in files)
+    if has_compact and len(files) > 1:
+        return sorted(files, key=lambda p: (p.stat().st_mtime_ns, p.name))
+    return sorted(files, key=lambda p: p.name)
+
+
 def _dedupe_and_sort(
     combined: pl.DataFrame, part_dir: Path, candidate_keys: tuple[str, ...]
 ) -> pl.DataFrame:
-    missing_keys = [col for col in candidate_keys if col not in combined.columns]
-    if candidate_keys and missing_keys:
+    required_keys = [col for col in candidate_keys if col not in _OPTIONAL_DEDUPE_KEYS]
+    missing_keys = [col for col in required_keys if col not in combined.columns]
+    if required_keys and missing_keys:
         raise RuntimeError(
             f"compaction schema missing required keys {missing_keys} in {part_dir}; "
             f"available={list(combined.columns)}"
         )
-    if candidate_keys:
-        key_cols = list(candidate_keys)
+    key_cols = [col for col in candidate_keys if col in combined.columns]
+    if key_cols:
         return combined.unique(subset=key_cols, keep="last", maintain_order=True).sort(
             key_cols
         )
@@ -119,11 +173,8 @@ def _compact_one_partition(
 
     Returns ``(rows_before, rows_after, removed)``.
     """
-    parquet_files = sorted(
-        p
-        for p in part_dir.iterdir()
-        if p.is_file() and p.suffix == ".parquet" and p.name != _TMP_NAME
-    )
+    _cleanup_stale_temps(part_dir)
+    parquet_files = _list_partition_parquets(part_dir)
     if not parquet_files:
         return 0, 0, 0
     if len(parquet_files) == 1 and parquet_files[0].name == _COMPACT_NAME:
@@ -168,33 +219,24 @@ def _compact_one_partition(
     return rows_before, expected_rows, removed
 
 
-def compact_silver_partitions(
-    store: CorpusStore,
-    *,
-    today_utc: date | None = None,
-    targets: tuple[tuple[str, str, tuple[str, ...]], ...] = COMPACTION_TARGETS,
-) -> CompactionReport:
-    """Atomically compact completed ``obs_date < today_utc`` Silver partitions."""
-    cutoff = today_utc if today_utc is not None else datetime.now(UTC).date()
-    report = CompactionReport(today_utc=cutoff.isoformat())
-    for provider, dataset, keys in targets:
-        ds_root = store.silver_path(provider, dataset)
-        for part_day, part_dir in _find_obs_date_partitions(ds_root):
-            if part_day >= cutoff:
-                report.partitions_skipped_active += 1
-                continue
-            parquet_files = sorted(
-                p
-                for p in part_dir.iterdir()
-                if p.is_file() and p.suffix == ".parquet" and p.name != _TMP_NAME
-            )
+def _compact_historical_dataset(
+    provider: str,
+    dataset: str,
+    keys: tuple[str, ...],
+    ds_root: Path,
+    historical: list[Path],
+    report: CompactionReport,
+) -> bool:
+    """Compact all historical partitions of one dataset under ``.write.lock``."""
+    healed_legacy_tmp = False
+    with _dataset_write_lock(ds_root):
+        for part_dir in historical:
+            if _cleanup_stale_temps(part_dir):
+                healed_legacy_tmp = True
+            parquet_files = _list_partition_parquets(part_dir)
             if not parquet_files or (
-                len(parquet_files) == 1 and parquet_files[0].name == _COMPACT_NAME
-            ):
-                report.partitions_skipped_clean += 1
-                continue
-            if len(parquet_files) == 1 and not parquet_files[0].name.startswith(
-                "part-"
+                len(parquet_files) == 1
+                and not parquet_files[0].name.startswith("part-")
             ):
                 report.partitions_skipped_clean += 1
                 continue
@@ -211,6 +253,33 @@ def compact_silver_partitions(
             report.rows_before += before
             report.rows_after += after
             report.shards_removed += removed
+    return healed_legacy_tmp
+
+
+def compact_silver_partitions(
+    store: CorpusStore,
+    *,
+    today_utc: date | None = None,
+    targets: tuple[tuple[str, str, tuple[str, ...]], ...] = COMPACTION_TARGETS,
+) -> CompactionReport:
+    """Atomically compact completed ``obs_date < today_utc`` Silver partitions."""
+    cutoff = today_utc if today_utc is not None else datetime.now(UTC).date()
+    report = CompactionReport(today_utc=cutoff.isoformat())
+    healed_legacy_tmp = False
+    for provider, dataset, keys in targets:
+        ds_root = store.silver_path(provider, dataset)
+        historical: list[Path] = []
+        for part_day, part_dir in _find_obs_date_partitions(ds_root):
+            if part_day >= cutoff:
+                report.partitions_skipped_active += 1
+            else:
+                historical.append(part_dir)
+        if historical and _compact_historical_dataset(
+            provider, dataset, keys, ds_root, historical, report
+        ):
+            healed_legacy_tmp = True
+    if report.partitions_compacted > 0 or healed_legacy_tmp:
+        corpus_duckdb.bump_view_generation()
     return report
 
 
