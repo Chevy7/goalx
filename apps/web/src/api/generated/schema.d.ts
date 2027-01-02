@@ -847,6 +847,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/pool/states": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 官方彩池销量/滚存与奖级派彩奖金录入(200兼容别名)
+         * @description 彩池资金状态与奖级派彩录入兼容别名（HTTP 200，与 /api/v1/pool-states 同源）。
+         */
+        post: operations["import_pool_state_alias_api_v1_pool_states_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/pool-states": {
         parameters: {
             query?: never;
@@ -8984,6 +9004,44 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["PoolSyncStatusView"];
                 };
+            };
+        };
+    };
+    import_pool_state_alias_api_v1_pool_states_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PoolStateImportPayload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PoolStateImportView"];
+                };
+            };
+            /** @description 期次不存在(先运行同步建期次) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 奖级金额或无效场次序号不合法 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

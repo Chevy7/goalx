@@ -276,15 +276,16 @@ def _send_macos_notification(
     body: str,
     *,
     enabled: bool,
-    runner: Callable[..., Any] = subprocess.run,
+    runner: Callable[..., Any] | None = None,
 ) -> str:
     """经 argv 数组调用 osascript（零脚本插值，防注入）；失败降级不抛。"""
     if not enabled:
         return "skipped_disabled"
-    if sys.platform != "darwin" and runner is subprocess.run:
+    eff_runner = subprocess.run if runner is None else runner
+    if sys.platform != "darwin" and eff_runner is subprocess.run:
         return "skipped_unsupported_platform"
     try:
-        proc = runner(
+        proc = eff_runner(
             [_OSASCRIPT_BIN, "-e", _OSASCRIPT_PROGRAM, title, body],
             timeout=3.0,
             check=False,
@@ -543,7 +544,7 @@ def notify_fastlane_admitted_candidates(
     *,
     now: datetime | None = None,
     cooldown_seconds: int | None = None,
-    macos_runner: Callable[..., Any] = subprocess.run,
+    macos_runner: Callable[..., Any] | None = None,
 ) -> list[DispatchedAlert]:
     """Send cooldown-deduped macOS desktop notifications for admitted +EV hits."""
     if not candidates:
@@ -629,7 +630,7 @@ def run_ops_alert_check(  # noqa: PLR0913 - 测试接缝显式注入
     now: datetime | None = None,
     anchor_coverage: float | None = None,
     dry_run: bool = False,
-    macos_runner: Callable[..., Any] = subprocess.run,
+    macos_runner: Callable[..., Any] | None = None,
     smtp_ssl_factory: Callable[..., Any] = smtplib.SMTP_SSL,
     smtp_factory: Callable[..., Any] = smtplib.SMTP,
 ) -> OpsAlertReport:

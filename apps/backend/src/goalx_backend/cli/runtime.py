@@ -26,7 +26,9 @@ from goalx_backend.data.ingest import (
     srct_remat,
 )
 from goalx_backend.db import (
+    connect,
     connect_research,
+    table_exists,
 )
 
 
@@ -185,3 +187,56 @@ def _write_json(payload: object, out: str | None) -> None:
 def _replay_progress(message: str) -> None:
     sys.stderr.write(f"{message}\n")
     sys.stderr.flush()
+
+
+def require_v1_table_or_exit(
+    conn: sqlite3.Connection,
+    table: str,
+    *,
+    command: str,
+    table_desc: str,
+    replacement: str,
+    close_on_exit: bool = False,
+) -> None:
+    """Abort with a uniform Schema v2 retirement message when ``table`` is absent."""
+    if table_exists(conn, table):
+        return
+    if close_on_exit:
+        conn.close()
+    raise SystemExit(
+        f"{command} 已随五域 Schema v2 退役（{table_desc} 已归档移除；{replacement}）"
+    )
+
+
+_RETIRED_DATASET_CLI_GUARDS: dict[str, tuple[str, str, str]] = {
+    "understat-sync": (
+        "understat_matches",
+        "旧表 understat_matches / understat_sync_runs",
+        "现役 xG 特征请改用 fotmob-sync / srct-deep-silver",
+    ),
+    "clubelo-sync": (
+        "elo_ratings",
+        "旧表 elo_ratings",
+        "现役 Elo 评级请改用 elo-build 自算银层 elo_self",
+    ),
+}
+
+
+def guard_retired_dataset_cli(command: str) -> None:
+    """Fail-fast before network I/O when a dataset CLI targets retired v1 tables."""
+    spec = _RETIRED_DATASET_CLI_GUARDS.get(command)
+    if spec is None:
+        return
+    table, table_desc, replacement = spec
+    settings = resolve_settings()
+    conn = connect(settings.db_path, readonly=settings.db_path.is_file())
+    try:
+        require_v1_table_or_exit(
+            conn,
+            table,
+            command=command,
+            table_desc=table_desc,
+            replacement=replacement,
+        )
+    finally:
+        conn.close()

@@ -6,6 +6,7 @@ import { expect, test } from "vitest";
 import type { StakeAdviceInput } from "../../api/types";
 import type { PickableFixture } from "../../components/had-quote-ui";
 import { basketStore } from "../../lib/basket-store";
+import { invalidateBets } from "../../lib/query-keys";
 import { server } from "../../mocks/server";
 import { mockSelection } from "../../mocks/valuations";
 import { useHadBasket } from "./had-basket";
@@ -270,4 +271,55 @@ test("Ex-H3.2: useHadBasket threads single-leg taxGroup, pHat, and sigmaP into b
 		sigmaP: 0.02,
 	});
 	basketStore.reset();
+});
+
+test("F-3: mounted live StakeAdviceNote refetches and clamps from ¥2000 to <= ¥1100 on invalidateBets", async () => {
+	let inFlightPrize = 0;
+	let requestCount = 0;
+	server.use(
+		http.post("*/api/v1/stake-advice", async () => {
+			requestCount += 1;
+			const capStake = inFlightPrize >= 4_500 ? 1_100 : 2_000;
+			return HttpResponse.json({
+				stake: capStake,
+				tier: "quarter_kelly",
+				fraction: capStake / 100_000,
+				full_kelly_fraction: 0.0875,
+				capped: true,
+				tax_free_cap: capStake,
+				tax_zone: "tax_free",
+				same_group_existing_prize: inFlightPrize,
+				shrinkage_factor: 0.9981,
+				reason: `同计税组在途潜在派彩 ¥${inFlightPrize.toFixed(2)}，免税注额上限 ¥${capStake}`,
+			});
+		}),
+	);
+
+	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	render(
+		<QueryClientProvider client={queryClient}>
+			<StakeAdviceNote
+				mode="live"
+				bankroll={100_000}
+				ev={0.35}
+				odds={5.0}
+				taxGroup="2027-01-02"
+				pHat={0.3}
+				sigmaP={0.02}
+				testid="live-invalidation-advice"
+			/>
+		</QueryClientProvider>,
+	);
+
+	await waitFor(() => expect(screen.getByTestId("live-invalidation-advice")).toHaveTextContent("¥2000.00"));
+	expect(requestCount).toBe(1);
+
+	inFlightPrize = 4_500;
+	act(() => {
+		invalidateBets(queryClient);
+	});
+
+	await waitFor(() => expect(screen.getByTestId("live-invalidation-advice")).toHaveTextContent("¥1100.00"));
+	expect(requestCount).toBe(2);
+	expect(screen.getByTestId("live-invalidation-advice-reason")).toHaveTextContent("¥4500.00");
 });

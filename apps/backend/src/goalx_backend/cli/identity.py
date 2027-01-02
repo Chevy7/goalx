@@ -19,6 +19,7 @@ from goalx_backend import (
 )
 from goalx_backend.cli.runtime import (
     _open_day_catalog,
+    require_v1_table_or_exit,
     resolve_settings,
 )
 from goalx_backend.config import Settings
@@ -47,7 +48,6 @@ from goalx_backend.db import (
     connect,
     connect_research,
     migrate,
-    table_exists,
 )
 from goalx_backend.tasks import (
     draw_results_publish_time_audit,
@@ -93,12 +93,14 @@ def _cmd_jc_srct_identity(args: argparse.Namespace) -> None:
     """
     settings = resolve_settings()
     rconn = connect_research(args.db)
-    if not table_exists(rconn, "jc_srct_identity"):
-        rconn.close()
-        raise SystemExit(
-            "jc-srct-identity 已随五域 Schema v2 退役（v1 桥表 jc_srct_identity "
-            "已归档移除；现役身份目录请改用 srct-identity-reconcile）"
-        )
+    require_v1_table_or_exit(
+        rconn,
+        "jc_srct_identity",
+        command="jc-srct-identity",
+        table_desc="v1 桥表 jc_srct_identity",
+        replacement="现役身份目录请改用 srct-identity-reconcile",
+        close_on_exit=True,
+    )
     bridge = corpus_duckdb.corpus_duckdb_path(settings.corpus_root)
     if not bridge.exists():
         rconn.close()

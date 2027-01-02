@@ -669,7 +669,12 @@ def _sync_observation_artifact(
                 False,
             )
         prev_entry = prev_by_rel.get(rel_path)
-        if prev_entry is not None and dst_sha == prev_entry[1]:
+        corrupt_base_mirror = (
+            prev_entry is not None
+            and prev_entry[1] == src_sha
+            and prev_entry[2] == rel_backup
+        )
+        if not corrupt_base_mirror:
             sha_prefix = src_sha.removeprefix("sha256:")[:16]
             rel_backup = (
                 Path("artifacts") / "observations_versions" / sha_prefix / rel_path

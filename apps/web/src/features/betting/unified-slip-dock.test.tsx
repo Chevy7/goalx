@@ -1083,3 +1083,67 @@ it("refuses Unpriced valuations carrying diagnostic_reference and blocks submit/
 	expect(screen.queryByTestId("unified-slip-kelly-result")).not.toBeInTheDocument();
 	expect(screen.getByTestId("unified-slip-legs")).not.toHaveTextContent("+7.5%");
 });
+
+it("Spec (a).2: mounts live StakeAdviceNote for single-leg workstation basket with taxGroup, pHat, and sigmaP", async () => {
+	const advicePayloads: Array<Record<string, unknown>> = [];
+	server.use(
+		http.get("*/api/v1/bankroll", () => HttpResponse.json({ balance: 100_000, updated_at: "2027-01-02T09:00:00Z" })),
+		http.post("*/api/v1/stake-advice", async ({ request }) => {
+			const body = (await request.json()) as Record<string, unknown>;
+			advicePayloads.push(body);
+			return HttpResponse.json({
+				stake: 1_100,
+				tier: "quarter_kelly",
+				fraction: 0.011,
+				full_kelly_fraction: 0.0875,
+				capped: true,
+				tax_free_cap: 1_100,
+				tax_zone: "tax_free",
+				same_group_existing_prize: 4_500,
+				shrinkage_factor: 0.9981,
+				reason: "同计税组在途潜在派彩 ¥4500.00，免税注额上限 ¥1100",
+			});
+		}),
+	);
+
+	basketActions.setMode("live");
+	basketActions.setHadLegs([
+		{
+			fixture_id: 77,
+			valuation: {
+				...mockSelection(77, "had", "h", 5.0, null, 0.35),
+				p_hat: 0.3,
+				sigma_p: 0.02,
+				p_lower: 0.27,
+				ev_lower: 0.35,
+			},
+			match_code: "周六002",
+			business_date: "2027-01-02",
+			home_team: "利物浦",
+			away_team: "热刺",
+			kickoff_utc: "2027-01-02T15:00:00Z",
+			selection: "h",
+			odds: 5.0,
+			single_eligible: true,
+			request_id: "leg-had-77",
+			probability: { value: 0.3, source: "today-list:eu_prob", at: null },
+		},
+	]);
+	basketActions.setStake("200");
+
+	renderDock();
+
+	const note = await screen.findByTestId("unified-slip-stake-advice");
+	await waitFor(() => expect(note).toHaveTextContent("¥1100.00"));
+	expect(screen.getByTestId("unified-slip-stake-advice-reason")).toHaveTextContent("¥4500.00");
+	expect(advicePayloads).toHaveLength(1);
+	expect(advicePayloads[0]).toMatchObject({
+		mode: "live",
+		bankroll: 100_000,
+		ev: 0.35,
+		odds: 5.0,
+		tax_group: "2027-01-02",
+		p_hat: 0.3,
+		sigma_p: 0.02,
+	});
+});

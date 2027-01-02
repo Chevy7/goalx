@@ -395,6 +395,15 @@ def test_serve_lock_detected_from_external_tmp_cwd_non_destructively(
     assert expected_repo_lock in resolved_candidates
     assert runtime_lock.resolve(strict=False) in resolved_candidates
 
+    # Typed Settings field check (Spec (b).1: zero raw os.environ in rate_limit.py):
+    assert Settings(_env_file=None).repo_serve_lock_path is None
+    custom_lock = tmp_path / "typed_lock" / "serve.lock"
+    with monkeypatch.context() as patch:
+        patch.setenv("GOALX_REPO_SERVE_LOCK_PATH", str(custom_lock))
+        assert Settings(_env_file=None).repo_serve_lock_path == custom_lock
+    rate_limit_src = Path(rate_limit.__file__).read_text(encoding="utf-8")
+    assert "os.environ" not in rate_limit_src
+
     # 2. Hermetic subprocess probes (isolated from any live host .scratch/serve.lock).
     repo_anchor_lock = tmp_path / "repo_anchor" / "serve.lock"
     repo_anchor_lock.parent.mkdir(parents=True, exist_ok=True)
@@ -464,3 +473,87 @@ def test_sliding_window_limiter_leaks_expired_items_across_200_windows() -> None
 
     assert limiter.retained_items(spec) == 5
     assert limiter.retained_items() == 5
+
+
+def test_multi_step_v1_v2_v3_observation_versions_and_dr_state_root_isolation(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F-4 & OQ-1: V1->V2->V3 preserves V1 for GFS archive_1; DR --state-root safe."""
+    v2root, obs_dir, cal_path, expected = _seed_v2_and_artifacts(tmp_path)
+    _configure_v2_only_db_path_env(
+        monkeypatch, v2root=v2root, obs_dir=obs_dir, cal_path=cal_path
+    )
+    from datetime import UTC, datetime
+
+    obs_0 = obs_dir / "sporttery" / "obs-0.json.gz"
+    v1_bytes = expected[obs_0]
+    orig_cal_bytes = expected[cal_path]
+
+    # V1 archive (Day 1)
+    monkeypatch.setattr(
+        storage_backup, "_utc_now", lambda: datetime(2027, 1, 1, 15, 45, tzinfo=UTC)
+    )
+    first = tasks.core_backup()
+    archive_v1 = Path(str(first["archive_path"]))
+
+    # Mutate obs-0 -> V2 (Day 2)
+    monkeypatch.setattr(
+        storage_backup, "_utc_now", lambda: datetime(2027, 1, 2, 15, 45, tzinfo=UTC)
+    )
+    v2_bytes = b"v2-mutated-observation-payload"
+    obs_0.write_bytes(v2_bytes)
+    assert cli.main(["ops", "backup-core", "--force"]) == 0
+    second = cast("dict[str, object]", json.loads(capsys.readouterr().out))
+    archive_v2 = Path(str(second["archive_path"]))
+
+    # Mutate obs-0 -> V3 (Day 3: must NOT overwrite V1 at base observations mirror!)
+    monkeypatch.setattr(
+        storage_backup, "_utc_now", lambda: datetime(2027, 1, 3, 15, 45, tzinfo=UTC)
+    )
+    v3_bytes = b"v3-second-mutation-different-length-payload"
+    obs_0.write_bytes(v3_bytes)
+    assert cli.main(["ops", "backup-core", "--force"]) == 0
+    third = cast("dict[str, object]", json.loads(capsys.readouterr().out))
+    archive_v3 = Path(str(third["archive_path"]))
+
+    # All 3 historical GFS archives must remain 100% integrity-verified!
+    assert storage_backup.verify_backup_archive(archive_v1)["ok"] is True
+    assert storage_backup.verify_backup_archive(archive_v2)["ok"] is True
+    assert storage_backup.verify_backup_archive(archive_v3)["ok"] is True
+
+    # Simulate live production rotating calibration_artifact_path to a new live file;
+    # DR drills to --state-root /tmp/drill_* MUST NOT clobber live cal_path or obs_dir!
+    live_cal_sentinel = b'{"model": "live-newer-calibration-do-not-overwrite"}\n'
+    cal_path.write_bytes(live_cal_sentinel)
+
+    for label, arch, exp_obs0 in (
+        ("drill_v1", archive_v1, v1_bytes),
+        ("drill_v2", archive_v2, v2_bytes),
+        ("drill_v3", archive_v3, v3_bytes),
+    ):
+        drill_root = tmp_path / label
+        assert (
+            cli.main(
+                [
+                    "ops",
+                    "restore-core",
+                    "--archive",
+                    str(arch),
+                    "--state-root",
+                    str(drill_root),
+                ]
+            )
+            == 0
+        )
+        drill_receipt = cast("dict[str, object]", json.loads(capsys.readouterr().out))
+        assert drill_receipt["status"] == "completed"
+        assert (
+            drill_root / "observations" / "sporttery" / "obs-0.json.gz"
+        ).read_bytes() == exp_obs0
+        assert (drill_root / "models" / cal_path.name).read_bytes() == orig_cal_bytes
+
+    # Live calibration artifact and live obs_0 remain completely untouched!
+    assert cal_path.read_bytes() == live_cal_sentinel
+    assert obs_0.read_bytes() == v3_bytes

@@ -487,6 +487,10 @@ def query_settled_history_page(
                    'locked_odds', l.locked_odds,
                    'actual_odds', l.actual_odds,
                    'snapshot_id', l.snapshot_id,
+                   'valuation_id', json_extract(l.meta, '$.valuation_id'),
+                   'valuation_receipt', json_extract(l.meta, '$.valuation_receipt'),
+                   'calibration_cell_key',
+                   json_extract(l.meta, '$.calibration_cell_key'),
                    'goal_line', json_extract(l.meta, '$.goal_line')
                )) FROM bet_legs l WHERE l.bet_id = b.id) AS legs
         FROM bets b

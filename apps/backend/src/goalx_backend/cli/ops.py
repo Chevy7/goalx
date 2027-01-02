@@ -297,7 +297,38 @@ def _cmd_ops_restore_core(args: argparse.Namespace) -> None:
     settings = resolve_settings()
     base_layout = storage_layout.StorageLayout.from_settings(settings)
     state_root = Path(args.state_root) if args.state_root else base_layout.state_root
-    layout = replace(base_layout, state_root=state_root)
+    override_obs = getattr(args, "observations_dir", None)
+    override_cal = getattr(args, "calibration_artifact_path", None)
+    is_alternate_root = bool(
+        args.state_root
+        and state_root.expanduser().resolve(strict=False)
+        != base_layout.state_root.expanduser().resolve(strict=False)
+    )
+    obs_target = (
+        Path(override_obs)
+        if override_obs
+        else (state_root / "observations")
+        if is_alternate_root
+        else base_layout.observations_dir
+    )
+    cal_name = (
+        base_layout.calibration_artifact_path.name
+        if base_layout.calibration_artifact_path is not None
+        else "calibration.json"
+    )
+    cal_target = (
+        Path(override_cal)
+        if override_cal
+        else (state_root / "models" / cal_name)
+        if is_alternate_root
+        else base_layout.calibration_artifact_path
+    )
+    layout = replace(
+        base_layout,
+        state_root=state_root,
+        observations_dir=obs_target,
+        calibration_artifact_path=cal_target,
+    )
     repo_root = Path(__file__).resolve().parents[4]
     try:
         dbs = [args.dbs] if args.dbs is not None else None

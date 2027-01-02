@@ -7,8 +7,9 @@ Covers:
 2. Zero internal production imports of ``goalx_backend.modelling.team_align``
    while keeping the compatibility shim working for external scripts (R-12b).
 3. Flat split of ``api/pool.py`` so each module stays ``<= 800`` LOC while
-   preserving all pool routes including ``/api/v1/pool-states`` and hidden
-   ``/api/v1/pool/states`` alias (R-12c).
+   preserving all pool routes with BOTH ``/api/v1/pool-states`` and
+   ``/api/v1/pool/states`` documented in OpenAPI (zero hidden routes, zero
+   ``sys.modules`` reflection) (R-12c).
 4. Removal of retired ``POST /api/v1/fixtures/{fixture_id}/join`` and
    ``ManualJoinPayload`` from FastAPI and OpenAPI while preserving
    ``GET /api/v1/status`` and ``GET /api/v1/fixtures/{fixture_id}/had-quote``
@@ -264,6 +265,16 @@ def test_pool_api_flat_split_under_800_loc_and_preserves_routes(
         conn.close()
 
     with TestClient(create_app(settings=settings)) as client:
+        openapi_doc = client.get("/openapi.json").json()
+        assert "/api/v1/pool-states" in openapi_doc["paths"]
+        assert "/api/v1/pool/states" in openapi_doc["paths"]
+        op_primary = openapi_doc["paths"]["/api/v1/pool-states"]["post"]["operationId"]
+        op_alias = openapi_doc["paths"]["/api/v1/pool/states"]["post"]["operationId"]
+        assert op_primary != op_alias
+
+        pool_cmds_imports = _imported_modules(pool_cmds_py)
+        assert "sys" not in pool_cmds_imports
+
         periods_resp = client.get(
             "/api/v1/pool/periods", params={"market_code": "htft6"}
         )
@@ -371,3 +382,77 @@ def test_retired_manual_join_route_removed_while_status_and_had_quote_preserved(
         assert quote_body["fixture_id"] == fid
         assert "status" in quote_body
         assert "jc_odds" in quote_body
+
+
+def test_zero_raw_pragma_sql_in_fixtures_api_and_readonly_dep_in_stake_advice(
+    tmp_path: Path,
+) -> None:
+    """Standards #2 & Smell #1: zero db.execute in api/fixtures.py; ReadOnlyDbDep."""
+    from fastapi.routing import APIRoute
+
+    from goalx_backend import db as db_mod
+    from goalx_backend.api import bets as bets_api
+    from goalx_backend.api import deps as api_deps
+
+    # 1. Zero hidden API routes (include_in_schema=False) on any /api/* endpoint:
+    settings = _init_v2_settings(tmp_path)
+    app = create_app(settings=settings)
+    hidden_api_routes = [
+        route.path
+        for route in app.routes
+        if isinstance(route, APIRoute)
+        and route.path.startswith("/api/")
+        and not route.include_in_schema
+    ]
+    assert hidden_api_routes == []
+
+    # 2. Zero .execute(...) calls in api/fixtures.py; db.reference_db_path works:
+    fixtures_py = _SRC_ROOT / "api" / "fixtures.py"
+    fixtures_tree = ast.parse(
+        fixtures_py.read_text(encoding="utf-8"), filename=str(fixtures_py)
+    )
+    execute_lines = [
+        node.lineno
+        for node in ast.walk(fixtures_tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "execute"
+    ]
+    assert execute_lines == [], f"Raw .execute() in api/fixtures.py: {execute_lines}"
+
+    conn = connect(settings.db_path, readonly=True)
+    try:
+        ref_path = db_mod.reference_db_path(conn, fallback_db_path=settings.db_path)
+        expected_ref = (
+            settings.db_path.parent.parent / "reference" / "reference.sqlite"
+        ).resolve()
+        assert ref_path is not None
+        assert ref_path.resolve() == expected_ref
+    finally:
+        conn.close()
+
+    legacy_conn = connect(tmp_path / "legacy.db")
+    try:
+        assert (
+            db_mod.reference_db_path(
+                legacy_conn, fallback_db_path=tmp_path / "legacy.db"
+            )
+            is None
+        )
+        assert (
+            db_mod.reference_db_path(legacy_conn, fallback_db_path=settings.db_path)
+            == settings.db_path.parent.parent / "reference" / "reference.sqlite"
+        )
+    finally:
+        legacy_conn.close()
+
+    # 3. stake_advice uses ReadOnlyDbDep and api/bets.py does not import db.connect:
+    bets_imports = _imported_modules(_SRC_ROOT / "api" / "bets.py")
+    assert "goalx_backend.db.connect" not in bets_imports
+    stake_route = next(
+        route
+        for route in bets_api.router.routes
+        if isinstance(route, APIRoute) and route.path == "/api/v1/stake-advice"
+    )
+    dep_calls = [d.call for d in stake_route.dependant.dependencies]
+    assert api_deps.get_readonly_db in dep_calls

@@ -23,6 +23,7 @@ from goalx_backend.cli.runtime import (
     _replay_progress,
     _research_conn,
     _write_json,
+    require_v1_table_or_exit,
     resolve_settings,
 )
 from goalx_backend.config import Settings
@@ -46,7 +47,6 @@ from goalx_backend.db import (
     connect,
     connect_research,
     migrate,
-    table_exists,
 )
 from goalx_backend.evaluation import backtest as bt
 from goalx_backend.evaluation import (
@@ -292,12 +292,14 @@ def _cmd_book_close_align(args: argparse.Namespace) -> None:
     """
     settings = resolve_settings()
     rconn = connect_research(args.db)
-    if not table_exists(rconn, "book_close_alignment"):
-        rconn.close()
-        raise SystemExit(
-            "book-close-align 已随五域 Schema v2 退役（旧表 book_close_alignment "
-            "已归档移除；收盘共识直接经银层/金层 DuckDB 视图读取）"
-        )
+    require_v1_table_or_exit(
+        rconn,
+        "book_close_alignment",
+        command="book-close-align",
+        table_desc="旧表 book_close_alignment",
+        replacement="收盘共识直接经银层/金层 DuckDB 视图读取",
+        close_on_exit=True,
+    )
     bridge = corpus_duckdb.corpus_duckdb_path(settings.corpus_root)
     if not bridge.exists():
         rconn.close()

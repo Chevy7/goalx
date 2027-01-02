@@ -54,13 +54,14 @@ def _init_v2_settings(
         observations_dir=obs_dir,
     )
     storage_schemas.init_storage_v2(layout)
-    monkeypatch.setenv("GOALX_STORAGE_MODE", "v2")
-    monkeypatch.setenv("GOALX_STATE_ROOT", str(state_root))
+    monkeypatch.delenv("GOALX_STATE_ROOT", raising=False)
+    monkeypatch.delenv("GOALX_STORAGE_MODE", raising=False)
     monkeypatch.setenv("GOALX_DB_PATH", str(layout.workstation_db_path))
     monkeypatch.setenv("GOALX_RESEARCH_DB_PATH", str(layout.catalog_db_path))
     monkeypatch.setenv("GOALX_CORPUS_ROOT", str(lake_root))
     monkeypatch.setenv("GOALX_OBSERVATIONS_DIR", str(obs_dir))
     settings = get_settings()
+    assert settings.state_root == Path("data")
     return layout, settings
 
 
@@ -184,7 +185,7 @@ def test_ex_h2_v2_weekly_monitors_and_edge_scan_write_catalog_observations(
         ro_conn.close()
 
 
-def test_ex_h2_parquet_hist_matches_fingerprint_and_retired_v1_cli_guards(
+def test_ex_h2_parquet_hist_matches_fingerprint_and_retired_v1_cli_guards(  # noqa: PLR0915
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -255,6 +256,8 @@ def test_ex_h2_parquet_hist_matches_fingerprint_and_retired_v1_cli_guards(
         conn.close()
 
     # Retired v1 CLI commands emit clear retirement messages (never OperationalError).
+    monkeypatch.setenv("GOALX_UNDERSTAT_BASE_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("GOALX_CLUBELO_BASE_URL", "http://127.0.0.1:9")
     retired_invocations = (
         ["book-close-align", "--db", str(layout.catalog_db_path)],
         ["jc-srct-identity", "--db", str(layout.catalog_db_path)],
@@ -273,6 +276,8 @@ def test_ex_h2_parquet_hist_matches_fingerprint_and_retired_v1_cli_guards(
             str(tmp_path / "tm-dl"),
         ],
         ["tm-player-bridge", "--db", str(layout.catalog_db_path)],
+        ["understat-sync"],
+        ["clubelo-sync"],
     )
     for argv in retired_invocations:
         with pytest.raises(SystemExit) as exc_info:
@@ -280,6 +285,44 @@ def test_ex_h2_parquet_hist_matches_fingerprint_and_retired_v1_cli_guards(
         msg = str(exc_info.value)
         assert "no such table" not in msg.lower()
         assert "v2" in msg or "退役" in msg
+
+    # Direct task entrypoints short-circuit cleanly on v2 without network/SQL crash.
+    assert tasks.understat_sync()["status"] == "retired_v2"
+    assert tasks.clubelo_sync()["status"] == "retired_v2"
+
+    # srct-gate runs cleanly on v2 five-domain DB (without dropped understat_matches).
+    fu_dir = layout.lake_dir / "silver" / "srct" / "fixture_universe"
+    xg_dir = layout.lake_dir / "silver" / "srct" / "xg_observation"
+    fu_dir.mkdir(parents=True, exist_ok=True)
+    xg_dir.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(
+        [
+            {
+                "sid": "s-1001",
+                "league": "英超",
+                "kickoff": datetime(2026, 1, 10, 15, 0, tzinfo=UTC),
+                "home_goals": 3,
+                "away_goals": 1,
+                "home": "阿森纳",
+                "away": "切尔西",
+                "season": "2025-26",
+            }
+        ]
+    ).write_parquet(fu_dir / "data.parquet")
+    pl.DataFrame(
+        [
+            {
+                "sid": "s-1001",
+                "has_xg": True,
+                "xg_home": 2.1,
+                "xg_away": 0.8,
+            }
+        ]
+    ).write_parquet(xg_dir / "data.parquet")
+    rc_gate = cli.main(["srct-gate"])
+    assert rc_gate == 0
+    gate_out = json.loads(capsys.readouterr().out)
+    assert gate_out["gates"]["3_xg_understat"]["verdict"] == "insufficient"
 
     # srct-stoploss-report --bridge-db degrades cleanly on v2 catalog.sqlite.
     rc = cli.main(["srct-stoploss-report", "--bridge-db", str(layout.catalog_db_path)])
@@ -861,13 +904,27 @@ def test_ex_h2_canonical_valuation_freeze_encodes_calibration_version_tag(
         monkeypatch.setattr(supply, "menu_receipt", _receipt_with_listing)
         monkeypatch.setattr(decision, "official_face", decision_pages.face)
         monkeypatch.setattr(supply, "latest", lambda _c, ids: dict.fromkeys(ids, pages))
-
-        stats = eval_tasks._freeze_canonical_at_anchor(
-            wp, cutoff_at=at.isoformat(timespec="seconds")
+        monkeypatch.setattr(eval_tasks, "anchor_label_at", lambda: "21:00")
+        monkeypatch.setattr(
+            eval_tasks.fx_store,
+            "beijing_business_date",
+            lambda *_a, **_kw: at.date().isoformat(),
         )
-        assert stats["frozen"] == 1
+        monkeypatch.setattr(
+            eval_tasks,
+            "effective_cutoff",
+            lambda _lbl, _bd: at.isoformat(timespec="seconds"),
+        )
+    finally:
+        wp.close()
 
-        row = wp.execute(
+    # Exercise public tasks.baseline_freeze() entrypoint with GOALX_STATE_ROOT unset:
+    stats = tasks.baseline_freeze()
+    assert stats["canonical_frozen"] == 1
+
+    ro = db.connect(layout.workstation_db_path, readonly=True)
+    try:
+        row = ro.execute(
             "SELECT model_version FROM forecasts "
             "WHERE fixture_id = ? AND track = 'canonical'",
             (fid,),
@@ -877,4 +934,4 @@ def test_ex_h2_canonical_valuation_freeze_encodes_calibration_version_tag(
             f"{calibrated.MODEL}@{artifact.artifact_version}"
         )
     finally:
-        wp.close()
+        ro.close()

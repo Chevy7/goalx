@@ -115,21 +115,21 @@ def _apply_tax_cliff_guard(
     *,
     bankroll: float,
     candidate_stake: float,
-    ev: float,
     odds: float,
     same_group_existing_prize: float,
     reason: str,
     capped: bool,
+    conservative_prob: float,
 ) -> tuple[float, bool, float, str, str]:
     """Clamp candidate stake via ``evaluate_tax_cliff`` avoiding 20% dead zone."""
     from goalx_backend.betting import tax_cliff as tc  # noqa: PLC0415
 
-    conservative_prob = max(0.0, min(1.0, (ev + 1.0) / odds))
+    eff_cons_prob = max(0.0, min(1.0, conservative_prob))
     ev_res = tc.evaluate_tax_cliff(
         [odds],
         candidate_stake,
         same_group_existing_prize=same_group_existing_prize,
-        conservative_prob=conservative_prob,
+        conservative_prob=eff_cons_prob,
     )
     cap_stake = ev_res.tax_free_stake_cap
     if ev_res.zone == "tax_free":
@@ -147,13 +147,13 @@ def _apply_tax_cliff_guard(
         [odds],
         cap_stake,
         same_group_existing_prize=same_group_existing_prize,
-        conservative_prob=conservative_prob,
+        conservative_prob=eff_cons_prob,
     )
     g_high = _expected_log_growth(
-        bankroll, candidate_stake, conservative_prob, ev_res.net_payout_after_tax
+        bankroll, candidate_stake, eff_cons_prob, ev_res.net_payout_after_tax
     )
     g_cap = _expected_log_growth(
-        bankroll, cap_stake, conservative_prob, cap_eval.net_payout_after_tax
+        bankroll, cap_stake, eff_cons_prob, cap_eval.net_payout_after_tax
     )
     if ev_res.allow_cross_cliff_override and g_high > g_cap:
         note = (
@@ -167,6 +167,43 @@ def _apply_tax_cliff_guard(
     )
     clamped = max(0.0, min(candidate_stake, cap_stake))
     return clamped, True, cap_stake, "tax_free", reason + note
+
+
+def _resolve_ev_and_shrinkage(
+    *,
+    mode: BetMode,
+    odds: float,
+    ev: float | None,
+    p_hat: float | None,
+    sigma_p: float | None,
+    shrinkage_factor: float,
+) -> tuple[float, float, float | None]:
+    """Resolve conservative unit EV, Baker-McHale shrinkage, and p_lower."""
+    conservative_prob: float | None = None
+    if p_hat is not None:
+        eff_sigma = 0.0 if sigma_p is None else sigma_p
+        bm_shrink = baker_mchale_shrinkage(p_hat, eff_sigma)
+        p_lower = max(0.0, min(1.0, p_hat - DEFAULT_K_CONSERVATIVE * eff_sigma))
+        if sigma_p is not None and mode is BetMode.LIVE:
+            conservative_prob = p_lower
+    else:
+        if sigma_p is not None:
+            raise ValueError("提供 sigma_p 时须同时提供 p_hat")
+        bm_shrink = 1.0
+        p_lower = None
+
+    if p_lower is not None and sigma_p is not None and mode is BetMode.LIVE:
+        ev_lower = p_lower * odds - 1.0
+        resolved_ev = min(ev, ev_lower) if ev is not None else ev_lower
+    elif ev is not None:
+        resolved_ev = ev
+    elif p_lower is not None:
+        resolved_ev = p_lower * odds - 1.0
+    else:
+        raise ValueError("suggest_stake 须提供 ev 或 p_hat")
+
+    eff_shrink = max(0.0, min(1.0, shrinkage_factor * bm_shrink))
+    return resolved_ev, eff_shrink, conservative_prob
 
 
 def suggest_stake(  # noqa: PLR0913 - backward-compatible optional probability pair
@@ -202,24 +239,14 @@ def suggest_stake(  # noqa: PLR0913 - backward-compatible optional probability p
         raise ValueError(
             f"cap_fraction 须在 (0, {MAX_BET_FRACTION}] 内，得到 {cap_fraction}"
         )
-    if p_hat is not None:
-        eff_sigma = 0.0 if sigma_p is None else sigma_p
-        bm_shrink = baker_mchale_shrinkage(p_hat, eff_sigma)
-        p_lower = max(0.0, p_hat - DEFAULT_K_CONSERVATIVE * eff_sigma)
-    else:
-        if sigma_p is not None:
-            raise ValueError("提供 sigma_p 时须同时提供 p_hat")
-        bm_shrink = 1.0
-        p_lower = None
-
-    if ev is not None:
-        resolved_ev = ev
-    elif p_lower is not None:
-        resolved_ev = p_lower * odds - 1.0
-    else:
-        raise ValueError("suggest_stake 须提供 ev 或 p_hat")
-
-    eff_shrink = max(0.0, min(1.0, shrinkage_factor * bm_shrink))
+    resolved_ev, eff_shrink, conservative_prob = _resolve_ev_and_shrinkage(
+        mode=mode,
+        odds=odds,
+        ev=ev,
+        p_hat=p_hat,
+        sigma_p=sigma_p,
+        shrinkage_factor=shrinkage_factor,
+    )
     if resolved_ev <= 0:
         return StakeSuggestion(
             stake=0.0,
@@ -242,6 +269,7 @@ def suggest_stake(  # noqa: PLR0913 - backward-compatible optional probability p
         cap_fraction,
         same_group_existing_prize=same_group_existing_prize,
         shrinkage_factor=eff_shrink,
+        conservative_prob=conservative_prob,
     )
 
 
@@ -284,6 +312,7 @@ def _quarter_kelly_stake(
     *,
     same_group_existing_prize: float = 0.0,
     shrinkage_factor: float = 1.0,
+    conservative_prob: float | None = None,
 ) -> StakeSuggestion:
     """
     真金 ¼ fractional Kelly：f* = EV/(odds−1) 取 1/4，截断单注 cap% 上限。
@@ -339,14 +368,17 @@ def _quarter_kelly_stake(
         )
         if stake > bankroll * cap_fraction:
             reason += "；bankroll 较小：最低注已超出上限——建议先入金再按比例投注"
+    eff_cons_prob = (
+        conservative_prob if conservative_prob is not None else (ev + 1.0) / odds
+    )
     stake, capped, tax_free_cap, tax_zone, reason = _apply_tax_cliff_guard(
         bankroll=bankroll,
         candidate_stake=stake,
-        ev=ev,
         odds=odds,
         same_group_existing_prize=same_group_existing_prize,
         reason=reason,
         capped=capped,
+        conservative_prob=eff_cons_prob,
     )
     return StakeSuggestion(
         stake=stake,

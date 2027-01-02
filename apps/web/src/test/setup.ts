@@ -11,7 +11,7 @@ import { server } from "../mocks/server";
 // jest-dom's package directory.
 expect.extend(jestDomMatchers);
 // Lazy-routed Workstation v3 workspaces + parallel coverage workers can exceed the 1s default.
-configure({ asyncUtilTimeout: 10_000 });
+configure({ asyncUtilTimeout: 4000 });
 
 // jsdom 三件套（票 11）：
 // 1) pointer-capture —— Base UI 组件依赖 hasPointerCapture，jsdom 未实现；

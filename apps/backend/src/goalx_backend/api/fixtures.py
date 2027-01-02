@@ -64,7 +64,7 @@ from goalx_backend.data.today import (
     TodayFixtureView,
     build_today_view,
 )
-from goalx_backend.db import atomic
+from goalx_backend.db import atomic, read_revision, reference_db_path
 from goalx_backend.db import connect as db_connect
 from goalx_backend.modelling import calibrated
 from goalx_backend.models import IsoTimestamp
@@ -104,19 +104,6 @@ def _db_file_sig(path: Path) -> str:
     return "/".join(parts)
 
 
-def _reference_db_path(db: sqlite3.Connection, settings: Settings) -> Path | None:
-    """Resolve attached v2 ``reference.sqlite`` path for watermark signatures."""
-    for row in db.execute("PRAGMA database_list").fetchall():
-        if str(row[1]) == "reference" and row[2]:
-            return Path(str(row[2]))
-    if (
-        settings.db_path.name == "workstation.sqlite"
-        and settings.db_path.parent.name == "workstation"
-    ):
-        return settings.db_path.parent.parent / "reference" / "reference.sqlite"
-    return None
-
-
 def _live_today_cache_key(
     db: sqlite3.Connection,
     settings: Settings,
@@ -127,8 +114,8 @@ def _live_today_cache_key(
     normalized_leagues: tuple[str, ...],
     include_all_markets: bool,
 ) -> today.LiveTodayCacheKey:
-    data_version = int(db.execute("PRAGMA data_version").fetchone()[0])
-    ref_db_path = _reference_db_path(db, settings)
+    data_version = read_revision(db)
+    ref_db_path = reference_db_path(db, fallback_db_path=settings.db_path)
     namespace = (
         f"{settings.db_path.resolve(strict=False)}|"
         f"{settings.research_db_path.resolve(strict=False)}|"

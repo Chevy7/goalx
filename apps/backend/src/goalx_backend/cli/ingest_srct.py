@@ -23,6 +23,7 @@ from goalx_backend.cli.runtime import (
     _silver_lock_busy_exit,
     _silver_lock_unavailable_exit,
     _write_json,
+    require_v1_table_or_exit,
     resolve_settings,
 )
 from goalx_backend.config import Settings
@@ -46,7 +47,6 @@ from goalx_backend.data.ingest.shell import browser_ssl_context
 from goalx_backend.db import (
     connect,
     connect_research,
-    table_exists,
 )
 from goalx_backend.tasks import (
     corpus_anchor,
@@ -66,12 +66,14 @@ def _cmd_srct_freeze_baseline(args: argparse.Namespace) -> None:
     """
     settings = resolve_settings()
     rconn = connect_research(args.bridge_db)
-    if not table_exists(rconn, "jc_srct_identity"):
-        rconn.close()
-        raise SystemExit(
-            "srct-freeze-baseline 已随五域 Schema v2 退役（批 0 历史桥表 "
-            "jc_srct_identity 已归档移除；日常灾备请改用 ops backup-core）"
-        )
+    require_v1_table_or_exit(
+        rconn,
+        "jc_srct_identity",
+        command="srct-freeze-baseline",
+        table_desc="批 0 历史桥表 jc_srct_identity",
+        replacement="日常灾备请改用 ops backup-core",
+        close_on_exit=True,
+    )
     bridge = corpus_duckdb.corpus_duckdb_path(settings.corpus_root)
     if not bridge.exists():
         rconn.close()

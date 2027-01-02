@@ -85,7 +85,12 @@ def revalue(
         raise RepriceRequired(",".join(joint.reasons))
     return Approval(
         [
-            leg.model_copy(update={"valuation_receipt": entry.value.model_dump_json()})
+            leg.model_copy(
+                update={
+                    "valuation_receipt": entry.value.model_dump_json(),
+                    "calibration_cell_key": entry.calibration_cell_key,
+                }
+            )
             for leg, entry in zip(legs, entries, strict=True)
         ],
         revision,

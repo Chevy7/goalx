@@ -84,6 +84,10 @@ def parse_ratings(text: str) -> list[dict[str, object]]:
 
 def upsert_ratings(conn: sqlite3.Connection, rows: list[dict[str, object]]) -> int:
     """幂等 upsert：同 (club, valid_from) 冲突即更新评级与区间右端。"""
+    from goalx_backend.db import table_exists  # noqa: PLC0415
+
+    if not table_exists(conn, "elo_ratings"):
+        return 0
     count = 0
     for row in rows:
         cur = conn.execute(
@@ -138,12 +142,7 @@ def backfill_history(
     中断后重跑只补未落库的队（评审修正：兑现"断点"承诺）。
     """
     stats = sync_snapshot(conn, settings, client, day)  # 顺带落当日快照
-    clubs = [
-        str(row["club"])
-        for row in conn.execute(
-            "SELECT DISTINCT club FROM elo_ratings ORDER BY club"
-        ).fetchall()
-    ]
+    clubs = distinct_clubs(conn)
     stats.clubs = clubs
     for index, club in enumerate(clubs):
         try:

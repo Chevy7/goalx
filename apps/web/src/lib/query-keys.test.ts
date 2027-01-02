@@ -21,6 +21,7 @@ import {
 	reviewQueueKey,
 	slipsKey,
 	stakeAdviceKey,
+	stakeAdvicePrefixKey,
 	todayFixturesKey,
 	todayFixturesPrefixKey,
 	validationProgressKey,
@@ -125,19 +126,20 @@ describe("query-keys 注册表（票 07）", () => {
 		);
 	});
 
-	it("invalidateBets：只失效 bets 单键", () => {
+	it("invalidateBets：同步失效 bets 与 stake-advice 前缀（在途敞口变化实时刷新注额建议）", () => {
 		const { client, spy } = spyClient();
 		invalidateBets(client);
-		expect(spy).toHaveBeenCalledTimes(1);
-		expect(spy).toHaveBeenCalledWith({ queryKey: betsKey });
+		const keys = spy.mock.calls.map((call) => call[0]?.queryKey);
+		expect(keys).toEqual([betsKey, stakeAdvicePrefixKey]);
 	});
 
-	it("invalidateSettlementViews：bets 页 refresh() 清单 + 盘面完场比分前缀同步失效", () => {
+	it("invalidateSettlementViews：bets 页 refresh() 清单 + 注额建议与盘面完场比分前缀同步失效", () => {
 		const { client, spy } = spyClient();
 		invalidateSettlementViews(client);
 		const keys = spy.mock.calls.map((call) => call[0]?.queryKey);
 		expect(keys).toEqual([
 			betsKey,
+			stakeAdvicePrefixKey,
 			drawResultsKey,
 			drawSyncKey,
 			bankrollKey,

@@ -11,7 +11,6 @@ holds ``serve.lock``.
 from __future__ import annotations
 
 import heapq
-import os
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -251,8 +250,11 @@ def _default_serve_lock_candidates() -> tuple[Path, ...]:
 
     settings = get_settings()
     layout = StorageLayout.from_settings(settings)
-    repo_override = os.environ.get("GOALX_REPO_SERVE_LOCK_PATH", "").strip()
-    repo_lock = Path(repo_override) if repo_override else _REPO_SERVE_LOCK_PATH
+    repo_lock = (
+        settings.repo_serve_lock_path
+        if settings.repo_serve_lock_path is not None
+        else _REPO_SERVE_LOCK_PATH
+    )
     raw_candidates = (
         layout.runtime_dir / "serve.lock",
         settings.state_root / "runtime" / "serve.lock",

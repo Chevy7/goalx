@@ -16,7 +16,7 @@ import pytest
 
 from goalx_backend import db, storage_schemas
 from goalx_backend.betting import decision, saleable
-from goalx_backend.config import Settings
+from goalx_backend.config import Settings, get_settings
 from goalx_backend.data import (
     corpus_duckdb,
     decision_supply,
@@ -234,17 +234,21 @@ def test_ex_h4_1_fastlane_blocks_adverse_trap_and_notifies_cross_midnight_clean(
     storage_schemas.init_storage_v2(layout)
     _write_minimal_silver_parquet(layout.lake_dir)
 
-    settings = Settings(
-        db_path=layout.workstation_db_path,
-        research_db_path=layout.catalog_db_path,
-        state_root=layout.state_root,
-        corpus_root=layout.lake_dir,
-        observations_dir=layout.observations_dir,
-        calibration_artifact_path=layout.calibration_artifact_path,
-        alert_macos_enabled=True,
-        alert_cooldown_seconds=1800,
-        enable_embedded_scheduler=False,
+    monkeypatch.delenv("GOALX_STATE_ROOT", raising=False)
+    monkeypatch.delenv("GOALX_STORAGE_MODE", raising=False)
+    monkeypatch.setenv("GOALX_DB_PATH", str(layout.workstation_db_path))
+    monkeypatch.setenv("GOALX_RESEARCH_DB_PATH", str(layout.catalog_db_path))
+    monkeypatch.setenv("GOALX_CORPUS_ROOT", str(layout.lake_dir))
+    monkeypatch.setenv("GOALX_OBSERVATIONS_DIR", str(layout.observations_dir))
+    assert layout.calibration_artifact_path is not None
+    monkeypatch.setenv(
+        "GOALX_CALIBRATION_ARTIFACT_PATH", str(layout.calibration_artifact_path)
     )
+    monkeypatch.setenv("GOALX_ALERT_MACOS_ENABLED", "1")
+    monkeypatch.setenv("GOALX_ALERT_COOLDOWN_SECONDS", "1800")
+    monkeypatch.setenv("GOALX_ENABLE_EMBEDDED_SCHEDULER", "0")
+    settings = get_settings()
+    assert settings.state_root == Path("data")
 
     # 2027-01-02 21:20 CST == 2027-01-02T13:20:00Z (40m before 22:00 CST SaleStop)
     now = datetime(2027, 1, 2, 13, 20, tzinfo=UTC)
@@ -409,6 +413,7 @@ def test_ex_h4_1_fastlane_blocks_adverse_trap_and_notifies_cross_midnight_clean(
                     odds_1x2_pinnacle=(1.90, 3.50, 4.00),
                     odds_1x2_sbobet=(1.91, 3.48, 3.98),
                 )
+        conn.commit()
 
         # Resolve exact policy_version from probe kernel and write signed artifact.
         probe = decision.read_book(conn, now, [fid_y])[(fid_y, "had", "h")]
@@ -445,46 +450,60 @@ def test_ex_h4_1_fastlane_blocks_adverse_trap_and_notifies_cross_midnight_clean(
         assert val_z.reasons == ()
         assert (val_z.effective_salestop_utc - now).total_seconds() > 3600
 
-        # Run real fast-lane notification hook and verify macOS runner calls.
+        # Run public srct_pre_salestop_fastlane entrypoint (GOALX_STATE_ROOT unset).
         calls: list[list[str]] = []
 
         def _fake_runner(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
             calls.append(cmd)
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-        admitted = tasks_ingest._collect_fastlane_admitted_candidates(
-            conn, settings, now=now
-        )
-        assert len(admitted) == 1
-        cand_y = admitted[0]
-        assert cand_y.fixture_id == fid_y
-        assert cand_y.market == "had"
-        assert cand_y.selection == "h"
-        assert cand_y.ttl_seconds == 2400
-        expected_floor = math.ceil((1.0 / val_y.p_lower) * 100.0) / 100.0
-        assert cand_y.walk_away_floor == pytest.approx(expected_floor)
-
-        sent1 = ops_alerts.notify_fastlane_admitted_candidates(
-            conn, settings, admitted, now=now, macos_runner=_fake_runner
-        )
-        assert len(sent1) == 1
-        assert len(calls) == 1
-        alert_rows = conn.execute(
-            "SELECT title, body FROM ops_alert_events ORDER BY id"
-        ).fetchall()
-        assert len(alert_rows) == 1
-        assert "皇家马德里 vs 巴塞罗那" in str(alert_rows[0]["title"])
-        assert "阿森纳" not in str(alert_rows[0]["title"])
-        assert f"低于 @{expected_floor:.2f} 停打" in str(alert_rows[0]["body"])
-        assert "TTL 40m" in str(alert_rows[0]["body"])
-
-        # Cooldown dedupe invariant: repeating 5m later sends 0 new alerts.
-        tasks_ingest._notify_fastlane_admitted_safe(
-            conn, settings, now=now + timedelta(minutes=5)
-        )
-        assert conn.execute("SELECT COUNT(*) FROM ops_alert_events").fetchone()[0] == 1
+        expected_floor = math.ceil((1.0 / val_y.p_lower) * 100.0 - 1e-12) / 100.0
     finally:
         conn.close()
+
+    try:
+        monkeypatch.setattr(
+            tasks_ingest.srct_shift,
+            "run_pre_salestop_fastlane",
+            lambda *_a, **_kw: {"raw_new": 1, "candidates": 1},
+        )
+        monkeypatch.setattr(ops_alerts.subprocess, "run", _fake_runner)
+
+        res1 = tasks_ingest.srct_pre_salestop_fastlane(
+            now_fn=lambda: now,
+            jitter=None,
+        )
+        assert res1["raw_new"] == 1
+        assert len(calls) == 1
+
+        ro = db.connect(settings.db_path, readonly=True)
+        try:
+            alert_rows = ro.execute(
+                "SELECT title, body FROM ops_alert_events ORDER BY id"
+            ).fetchall()
+            assert len(alert_rows) == 1
+            assert "皇家马德里 vs 巴塞罗那" in str(alert_rows[0]["title"])
+            assert "阿森纳" not in str(alert_rows[0]["title"])
+            assert f"低于 @{expected_floor:.2f} 停打" in str(alert_rows[0]["body"])
+            assert "TTL 40m" in str(alert_rows[0]["body"])
+        finally:
+            ro.close()
+
+        # Cooldown dedupe invariant via public entrypoint 5m later: 0 duplicate alerts.
+        res2 = tasks_ingest.srct_pre_salestop_fastlane(
+            now_fn=lambda: now + timedelta(minutes=5),
+            jitter=None,
+        )
+        assert res2["raw_new"] == 1
+        assert len(calls) == 1
+        ro2 = db.connect(settings.db_path, readonly=True)
+        try:
+            assert (
+                ro2.execute("SELECT COUNT(*) FROM ops_alert_events").fetchone()[0] == 1
+            )
+        finally:
+            ro2.close()
+    finally:
         corpus_duckdb.reset_reader_pool()
 
 
@@ -626,6 +645,28 @@ def test_ex_h4_1_invariant_any_non_empty_reason_or_out_of_window_ttl_never_notif
             ],
         ),
     ]
+    fake_rows.append(
+        today.TodayFixtureView(
+            fixture_id=104,
+            match_code="周六104",
+            business_date="2027-01-03",
+            competition="英超",
+            tier="tier1",
+            home_team="浮点边界主",
+            away_team="浮点边界客",
+            kickoff_utc="2027-01-02T19:00:00+00:00",
+            is_single=True,
+            joined=True,
+            jc_odds=today.SelectionTriple(h=2.60, d=3.30, a=2.80),
+            valuations=[
+                _make_val(
+                    104,
+                    reasons=(),
+                    stop=now + timedelta(seconds=1800),
+                ).model_copy(update={"p_lower": 0.40 - 1e-16}),
+            ],
+        )
+    )
     monkeypatch.setattr(today, "build_today_view", lambda *_a, **_kw: fake_rows)
     monkeypatch.setattr(
         live_pricing, "enrich_today_fixtures_with_kernel", lambda *_a, **_kw: None
@@ -636,8 +677,10 @@ def test_ex_h4_1_invariant_any_non_empty_reason_or_out_of_window_ttl_never_notif
         admitted = tasks_ingest._collect_fastlane_admitted_candidates(
             conn, settings, now=now
         )
-        assert [c.fixture_id for c in admitted] == [103]
+        assert [c.fixture_id for c in admitted] == [103, 104]
         assert admitted[0].ttl_seconds == 3600
+        # walk_away_odds_floor with _EPS avoids spurious 2.51 float-drift rounding:
+        assert admitted[1].walk_away_floor == 2.50
     finally:
         conn.close()
         corpus_duckdb.reset_reader_pool()

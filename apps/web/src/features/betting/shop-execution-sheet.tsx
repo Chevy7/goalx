@@ -17,6 +17,7 @@ import {
 	executionReceiptsKey,
 	paperAccountKey,
 	slipsKey,
+	stakeAdvicePrefixKey,
 	taxGroupExposureKey,
 } from "../../lib/query-keys";
 import { computeConditionalGroupPrize, taxGroupForLegs } from "../../lib/tax-exposure";
@@ -246,6 +247,7 @@ export function ShopExecutionSheet({
 		},
 		onSuccess: (receipt) => {
 			void queryClient.invalidateQueries({ queryKey: betsKey });
+			void queryClient.invalidateQueries({ queryKey: stakeAdvicePrefixKey });
 			void queryClient.invalidateQueries({ queryKey: bankrollKey });
 			void queryClient.invalidateQueries({ queryKey: paperAccountKey });
 			void queryClient.invalidateQueries({ queryKey: slipsKey });

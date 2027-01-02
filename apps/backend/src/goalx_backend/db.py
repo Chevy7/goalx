@@ -52,6 +52,7 @@ __all__ = [
     "open_checkpoint_sqlite",
     "read_revision",
     "readonly_sqlite_uri",
+    "reference_db_path",
     "resolve_checkpoint_db_path",
     "table_exists",
     "table_sql",
@@ -566,6 +567,21 @@ def trigger_sqls(conn: sqlite3.Connection, names: tuple[str, ...]) -> dict[str, 
 def read_revision(conn: sqlite3.Connection) -> int:
     """Detect external commits on the same connection across read and write phases."""
     return int(conn.execute("PRAGMA data_version").fetchone()[0])
+
+
+def reference_db_path(
+    conn: sqlite3.Connection,
+    fallback_db_path: str | Path | None = None,
+) -> Path | None:
+    """Resolve attached v2 ``reference.sqlite`` path for watermark signatures."""
+    for row in conn.execute("PRAGMA database_list").fetchall():
+        if str(row[1]) == "reference" and row[2]:
+            return Path(str(row[2]))
+    if fallback_db_path is not None:
+        inferred = infer_domain_layout(fallback_db_path)
+        if inferred is not None:
+            return inferred[1].reference_db_path
+    return None
 
 
 def verify_storage_ready(db_path: str | Path) -> int:

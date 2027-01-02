@@ -2473,6 +2473,44 @@
         }
       }
     },
+    "/api/v1/pool/states": {
+      "post": {
+        "tags": [
+          "pool"
+        ],
+        "summary": "官方彩池销量/滚存与奖级派彩奖金录入(200兼容别名)",
+        "description": "彩池资金状态与奖级派彩录入兼容别名（HTTP 200，与 /api/v1/pool-states 同源）。",
+        "operationId": "import_pool_state_alias_api_v1_pool_states_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PoolStateImportPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoolStateImportView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "期次不存在(先运行同步建期次)"
+          },
+          "422": {
+            "description": "奖级金额或无效场次序号不合法"
+          }
+        }
+      }
+    },
     "/api/v1/pool-states": {
       "post": {
         "tags": [

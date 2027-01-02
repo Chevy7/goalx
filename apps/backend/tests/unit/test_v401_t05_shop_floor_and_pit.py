@@ -21,7 +21,6 @@ from goalx_backend.data.pit import EvidenceGrade
 from goalx_backend.data.selection import CanonicalSelectionValuation, Market
 from goalx_backend.main import create_app
 from goalx_backend.modelling import calibrated
-from goalx_backend.modelling.pricing_kernel import DEFAULT_K_CONSERVATIVE
 from goalx_backend.models import (
     BetMode,
     LegInput,
@@ -102,7 +101,7 @@ def _make_valuation_receipt(
     return val.model_dump_json()
 
 
-def test_ex_h5_1_bet_view_exposes_all_5_markets_floor_parlay_uncertainty_and_tax_group(
+def test_ex_h5_1_bet_view_exposes_all_5_markets_floor_parlay_uncertainty_and_tax_group(  # noqa: PLR0915
     tmp_path: Path,
 ) -> None:
     """Ex-H5.1 (Seam 1): all 5 fixed-odds markets single/parlay floor & tax_group."""
@@ -198,11 +197,26 @@ def test_ex_h5_1_bet_view_exposes_all_5_markets_floor_parlay_uncertainty_and_tax
             )
             single_ids[mkt] = bid
 
-        # 2-leg non-HAD parlay (hhad on 2027-01-03 + crs on 2027-01-02):
-        # p_joint = 0.50 * 0.25 = 0.125
-        # sigma_joint = hypot(0.25 * 0.02, 0.50 * 0.01) = sqrt(0.00005)
-        # p_joint_lower = 0.125 - 1.5 * sqrt(0.00005) = 0.114393398...
-        # walk_away_floor = ceil((1 / p_joint_lower) * 100) / 100 = 8.75
+        # Same-competition, same-business-date 2-leg non-HAD parlay
+        # (both 英超 on 2027-01-03 -> eff_rho_stress = 0.08):
+        # Worked arithmetic (independent of joint_parlay_uncertainty):
+        #   p_joint = 0.50 * 0.40 = 0.20
+        #   s_1 = 0.40 * 0.04 = 0.016, s_2 = 0.50 * 0.05 = 0.025
+        #   var(rho=0.08) = 0.016^2 + 0.025^2 + 2 * 0.08 * 0.016 * 0.025 = 0.000945
+        #   p_lower(rho=0.08) = 0.20 - 1.5 * sqrt(0.000945) = 0.153889 (floor = 6.50)
+        #   vs rho=0.00 -> 0.20 - 1.5 * sqrt(0.000881) = 0.155478 (floor = 6.44)
+        f_same_day = fx_store.upsert_fixture(
+            conn, comp, "2027-01-03T15:30:00+00:00", teams[4], teams[5]
+        )
+        fx_store.upsert_match_code(
+            conn,
+            MatchCodeInput(
+                fixture_id=f_same_day,
+                kind="jingcai",
+                business_date="2027-01-03",
+                code="周日009",
+            ),
+        )
         parlay_id = bt_store.create_bet(conn, BetMode.LIVE, MarketKind.FIXED, 100.0)
         bt_store.add_leg(
             conn,
@@ -211,16 +225,16 @@ def test_ex_h5_1_bet_view_exposes_all_5_markets_floor_parlay_uncertainty_and_tax
                 fixture_id=f_target,
                 market_code="hhad",
                 selection_code="h",
-                locked_odds=2.10,
+                locked_odds=2.40,
                 goal_line=-1.0,
                 valuation_receipt=_make_valuation_receipt(
                     fixture_id=f_target,
                     market_code="hhad",
                     selection_code="h",
-                    quoted_odds=2.10,
+                    quoted_odds=2.40,
                     p_hat=0.50,
-                    sigma_p=0.02,
-                    p_lower=0.4744,
+                    sigma_p=0.04,
+                    p_lower=0.44,
                     goal_line=-1.0,
                 ),
             ),
@@ -229,28 +243,53 @@ def test_ex_h5_1_bet_view_exposes_all_5_markets_floor_parlay_uncertainty_and_tax
             conn,
             parlay_id,
             LegInput(
-                fixture_id=f_comp,
+                fixture_id=f_same_day,
                 market_code="crs",
                 selection_code="1:0",
-                locked_odds=4.50,
+                locked_odds=3.20,
                 valuation_receipt=_make_valuation_receipt(
-                    fixture_id=f_comp,
+                    fixture_id=f_same_day,
                     market_code="crs",
                     selection_code="1:0",
-                    quoted_odds=4.50,
-                    p_hat=0.25,
-                    sigma_p=0.01,
-                    p_lower=0.2372,
+                    quoted_odds=3.20,
+                    p_hat=0.40,
+                    sigma_p=0.05,
+                    p_lower=0.325,
+                ),
+            ),
+        )
+
+        # Live same-tax_group dead-zone shift bet on 2027-01-02 (f_comp):
+        # In-flight unrelated_id on 2027-01-02 already occupies ¥9,600 gross payout.
+        # Adding ¥400 @ 2.65 -> ¥1,060 gross -> combined ¥10,660 in (¥10,000, ¥12,500]
+        # dead_zone! With p_lower = 0.40, after-tax 1.25x floor shifts 2.50 -> 3.13!
+        dead_zone_bet_id = bt_store.create_bet(
+            conn, BetMode.LIVE, MarketKind.FIXED, 400.0
+        )
+        bt_store.add_leg(
+            conn,
+            dead_zone_bet_id,
+            LegInput(
+                fixture_id=f_comp,
+                market_code="hhad",
+                selection_code="h",
+                locked_odds=2.65,
+                goal_line=-1.0,
+                valuation_receipt=_make_valuation_receipt(
+                    fixture_id=f_comp,
+                    market_code="hhad",
+                    selection_code="h",
+                    quoted_odds=2.65,
+                    p_hat=0.43,
+                    sigma_p=0.02,
+                    p_lower=0.40,
+                    goal_line=-1.0,
                 ),
             ),
         )
         conn.commit()
     finally:
         conn.close()
-
-    expected_sigma_joint = math.hypot(0.25 * 0.02, 0.50 * 0.01)
-    expected_parlay_p_lower = 0.125 - DEFAULT_K_CONSERVATIVE * expected_sigma_joint
-    assert math.ceil((1.0 / expected_parlay_p_lower) * 100.0) / 100.0 == 8.75
 
     with TestClient(create_app(settings=settings)) as client:
         resp = client.get("/api/v1/bets", params={"mode": "live", "only_open": True})
@@ -268,11 +307,71 @@ def test_ex_h5_1_bet_view_exposes_all_5_markets_floor_parlay_uncertainty_and_tax
             assert view["legs"][0]["kickoff_utc"] == "2027-01-03T13:00:00+00:00", mkt
 
         parlay_view = by_id[parlay_id]
-        assert parlay_view["conservative_prob"] == pytest.approx(
-            expected_parlay_p_lower, abs=1e-6
-        )
-        assert parlay_view["walk_away_floor"] == 8.75
+        assert parlay_view["conservative_prob"] == pytest.approx(0.153889, abs=1e-6)
+        assert parlay_view["walk_away_floor"] == 6.50
         assert parlay_view["tax_group"] == "2027-01-03"
+
+        # Live same-tax_group dead-zone bet reflects 1.25x after-tax floor shift (3.13):
+        dz_view = by_id[dead_zone_bet_id]
+        assert dz_view["tax_group"] == "2027-01-02"
+        assert dz_view["conservative_prob"] == pytest.approx(0.40, abs=1e-6)
+        assert dz_view["walk_away_floor"] == 3.13
+
+        # F-1 regression: purchase and settle non-HAD bets (hhad & crs) and assert
+        # GET /api/v1/bets/history preserves conservative_prob & walk_away_floor.
+        bankroll_dep = client.post(
+            "/api/v1/bankroll/deposits",
+            json={"amount_cny": 5000.0, "note": "seed live bankroll"},
+        )
+        assert bankroll_dep.status_code == 201, bankroll_dep.text
+        for settled_mkt in ("hhad", "crs"):
+            bid = single_ids[settled_mkt]
+            rec_resp = client.post(
+                f"/api/v1/bets/{bid}/execution-receipt",
+                json={
+                    "outcome": "purchased",
+                    "terminal_odds": 2.65,
+                    "walk_away_floor": 2.50,
+                    "printed_stake": 200.0,
+                },
+            )
+            assert rec_resp.status_code == 201, rec_resp.text
+
+        draw_resp = client.post(
+            "/api/v1/draw-results",
+            json={
+                "source": "official",
+                "results": [
+                    {
+                        "fixture_id": f_target,
+                        "home_goals": 2,
+                        "away_goals": 1,
+                        "half_home_goals": 1,
+                        "half_away_goals": 0,
+                    }
+                ],
+            },
+        )
+        assert draw_resp.status_code == 201, draw_resp.text
+        settle_resp = client.post("/api/v1/settlements/run")
+        assert settle_resp.status_code == 200, settle_resp.text
+
+        all_bets = {row["id"]: row for row in client.get("/api/v1/bets").json()}
+        hist_resp = client.get("/api/v1/bets/history", params={"mode": "live"})
+        assert hist_resp.status_code == 200, hist_resp.text
+        hist_by_id = {row["id"]: row for row in hist_resp.json()["items"]}
+        for settled_mkt in ("hhad", "crs"):
+            bid = single_ids[settled_mkt]
+            assert bid in hist_by_id, settled_mkt
+            assert hist_by_id[bid]["conservative_prob"] == 0.40
+            assert hist_by_id[bid]["walk_away_floor"] == 2.50
+            assert (
+                hist_by_id[bid]["conservative_prob"]
+                == all_bets[bid]["conservative_prob"]
+            )
+            assert (
+                hist_by_id[bid]["walk_away_floor"] == all_bets[bid]["walk_away_floor"]
+            )
 
 
 def test_honest_missingness_never_fakes_floor_from_ev_snapshot_or_partial_parlay(
@@ -619,3 +718,243 @@ def test_create_bet_persists_pit_receipt_outside_write_tx_and_resists_lookahead(
         reloaded = next(item for item in listed if item["id"] == created["id"])
         assert reloaded["conservative_prob"] == pytest.approx(locked_prob, abs=1e-9)
         assert reloaded["walk_away_floor"] == locked_floor
+
+
+@pytest.mark.usefixtures("official_page")
+def test_parlay_bet_view_matches_ticket_valuation_rho_stress_and_live_tax(  # noqa: PLR0915
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F-2 & Spec (c).2: same-comp same-date parlay BetView == ticket-valuation."""
+    from apps.backend.tests.fixtures import decision_pages
+
+    from goalx_backend.betting.pricing_gate import (
+        DEFAULT_RHO_STRESS_SAME_COMP_DATE,
+        ParlayLegCorrelationMeta,
+        resolve_max_pairwise_rho_stress,
+    )
+    from goalx_backend.modelling import identification
+
+    now_anchor = datetime.now(UTC)
+    bdate = now_anchor.date().isoformat()
+    kickoff_a = (now_anchor + timedelta(days=1)).replace(microsecond=0)
+    kickoff_b = kickoff_a + timedelta(hours=2)
+
+    artifact_path = tmp_path / "cal_parlay_t05.json"
+    cells = {}
+    for mkt, ver_suffix in (("hhad", "hhad-c1"), ("ttg", "ttg-c1")):
+        bkt = calibrated.Bucket(
+            market=mkt,
+            price_band=calibrated.WILDCARD_BAND,
+            tier=calibrated.WILDCARD_TIER,
+            horizon=calibrated.WILDCARD_HORIZON,
+            dimensions=calibrated.WILDCARD_DIMENSIONS,
+        )
+        cells[bkt] = calibrated.Cell(
+            version=f"cal-t05-{ver_suffix}",
+            model=calibrated.MODEL,
+            policy=identification.PROFILE,
+            bucket=bkt,
+            available=now_anchor - timedelta(hours=2),
+            expires=now_anchor + timedelta(days=14),
+            floor=0.025,
+            shocks=((0.02, -0.01, 0.0, 0.0),),
+            validated=True,
+            support_matches=120,
+            support_weeks=12,
+            baseline_micro_sigma=0.014,
+        )
+    artifact = calibrated.CalibrationArtifact.build(
+        model_version=calibrated.MODEL,
+        policy_version=identification.PROFILE,
+        train_window_bounds=(
+            (now_anchor - timedelta(days=180)).date().isoformat(),
+            (now_anchor - timedelta(days=1)).date().isoformat(),
+        ),
+        touch_registration_id="t05-parlay-parity",
+        available=now_anchor - timedelta(hours=2),
+        expires=now_anchor + timedelta(days=14),
+        cells=cells,
+    )
+    calibrated.write_calibration_artifact(artifact_path, artifact)
+
+    layout, settings = _init_v2_env(tmp_path, calibration_artifact_path=artifact_path)
+    conn = db_mod.connect(layout.workstation_db_path, writable_peers=True)
+    try:
+        comp = fx_store.upsert_competition(conn, "英超", tier=Tier.TIER1)
+        t1 = fx_store.upsert_team(conn, "阿森纳")
+        t2 = fx_store.upsert_team(conn, "切尔西")
+        t3 = fx_store.upsert_team(conn, "利物浦")
+        t4 = fx_store.upsert_team(conn, "热刺")
+        t5 = fx_store.upsert_team(conn, "曼城")
+        t6 = fx_store.upsert_team(conn, "维拉")
+        fid_a = fx_store.upsert_fixture(conn, comp, kickoff_a.isoformat(), t1, t2)
+        fid_b = fx_store.upsert_fixture(conn, comp, kickoff_b.isoformat(), t3, t4)
+        fid_in_flight = fx_store.upsert_fixture(
+            conn, comp, kickoff_a.isoformat(), t5, t6
+        )
+        for fid_i, code_i in (
+            (fid_a, "周六001"),
+            (fid_b, "周六002"),
+            (fid_in_flight, "周六003"),
+        ):
+            fx_store.upsert_match_code(
+                conn,
+                MatchCodeInput(
+                    fixture_id=fid_i,
+                    kind="jingcai",
+                    business_date=bdate,
+                    code=code_i,
+                ),
+            )
+        fx_store.append_sale_status(
+            conn,
+            SaleStatusInput(
+                fixture_id=fid_a,
+                market_code="hhad",
+                sale_state="on_sale",
+                single_eligible=True,
+                observed_at=(now_anchor - timedelta(minutes=5)).isoformat(),
+            ),
+        )
+        fx_store.append_sale_status(
+            conn,
+            SaleStatusInput(
+                fixture_id=fid_b,
+                market_code="ttg",
+                sale_state="on_sale",
+                single_eligible=True,
+                observed_at=(now_anchor - timedelta(minutes=5)).isoformat(),
+            ),
+        )
+        # Seed existing live bet in same tax_group (bdate) occupying ¥9,200 gross:
+        in_flight_id = bt_store.create_bet(conn, BetMode.LIVE, MarketKind.FIXED, 4600.0)
+        bt_store.add_leg(
+            conn,
+            in_flight_id,
+            LegInput(
+                fixture_id=fid_in_flight,
+                market_code="had",
+                selection_code="h",
+                locked_odds=2.00,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    quote_state = {"home_1x2": 1.62, "draw_1x2": 4.10, "away_1x2": 5.20}
+    monkeypatch.setattr(
+        supply, "menu_receipt", lambda c, _at: decision_pages.receipt(c, now_anchor)
+    )
+    monkeypatch.setattr(
+        decision,
+        "official_face",
+        lambda c, p, f, _at: decision_pages.face(c, p, f, now_anchor),
+    )
+    monkeypatch.setattr(
+        supply,
+        "latest",
+        lambda _c, cuts_by_fid: {
+            k_fid: _build_hhad_reference_pages(
+                k_fid,
+                now_anchor,
+                kickoff_a if k_fid == fid_a else kickoff_b,
+                quote_state,
+            )
+            for k_fid in cuts_by_fid
+            if k_fid in (fid_a, fid_b)
+        },
+    )
+
+    eff_rho = resolve_max_pairwise_rho_stress(
+        [
+            ParlayLegCorrelationMeta(
+                fixture_id=fid_a, competition="英超", business_date=bdate
+            ),
+            ParlayLegCorrelationMeta(
+                fixture_id=fid_b, competition="英超", business_date=bdate
+            ),
+        ]
+    )
+    assert eff_rho >= DEFAULT_RHO_STRESS_SAME_COMP_DATE  # >= 0.08
+
+    with TestClient(create_app(settings=settings)) as client:
+        # 1. Read server-priced valuation_ids via research endpoint or read_book:
+        ro_conn = db_mod.connect(layout.workstation_db_path, readonly=True)
+        try:
+            loaded_cal = calibrated.load_calibration_artifact(
+                artifact_path, expected_model=calibrated.MODEL
+            )
+            book = decision.read_book(
+                ro_conn, now_anchor, [fid_a, fid_b], loaded_calibration=loaded_cal
+            )
+            val_a = book[(fid_a, "hhad", "h")].value
+            val_b = book[(fid_b, "ttg", "2")].value
+            assert isinstance(val_a, CanonicalSelectionValuation)
+            assert isinstance(val_b, CanonicalSelectionValuation)
+        finally:
+            ro_conn.close()
+
+        # Stake ¥120 * (1.90 * 4.50 = 8.55) = ¥1,026 gross; plus ¥9,200 in-flight =
+        # ¥10,226 combined gross -> dead_zone!
+        tv_resp = client.post(
+            "/api/v1/bets/ticket-valuation",
+            json={
+                "ticket_id": "parlay-parity-1",
+                "mode": "live",
+                "stake": 120.0,
+                "legs": [
+                    {
+                        "fixture_id": fid_a,
+                        "market_code": "hhad",
+                        "selection_code": "h",
+                        "goal_line": -1.0,
+                        "quoted_odds": val_a.quoted_odds,
+                        "valuation_id": val_a.valuation_id,
+                    },
+                    {
+                        "fixture_id": fid_b,
+                        "market_code": "ttg",
+                        "selection_code": "2",
+                        "goal_line": None,
+                        "quoted_odds": val_b.quoted_odds,
+                        "valuation_id": val_b.valuation_id,
+                    },
+                ],
+            },
+        )
+        assert tv_resp.status_code == 200, tv_resp.text
+        tv_joint = tv_resp.json()
+        assert tv_joint["cliff"]["zone"] == "dead_zone"
+
+        # Create the same 2-leg live parlay (without valuation_id so manual back-record
+        # creation isn't blocked by dead_zone, while PIT receipts attach cleanly):
+        create_resp = client.post(
+            "/api/v1/bets",
+            json={
+                "mode": "live",
+                "stake": 120.0,
+                "legs": [
+                    {
+                        "fixture_id": fid_a,
+                        "market_code": "hhad",
+                        "selection_code": "h",
+                        "goal_line": -1.0,
+                        "locked_odds": val_a.quoted_odds,
+                    },
+                    {
+                        "fixture_id": fid_b,
+                        "market_code": "ttg",
+                        "selection_code": "2",
+                        "locked_odds": val_b.quoted_odds,
+                    },
+                ],
+            },
+        )
+        assert create_resp.status_code == 201, create_resp.text
+        created = create_resp.json()
+        assert created["conservative_prob"] == pytest.approx(
+            round(tv_joint["p_lower"], 6), abs=1e-6
+        )
+        assert created["walk_away_floor"] == tv_joint["cliff"]["walk_away_odds_floor"]

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import sys
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -18,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from goalx_backend import tasks
 from goalx_backend.api.deps import ReadOnlyDbDep, WritablePeersDbDep, get_db
+from goalx_backend.betting import pool_strategy
 from goalx_backend.betting import settle as settle_mod
 from goalx_backend.betting.pool_strategy import (
     COLD_CALIBER_TEXT,
@@ -33,27 +33,17 @@ from goalx_backend.betting.pool_strategy import (
     default_base_picks,
     default_pick9_base_picks,
     evaluate_pool_slip_actuarial,
-    market_views,
     optimize_pool_actuarial_wheel,
     rank_pick9_subsets_2002,
     target_plan,
 )
 from goalx_backend.data import pool as pool_store
 from goalx_backend.data.ingest import zucai_official
-from goalx_backend.data.pool import PoolMatchView
 from goalx_backend.db import utc_now_iso
 from goalx_backend.models import IsoTimestamp
 
 router = APIRouter()
 DbDep = Annotated[sqlite3.Connection, Depends(get_db)]
-
-
-def _pool_market_views(
-    db: sqlite3.Connection, pool_period_id: int, now: str
-) -> list[PoolMatchView]:
-    pool_mod = sys.modules.get("goalx_backend.api.pool")
-    fn = getattr(pool_mod, "market_views", market_views)
-    return fn(db, pool_period_id, now)
 
 
 def parse_prize_tiers_dict(raw: object) -> dict[str, Any] | None:
@@ -226,7 +216,7 @@ def generate_cold_variants(payload: ColdVariantsPayload, db: DbDep) -> ColdVaria
             status_code=404, detail=f"period {payload.period_no} not found"
         )
     now = utc_now_iso()
-    views = _pool_market_views(db, pool_period_id, now)
+    views = pool_strategy.market_views(db, pool_period_id, now)
     pool_params = _resolve_actuarial_params(db, pool_period_id, payload, now=now)
     by_seq = {v.match_seq: v for v in views}
     if payload.base_picks is not None:
@@ -313,7 +303,7 @@ def build_target_plan(payload: TargetPlanPayload, db: DbDep) -> TargetPlanView:
             status_code=404, detail=f"period {payload.period_no} not found"
         )
     now = utc_now_iso()
-    views = _pool_market_views(db, pool_period_id, now)
+    views = pool_strategy.market_views(db, pool_period_id, now)
     pool_params = _resolve_actuarial_params(db, pool_period_id, payload, now=now)
     try:
         ticket, per_unit, units, reached, note = target_plan(
@@ -396,7 +386,7 @@ def evaluate_pool_slip(
                 )
             mapped.append(had)
         norm_picks[int(seq_str)] = mapped
-    views = _pool_market_views(db, pool_period_id, now)
+    views = pool_strategy.market_views(db, pool_period_id, now)
     try:
         return evaluate_pool_slip_actuarial(
             norm_picks,
@@ -473,7 +463,7 @@ def optimize_pool_wheel(
                 "（开奖后销量已严格屏蔽）"
             ),
         )
-    views = _pool_market_views(db, pool_period_id, now)
+    views = pool_strategy.market_views(db, pool_period_id, now)
     annotations = annotate_pool_matches(views)
     pick9_skeleton: Pick9SubsetSkeletonView | None = None
     candidate_seqs: list[int] | None = None
@@ -631,10 +621,22 @@ def _merge_structured_prize_tiers(
 
 @router.post(
     "/api/v1/pool/states",
+    operation_id="import_pool_state_alias_api_v1_pool_states_post",
+    summary="官方彩池销量/滚存与奖级派彩奖金录入(200兼容别名)",
     status_code=200,
     response_model=PoolStateImportView,
-    include_in_schema=False,
+    responses={
+        404: {"description": "期次不存在(先运行同步建期次)"},
+        422: {"description": "奖级金额或无效场次序号不合法"},
+    },
 )
+def import_pool_state_alias(
+    payload: PoolStateImportPayload, db: WritablePeersDbDep
+) -> PoolStateImportView:
+    """彩池资金状态与奖级派彩录入兼容别名（HTTP 200，与 /api/v1/pool-states 同源）。"""
+    return import_pool_state(payload, db)
+
+
 @router.post(
     "/api/v1/pool-states",
     summary="官方彩池销量/滚存与奖级派彩奖金录入(触发纸面池票自动结算)",

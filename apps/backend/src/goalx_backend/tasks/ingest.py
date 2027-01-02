@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 import resource
 import sqlite3
 import time
@@ -87,6 +86,7 @@ from goalx_backend.db import (
     connect,
     current_version,
     migrate,
+    table_exists,
     utc_now_iso,
 )
 from goalx_backend.evaluation import (
@@ -640,7 +640,11 @@ def _collect_fastlane_admitted_candidates(
             rem_s = (val.effective_salestop_utc - now).total_seconds()
             if not (0.0 < rem_s <= 3600.0):  # noqa: PLR2004
                 continue
-            floor = math.ceil((1.0 / val.p_lower) * 100.0) / 100.0
+            from goalx_backend.betting import tax_cliff  # noqa: PLC0415
+
+            floor = tax_cliff.walk_away_odds_floor(val.p_lower)
+            if floor is None:
+                continue
             ttl_s = max(1, int(rem_s))
             out.append(
                 ops_alerts.FastlaneAdmittedCandidate(
@@ -1004,18 +1008,25 @@ def understat_sync(
     赛季（一次性，不进调度）；leagues 缺省五大（俄超 rfpl 按需）。
     """
     settings = pkg_attr("get_settings", get_settings)()
-    with (
-        pkg_attr("task_conn", task_conn)() as conn,
-        pkg_attr("polite_client", polite_client)() as client,
-    ):
-        stats = understat.sync_understat(
-            conn,
-            settings,
-            client,
-            alias=alias_index(conn),
-            seasons=seasons,
-            leagues=leagues or rs.UNDERSTAT_DEFAULT_LEAGUES,
-        )
+    with pkg_attr("task_conn", task_conn)() as conn:
+        if not table_exists(conn, "understat_matches") or not table_exists(
+            conn, "understat_sync_runs"
+        ):
+            return {
+                **understat.stats_dict(
+                    understat.UnderstatSyncStats(observed_at=utc_now_iso())
+                ),
+                "status": "retired_v2",
+            }
+        with pkg_attr("polite_client", polite_client)() as client:
+            stats = understat.sync_understat(
+                conn,
+                settings,
+                client,
+                alias=alias_index(conn),
+                seasons=seasons,
+                leagues=leagues or rs.UNDERSTAT_DEFAULT_LEAGUES,
+            )
     return understat.stats_dict(stats)
 
 
@@ -1096,14 +1107,17 @@ def clubelo_sync(*, backfill: bool = False) -> dict[str, object]:
     拉全历史区间（一次性，不进调度）。站点不可达时抛出由调用方处置。
     """
     settings = pkg_attr("get_settings", get_settings)()
-    with (
-        pkg_attr("task_conn", task_conn)() as conn,
-        pkg_attr("polite_client", polite_client)() as client,
-    ):
-        if backfill:
-            stats = clubelo.backfill_history(conn, settings, client, date.today())
-        else:
-            stats = clubelo.sync_snapshot(conn, settings, client, date.today())
+    with pkg_attr("task_conn", task_conn)() as conn:
+        if not table_exists(conn, "elo_ratings"):
+            return {
+                **clubelo.stats_dict(clubelo.EloSyncStats()),
+                "status": "retired_v2",
+            }
+        with pkg_attr("polite_client", polite_client)() as client:
+            if backfill:
+                stats = clubelo.backfill_history(conn, settings, client, date.today())
+            else:
+                stats = clubelo.sync_snapshot(conn, settings, client, date.today())
     return clubelo.stats_dict(stats)
 
 

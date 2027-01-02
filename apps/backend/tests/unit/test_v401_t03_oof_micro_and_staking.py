@@ -721,20 +721,42 @@ def test_ex_h3_2_stake_advice_queries_v2_live_tax_group_and_baker_mchale(  # noq
             assert "1100" in body["reason"]
             assert "Baker-McHale" in body["reason"]
 
-        # 2. Baker-McHale shrinkage strictly lowers stake on higher sigma_p at same EV:
+        # 2a. Moderate sigma_p (ev_lower > 0): Baker-McHale shrinks stake, and
+        # co-supplied un-shrunk point ev=0.16 is clamped down to ev_lower=0.07!
         sharp = client.post(
             "/api/v1/stake-advice",
             json={
                 "mode": "live",
-                "bankroll": 20_000.0,
-                "ev": 0.14,
+                "bankroll": 50_000.0,
+                "ev": 0.07,
                 "odds": 2.00,
                 "p_hat": 0.58,
                 "sigma_p": 0.005,
                 "tax_group": "2027-01-03",
             },
         ).json()
-        noisy = client.post(
+        moderate = client.post(
+            "/api/v1/stake-advice",
+            json={
+                "mode": "live",
+                "bankroll": 50_000.0,
+                "ev": 0.16,
+                "odds": 2.00,
+                "p_hat": 0.58,
+                "sigma_p": 0.03,
+                "tax_group": "2027-01-03",
+            },
+        ).json()
+        assert moderate["stake"] > 0.0
+        assert moderate["shrinkage_factor"] < sharp["shrinkage_factor"]
+        assert moderate["stake"] < sharp["stake"]
+        assert moderate["full_kelly_fraction"] == pytest.approx(0.07, abs=1e-6)
+        assert sharp["stake"] % 2 == 0
+        assert moderate["stake"] % 2 == 0
+
+        # 2b. Wide sigma_p=0.18 (p_lower=0.31, ev_lower=-0.38 <= 0): co-supplied
+        # positive ev=0.14 MUST NOT bypass p_lower; live stake is blocked to 0.0!
+        wide_noisy = client.post(
             "/api/v1/stake-advice",
             json={
                 "mode": "live",
@@ -746,10 +768,8 @@ def test_ex_h3_2_stake_advice_queries_v2_live_tax_group_and_baker_mchale(  # noq
                 "tax_group": "2027-01-03",
             },
         ).json()
-        assert noisy["shrinkage_factor"] < sharp["shrinkage_factor"]
-        assert noisy["stake"] < sharp["stake"]
-        assert sharp["stake"] % 2 == 0
-        assert noisy["stake"] % 2 == 0
+        assert wide_noisy["stake"] == 0.0
+        assert wide_noisy["tier"] == "ev_non_positive"
 
         # 3. Optional draft legs exclude mutually exclusive open bet on same fixture:
         mutex = client.post(

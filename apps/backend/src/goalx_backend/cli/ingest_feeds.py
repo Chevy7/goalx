@@ -22,6 +22,7 @@ from goalx_backend.cli.runtime import (
     _corpus_handles,
     _research_conn,
     _write_json,
+    require_v1_table_or_exit,
     resolve_corpus_anchor,
     resolve_settings,
     resolve_task_conn,
@@ -59,7 +60,6 @@ from goalx_backend.data.ingest.shell import browser_ssl_context
 from goalx_backend.db import (
     connect,
     connect_research,
-    table_exists,
 )
 from goalx_backend.evaluation import (
     menu_baseline,
@@ -694,12 +694,15 @@ def _cmd_tm_snapshot_sync(args: argparse.Namespace) -> None:
     settings = resolve_settings()
     conn = connect_research(args.db or settings.research_db_path)
     try:
-        if not table_exists(conn, "tm_snap_runs"):
-            raise SystemExit(
-                "tm-snapshot-sync 已随五域 Schema v2 退役（旧快照表 tm_snap_* "
-                "已归档移除；现役任期身份请改用 srct-tenure-silver / "
-                "srct-tenure-reconcile）"
-            )
+        require_v1_table_or_exit(
+            conn,
+            "tm_snap_runs",
+            command="tm-snapshot-sync",
+            table_desc="旧快照表 tm_snap_*",
+            replacement=(
+                "现役任期身份请改用 srct-tenure-silver / srct-tenure-reconcile"
+            ),
+        )
         summary = tm_snapshot.sync_snapshot(
             conn,
             downloads_dir=Path(args.downloads_dir),
@@ -719,11 +722,13 @@ def _cmd_tm_player_bridge(args: argparse.Namespace) -> None:
     settings = resolve_settings()
     conn = connect_research(args.db or settings.research_db_path)
     try:
-        if not table_exists(conn, "tm_player_links"):
-            raise SystemExit(
-                "tm-player-bridge 已随五域 Schema v2 退役（旧桥表 tm_player_links "
-                "已归档移除；现役任期身份请改用 srct-tenure-reconcile）"
-            )
+        require_v1_table_or_exit(
+            conn,
+            "tm_player_links",
+            command="tm-player-bridge",
+            table_desc="旧桥表 tm_player_links",
+            replacement="现役任期身份请改用 srct-tenure-reconcile",
+        )
         result, run_id = tpi.run_bridge(
             conn, corpus_root=Path(args.corpus_root or settings.corpus_root)
         )
