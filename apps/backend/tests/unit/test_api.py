@@ -1682,28 +1682,6 @@ def test_pool_slip_over_combination_limit_rejected(api_client: TestClient) -> No
     assert api_client.get("/api/v1/bet-slips").json() == []
 
 
-def test_manual_join_endpoint(api_client: TestClient) -> None:
-    fixture_id = _fixture_id(api_client)
-    assert (
-        api_client.post(
-            f"/api/v1/fixtures/{fixture_id}/join",
-            json={"event_id": "evt-manual", "sport_key": "soccer_epl"},
-        ).status_code
-        == 200
-    )
-    today = api_client.get(
-        "/api/v1/fixtures/today", params={"date": BUSINESS_DATE}
-    ).json()
-    assert today[0]["joined"] is True
-    assert (
-        api_client.post(
-            "/api/v1/fixtures/999/join",
-            json={"event_id": "x", "sport_key": "y"},
-        ).status_code
-        == 404
-    )
-
-
 def test_live_purchase_correction_and_counterfactual_exclusion(
     api_client: TestClient,
 ) -> None:

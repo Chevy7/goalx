@@ -20,12 +20,12 @@ from loguru import logger
 from goalx_backend.data import fixtures as fx_store
 from goalx_backend.data import pool as pool_store
 from goalx_backend.data.ingest import fdhist
-from goalx_backend.db import atomic, utc_now_iso
-from goalx_backend.llm.store import IntelDraft, insert_intel_observation
-from goalx_backend.modelling.team_align import (
+from goalx_backend.data.team_aliases import (
     match_model_team,
     ordered_english_aliases_for_team,
 )
+from goalx_backend.db import atomic, utc_now_iso
+from goalx_backend.llm.store import IntelDraft, insert_intel_observation
 
 # 竞彩 sport key → football-data 联赛码（六联赛，票 26 冻结范围）
 _SPORT_KEY_TO_FD = {

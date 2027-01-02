@@ -20,7 +20,7 @@ require_ignore_directive_reasons = "error"
 
 [[modules]]
 path = "goalx_backend.api"
-depends_on = ["goalx_backend.api.polymarket", "goalx_backend.errors", "goalx_backend.modelling", "goalx_backend.modelling.team_align", "goalx_backend.llm", "goalx_backend.data.results", "goalx_backend.data.fixtures", "goalx_backend.data.leagues", "goalx_backend.tasks", "goalx_backend.odds_math", "goalx_backend.db", "goalx_backend.data.mapping", "goalx_backend.data.corpus_store", "goalx_backend.data.jc_srct_identity", "goalx_backend.betting", "goalx_backend.data.quote_evidence", "goalx_backend.data.pool", "goalx_backend.models", "goalx_backend.data.corpus_duckdb", "goalx_backend.data.polymarket_replay", "goalx_backend.markets", "goalx_backend.config", "goalx_backend.data.ingest", "goalx_backend.data.today", "goalx_backend.data.sale_clock", "goalx_backend.data.selection", "goalx_backend.data.venues", "goalx_backend.data.endogenous_features"]
+depends_on = ["goalx_backend.api.polymarket", "goalx_backend.errors", "goalx_backend.modelling", "goalx_backend.data.team_aliases", "goalx_backend.llm", "goalx_backend.data.results", "goalx_backend.data.fixtures", "goalx_backend.data.leagues", "goalx_backend.tasks", "goalx_backend.odds_math", "goalx_backend.db", "goalx_backend.data.mapping", "goalx_backend.data.corpus_store", "goalx_backend.data.jc_srct_identity", "goalx_backend.betting", "goalx_backend.data.quote_evidence", "goalx_backend.data.pool", "goalx_backend.models", "goalx_backend.data.corpus_duckdb", "goalx_backend.data.polymarket_replay", "goalx_backend.markets", "goalx_backend.config", "goalx_backend.data.ingest", "goalx_backend.data.today", "goalx_backend.data.sale_clock", "goalx_backend.data.selection", "goalx_backend.data.venues", "goalx_backend.data.endogenous_features"]
 
 [[modules]]
 path = "goalx_backend.api.accuracy"
@@ -28,11 +28,11 @@ depends_on = ["goalx_backend.api", "goalx_backend.evaluation"]
 
 [[modules]]
 path = "goalx_backend.api.ops"
-depends_on = ["goalx_backend.api", "goalx_backend.config", "goalx_backend.data.corpus_store", "goalx_backend.data.jc_srct_identity", "goalx_backend.data.ops_sentinel", "goalx_backend.data.today", "goalx_backend.db", "goalx_backend.evaluation", "goalx_backend.tasks"]
+depends_on = ["goalx_backend.api", "goalx_backend.config", "goalx_backend.data.anchor_sentinel_store", "goalx_backend.data.corpus_store", "goalx_backend.data.jc_srct_identity", "goalx_backend.data.ops_sentinel", "goalx_backend.data.today", "goalx_backend.db", "goalx_backend.tasks"]
 
 [[modules]]
 path = "goalx_backend.api.polymarket"
-depends_on = ["goalx_backend.config", "goalx_backend.data.corpus_duckdb", "goalx_backend.data.ingest", "goalx_backend.data.polymarket_replay", "goalx_backend.evaluation", "goalx_backend.modelling", "goalx_backend.models"]
+depends_on = ["goalx_backend.config", "goalx_backend.data.corpus_duckdb", "goalx_backend.data.ingest", "goalx_backend.data.polymarket_replay", "goalx_backend.modelling", "goalx_backend.models"]
 
 [[modules]]
 path = "goalx_backend.api.validation"
@@ -48,7 +48,7 @@ depends_on = []
 
 [[modules]]
 path = "goalx_backend.cli"
-depends_on = ["goalx_backend.data.cid177_diagnosis", "goalx_backend.data.tm_player_identity", "goalx_backend.data.jc_srct_dispositions", "goalx_backend.evaluation", "goalx_backend.data.mapping", "goalx_backend.data.decade_context", "goalx_backend.data.identity_ledger", "goalx_backend.data.reconcile", "goalx_backend.modelling.team_align", "goalx_backend.data.jc_hhad_gold", "goalx_backend.data.jc_settlement", "goalx_backend.data.duck_limits", "goalx_backend.data.ingest", "goalx_backend.config", "goalx_backend.data.corpus_store", "goalx_backend.data.ingest.e2e_corpus", "goalx_backend.data.results", "goalx_backend.data.corpus_gate", "goalx_backend.data.ingest.srct_remat", "goalx_backend.data.corpus_duckdb", "goalx_backend.modelling", "goalx_backend.data.delay_survival", "goalx_backend.data.fixtures", "goalx_backend.data.gold_repair", "goalx_backend.run_fingerprint", "goalx_backend.data.identity_repair", "goalx_backend.llm", "goalx_backend.data.ingest.guardian_silver", "goalx_backend.db", "goalx_backend.datasets", "goalx_backend.data.jc_srct_identity", "goalx_backend.morning_check", "goalx_backend.data.quote_evidence", "goalx_backend.watchdog", "goalx_backend.data.prematch_standings", "goalx_backend.data.restore_audit", "goalx_backend.tasks", "goalx_backend.data.close_alignment", "goalx_backend.betting", "goalx_backend.data.srct_tenure_reconcile", "goalx_backend.data.jc_menu", "goalx_backend.data.ops_alerts", "goalx_backend.data.coverage_types", "goalx_backend.ops_deploy", "goalx_backend.storage_layout", "goalx_backend.storage_cutover", "goalx_backend.storage_backup", "goalx_backend.data.research_ledger", "goalx_backend.data.venues"]
+depends_on = ["goalx_backend.data.cid177_diagnosis", "goalx_backend.data.tm_player_identity", "goalx_backend.data.jc_srct_dispositions", "goalx_backend.evaluation", "goalx_backend.data.mapping", "goalx_backend.data.decade_context", "goalx_backend.data.identity_ledger", "goalx_backend.data.reconcile", "goalx_backend.data.team_aliases", "goalx_backend.data.jc_hhad_gold", "goalx_backend.data.jc_settlement", "goalx_backend.data.duck_limits", "goalx_backend.data.ingest", "goalx_backend.config", "goalx_backend.data.corpus_store", "goalx_backend.data.ingest.e2e_corpus", "goalx_backend.data.results", "goalx_backend.data.corpus_gate", "goalx_backend.data.ingest.srct_remat", "goalx_backend.data.corpus_duckdb", "goalx_backend.modelling", "goalx_backend.data.delay_survival", "goalx_backend.data.fixtures", "goalx_backend.data.gold_repair", "goalx_backend.run_fingerprint", "goalx_backend.data.identity_repair", "goalx_backend.llm", "goalx_backend.data.ingest.guardian_silver", "goalx_backend.db", "goalx_backend.datasets", "goalx_backend.data.jc_srct_identity", "goalx_backend.morning_check", "goalx_backend.data.quote_evidence", "goalx_backend.watchdog", "goalx_backend.data.prematch_standings", "goalx_backend.data.restore_audit", "goalx_backend.tasks", "goalx_backend.data.close_alignment", "goalx_backend.betting", "goalx_backend.data.srct_tenure_reconcile", "goalx_backend.data.jc_menu", "goalx_backend.data.ops_alerts", "goalx_backend.data.coverage_types", "goalx_backend.ops_deploy", "goalx_backend.storage_layout", "goalx_backend.storage_cutover", "goalx_backend.storage_backup", "goalx_backend.data.research_ledger", "goalx_backend.data.venues"]
 
 [[modules]]
 path = "goalx_backend.config"
@@ -93,6 +93,10 @@ depends_on = ["goalx_backend.data.decision_supply", "goalx_backend.data.jc_menu"
 [[modules]]
 path = "goalx_backend.data"
 depends_on = []
+
+[[modules]]
+path = "goalx_backend.data.anchor_sentinel_store"
+depends_on = ["goalx_backend.db"]
 
 [[modules]]
 path = "goalx_backend.data.close_alignment"
@@ -384,7 +388,7 @@ depends_on = ["goalx_backend.errors", "goalx_backend.storage_layout"]
 
 [[modules]]
 path = "goalx_backend.evaluation"
-depends_on = ["goalx_backend.data.corpus_store", "goalx_backend.data.fixtures", "goalx_backend.data.far_rows", "goalx_backend.data.identity_ledger", "goalx_backend.data.jc_menu", "goalx_backend.markets", "goalx_backend.data.mapping", "goalx_backend.data.jc_srct_identity", "goalx_backend.data.jc_hhad_gold", "goalx_backend.data.results", "goalx_backend.data.pool", "goalx_backend.data.polymarket_replay", "goalx_backend.data.gold_reader", "goalx_backend.data.coach_changes", "goalx_backend.data.silver", "goalx_backend.data.srct_identity", "goalx_backend.config", "goalx_backend.errors", "goalx_backend.money", "goalx_backend.settlement", "goalx_backend.betting", "goalx_backend.data.coverage_types", "goalx_backend.data.delay_survival", "goalx_backend.data.sale_clock", "goalx_backend.run_fingerprint", "goalx_backend.odds_math", "goalx_backend.data.jc_hhad_features", "goalx_backend.data.kernel_reads", "goalx_backend.data.leagues", "goalx_backend.data.formations", "goalx_backend.modelling", "goalx_backend.modelling.strength", "goalx_backend.data.quote_evidence", "goalx_backend.db", "goalx_backend.modelling.lag_features", "goalx_backend.data.pedigree", "goalx_backend.data.pit", "goalx_backend.data.player_impact", "goalx_backend.data.research_ledger", "goalx_backend.storage_layout", "goalx_backend.data.ingest", "goalx_backend.data.ingest.srct_remat", "goalx_backend.data.selection", "goalx_backend.data.corpus_duckdb", "goalx_backend.data.news", "goalx_backend.data.decision_window", "goalx_backend.data.decision_supply"]
+depends_on = ["goalx_backend.data.anchor_sentinel_store", "goalx_backend.data.corpus_store", "goalx_backend.data.fixtures", "goalx_backend.data.far_rows", "goalx_backend.data.identity_ledger", "goalx_backend.data.jc_menu", "goalx_backend.markets", "goalx_backend.data.mapping", "goalx_backend.data.jc_srct_identity", "goalx_backend.data.jc_hhad_gold", "goalx_backend.data.results", "goalx_backend.data.pool", "goalx_backend.data.polymarket_replay", "goalx_backend.data.gold_reader", "goalx_backend.data.coach_changes", "goalx_backend.data.silver", "goalx_backend.data.srct_identity", "goalx_backend.config", "goalx_backend.errors", "goalx_backend.money", "goalx_backend.settlement", "goalx_backend.betting", "goalx_backend.data.coverage_types", "goalx_backend.data.delay_survival", "goalx_backend.data.sale_clock", "goalx_backend.run_fingerprint", "goalx_backend.odds_math", "goalx_backend.data.jc_hhad_features", "goalx_backend.data.kernel_reads", "goalx_backend.data.leagues", "goalx_backend.data.formations", "goalx_backend.modelling", "goalx_backend.modelling.strength", "goalx_backend.data.quote_evidence", "goalx_backend.db", "goalx_backend.modelling.lag_features", "goalx_backend.data.pedigree", "goalx_backend.data.pit", "goalx_backend.data.player_impact", "goalx_backend.data.research_ledger", "goalx_backend.storage_layout", "goalx_backend.data.ingest", "goalx_backend.data.ingest.srct_remat", "goalx_backend.data.selection", "goalx_backend.data.corpus_duckdb", "goalx_backend.data.news", "goalx_backend.data.decision_window", "goalx_backend.data.decision_supply"]
 
 [[modules]]
 path = "goalx_backend.export_openapi"
@@ -400,7 +404,7 @@ depends_on = ["goalx_backend.config", "goalx_backend.evaluation", "goalx_backend
 
 [[modules]]
 path = "goalx_backend.llm"
-depends_on = ["goalx_backend.config", "goalx_backend.data.ingest", "goalx_backend.data.ingest.guardian_silver", "goalx_backend.modelling.team_align", "goalx_backend.db", "goalx_backend.errors", "goalx_backend.data.fixtures", "goalx_backend.data.results", "goalx_backend.rate_limit", "goalx_backend.data.pool", "goalx_backend.evaluation", "goalx_backend.modelling", "goalx_backend.data.quote_evidence"]
+depends_on = ["goalx_backend.config", "goalx_backend.data.ingest", "goalx_backend.data.ingest.guardian_silver", "goalx_backend.data.team_aliases", "goalx_backend.db", "goalx_backend.errors", "goalx_backend.data.fixtures", "goalx_backend.data.results", "goalx_backend.rate_limit", "goalx_backend.data.pool", "goalx_backend.evaluation", "goalx_backend.modelling", "goalx_backend.data.quote_evidence"]
 
 [[modules]]
 path = "goalx_backend.ops_deploy"
@@ -424,7 +428,7 @@ depends_on = []
 
 [[modules]]
 path = "goalx_backend.modelling"
-depends_on = ["goalx_backend.data.jc_hhad_features", "goalx_backend.data.leagues", "goalx_backend.modelling.strength", "goalx_backend.modelling.team_align", "goalx_backend.data.results", "goalx_backend.data.fixtures", "goalx_backend.odds_math", "goalx_backend.db", "goalx_backend.markets", "goalx_backend.data.hygiene", "goalx_backend.data.selection", "goalx_backend.data.kernel_reads"]
+depends_on = ["goalx_backend.data.jc_hhad_features", "goalx_backend.data.leagues", "goalx_backend.modelling.strength", "goalx_backend.data.team_aliases", "goalx_backend.data.results", "goalx_backend.data.fixtures", "goalx_backend.odds_math", "goalx_backend.db", "goalx_backend.markets", "goalx_backend.data.hygiene", "goalx_backend.data.selection", "goalx_backend.data.kernel_reads"]
 
 [[modules]]
 path = "goalx_backend.modelling.elo"
@@ -484,7 +488,7 @@ depends_on = []
 
 [[modules]]
 path = "goalx_backend.tasks"
-depends_on = ["goalx_backend.data.far_rows", "goalx_backend.data.sale_clock", "goalx_backend.config", "goalx_backend.llm", "goalx_backend.data.pedigree", "goalx_backend.models", "goalx_backend.data.ingest.srct_remat", "goalx_backend.data.formations", "goalx_backend.data.gold", "goalx_backend.modelling", "goalx_backend.data.quote_evidence", "goalx_backend.data.today", "goalx_backend.data.corpus_store", "goalx_backend.data.leagues", "goalx_backend.data.publications", "goalx_backend.db", "goalx_backend.data.jc_srct_identity", "goalx_backend.markets", "goalx_backend.betting", "goalx_backend.settlement", "goalx_backend.data.identity_repair", "goalx_backend.data.price_ledger", "goalx_backend.data.identity_audit", "goalx_backend.modelling.team_align", "goalx_backend.data.results", "goalx_backend.data.reconcile", "goalx_backend.data.prematch_standings", "goalx_backend.evaluation", "goalx_backend.data.corpus_duckdb", "goalx_backend.data.ingest.coverage_reads", "goalx_backend.data.read_manifest", "goalx_backend.data.mapping", "goalx_backend.data.gold_reader", "goalx_backend.data.coach_crosscheck", "goalx_backend.data.jc_hhad_gold", "goalx_backend.data.ingest", "goalx_backend.data.srct_tenure_reconcile", "goalx_backend.data.srct_tenure_silver", "goalx_backend.data.identity_ledger", "goalx_backend.data.coach_changes", "goalx_backend.data.cutover_recompute", "goalx_backend.data.duck_limits", "goalx_backend.data.jc_menu", "goalx_backend.data.pool", "goalx_backend.data.fixtures", "goalx_backend.data.ops_alerts", "goalx_backend.storage_layout", "goalx_backend.storage_backup", "goalx_backend.data.research_ledger", "goalx_backend.data.tm_player_identity", "goalx_backend.data.player_impact", "goalx_backend.data.endogenous_features", "goalx_backend.data.silver_compaction", "goalx_backend.data.selection"]
+depends_on = ["goalx_backend.data.far_rows", "goalx_backend.data.sale_clock", "goalx_backend.config", "goalx_backend.llm", "goalx_backend.data.pedigree", "goalx_backend.models", "goalx_backend.data.ingest.srct_remat", "goalx_backend.data.formations", "goalx_backend.data.gold", "goalx_backend.modelling", "goalx_backend.data.quote_evidence", "goalx_backend.data.today", "goalx_backend.data.corpus_store", "goalx_backend.data.leagues", "goalx_backend.data.publications", "goalx_backend.db", "goalx_backend.data.jc_srct_identity", "goalx_backend.markets", "goalx_backend.betting", "goalx_backend.settlement", "goalx_backend.data.identity_repair", "goalx_backend.data.price_ledger", "goalx_backend.data.identity_audit", "goalx_backend.data.team_aliases", "goalx_backend.data.results", "goalx_backend.data.reconcile", "goalx_backend.data.prematch_standings", "goalx_backend.evaluation", "goalx_backend.data.corpus_duckdb", "goalx_backend.data.ingest.coverage_reads", "goalx_backend.data.read_manifest", "goalx_backend.data.mapping", "goalx_backend.data.gold_reader", "goalx_backend.data.coach_crosscheck", "goalx_backend.data.jc_hhad_gold", "goalx_backend.data.ingest", "goalx_backend.data.srct_tenure_reconcile", "goalx_backend.data.srct_tenure_silver", "goalx_backend.data.identity_ledger", "goalx_backend.data.coach_changes", "goalx_backend.data.cutover_recompute", "goalx_backend.data.duck_limits", "goalx_backend.data.jc_menu", "goalx_backend.data.pool", "goalx_backend.data.fixtures", "goalx_backend.data.ops_alerts", "goalx_backend.storage_layout", "goalx_backend.storage_backup", "goalx_backend.data.research_ledger", "goalx_backend.data.tm_player_identity", "goalx_backend.data.player_impact", "goalx_backend.data.endogenous_features", "goalx_backend.data.silver_compaction", "goalx_backend.data.selection"]
 
 [[modules]]
 path = "goalx_backend.watchdog"

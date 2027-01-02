@@ -65,11 +65,6 @@ def test_ask_malformed_json_is_422_not_500(client: TestClient) -> None:
     assert resp.status_code == 422
 
 
-def test_manual_join_rejects_empty_strings(client: TestClient) -> None:
-    resp = client.post(f"{V1}/fixtures/1/join", json={"event_id": "", "sport_key": ""})
-    assert resp.status_code == 422
-
-
 def test_create_bet_rejects_empty_request_id(client: TestClient) -> None:
     resp = client.post(
         f"{V1}/bets",

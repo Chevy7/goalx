@@ -144,26 +144,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/fixtures/{fixture_id}/join": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * 人工映射欧赔事件
-         * @description 把 fixture 手工映射到 The Odds API event（join_method=manual）。
-         */
-        post: operations["set_manual_join_api_v1_fixtures__fixture_id__join_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/fixtures/{fixture_id}/had-quote": {
         parameters: {
             query?: never;
@@ -4476,16 +4456,6 @@ export interface components {
             /** Generated At */
             generated_at: string;
         };
-        /**
-         * ManualJoinPayload
-         * @description 人工映射输入（时间窗 join 残余补齐，票 20）。
-         */
-        ManualJoinPayload: {
-            /** Event Id */
-            event_id: string;
-            /** Sport Key */
-            sport_key: string;
-        };
         /** @enum {string} */
         Market: "had" | "hhad" | "ttg" | "crs" | "hafu";
         /**
@@ -5859,7 +5829,7 @@ export interface components {
         };
         /**
          * PoolPeriodDetailView
-         * @description 期次详情：对阵选择档（ttt14 三向 / goals4 进球档）+ 资金状态 + 口径说明。
+         * @description 期次详情：对阵选择档（ttt14 / goals4 / htft6）+ 资金状态 + 口径说明。
          */
         PoolPeriodDetailView: {
             /** Period No */
@@ -6133,7 +6103,7 @@ export interface components {
          * PoolStateImportPayload
          * @description 官方销量/滚存与开奖派彩奖金录入入口（票 43 + WC-10 派彩闭环）。
          *
-         *     支持结构化录入 ttt14/pick9/goals4 当期一/二等奖单注官方派彩金额及无效场次标记，
+         *     支持结构化录入 ttt14/pick9/goals4/htft6 一/二等奖单注官方派彩金额及无效场次标记，
          *     幂等合并并记录来源与录入时刻；触发该期纸面池票自动核对结算。
          */
         PoolStateImportPayload: {
@@ -7724,50 +7694,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OddsSnapshotView"][];
-                };
-            };
-            /** @description fixture 不存在 */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    set_manual_join_api_v1_fixtures__fixture_id__join_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                fixture_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ManualJoinPayload"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
                 };
             };
             /** @description fixture 不存在 */

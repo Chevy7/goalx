@@ -225,7 +225,6 @@ uv run --no-sync python -m goalx_backend.cli identity-adjudicate --queue
 | `/draw-results` · `/draw-results/preview` | POST | 开奖人工录入 / 改动前影响预览 |
 | `/settlements/run` | POST | 手动触发结算批跑 |
 | `/pool-states` | POST | AI 代采导入：官方彩池销量/滚存 |
-| `/fixtures/{id}/join` | POST | 人工映射欧赔事件 |
 | `/stake-advice` | POST | 仓位建议 |
 | `/bankroll` · `/bankroll/deposits` | GET/POST | 资金池状态 / 入金登记 |
 | `/fixtures/today` · `/fixtures/{id}/research` | GET | 作战台 / 单场深研 |

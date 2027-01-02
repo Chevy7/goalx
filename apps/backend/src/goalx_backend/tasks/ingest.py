@@ -75,6 +75,14 @@ from goalx_backend.data.ingest.shell import browser_ssl_context, polite_client
 from goalx_backend.data.quote_evidence import (
     bind_quote_reads,
 )
+from goalx_backend.data.team_aliases import (
+    alias_index,
+    clubelo_alias_for_team,
+    sync_tm_club_aliases,
+)
+from goalx_backend.data.team_aliases import (
+    trusted_alias_sets as team_align_trusted_sets,
+)
 from goalx_backend.db import (
     connect,
     current_version,
@@ -88,14 +96,6 @@ from goalx_backend.llm.collect import collect_pool_intel
 from goalx_backend.llm.collect import stats_dict as intel_stats_dict
 from goalx_backend.llm.okooo_formation import collect_injury_intel, injury_stats_dict
 from goalx_backend.llm.sina_intel import collect_sina_injury_intel, sina_stats_dict
-from goalx_backend.modelling.team_align import (
-    alias_index,
-    clubelo_alias_for_team,
-    sync_tm_club_aliases,
-)
-from goalx_backend.modelling.team_align import (
-    trusted_alias_sets as team_align_trusted_sets,
-)
 from goalx_backend.tasks._shared import (
     _SENTINEL_BUSY_TIMEOUT_MS,
     _diff_temp_dir,

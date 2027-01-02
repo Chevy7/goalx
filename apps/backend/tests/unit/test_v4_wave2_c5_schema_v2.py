@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 
 import duckdb
 import polars as pl
 import pytest
 from fastapi.testclient import TestClient
 
-from goalx_backend import db, storage_layout, storage_schemas
+from goalx_backend import db, storage_backup, storage_layout, storage_schemas
 from goalx_backend.betting import ledger_audit
 from goalx_backend.betting import store as bt_store
 from goalx_backend.config import Settings
@@ -202,7 +203,13 @@ def test_c5_money_decimal_helpers() -> None:
 
 def test_c5_v1_to_v2_backup_first_migration_and_300_cent_conservation(  # noqa: PLR0915
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(
+        storage_backup.shutil,
+        "disk_usage",
+        lambda _p: SimpleNamespace(total=10**12, used=0, free=10**12),
+    )
     layout = storage_layout.StorageLayout(state_root=tmp_path / "state")
     _seed_v1_three_db_stack(layout)
 

@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from goalx_backend.api.deps import ReadOnlyDbDep, WritablePeersDbDep, get_db
+from goalx_backend.api.deps import ReadOnlyDbDep, get_db
 from goalx_backend.api.fixture_research import (
     build_fixture_research_view,
 )
@@ -30,7 +30,6 @@ from goalx_backend.api.fixture_schemas import (
     HalfNpxgCardView,  # noqa: F401
     KernelWaterfallStep,  # noqa: F401
     LineupPlayerView,  # noqa: F401
-    ManualJoinPayload,
     MultiMarketTimelinePoint,  # noqa: F401
     OddsSnapshotView,
     ScoreMatrixLabView,  # noqa: F401
@@ -51,6 +50,7 @@ from goalx_backend.data import (
     jc_srct_identity,
     mapping,
     quote_evidence,
+    team_aliases,
     today,
 )
 from goalx_backend.data import fixtures as fx_store
@@ -66,7 +66,7 @@ from goalx_backend.data.today import (
 )
 from goalx_backend.db import atomic
 from goalx_backend.db import connect as db_connect
-from goalx_backend.modelling import calibrated, team_align
+from goalx_backend.modelling import calibrated
 from goalx_backend.models import IsoTimestamp
 
 router = APIRouter(prefix="/api/v1/fixtures", tags=["fixtures"])
@@ -157,7 +157,7 @@ def _live_today_cache_key(
             ),
             (
                 f"{mapping.identity_link_watermark(db)}|"
-                f"{team_align.team_aliases_watermark(db)}|"
+                f"{team_aliases.team_aliases_watermark(db)}|"
                 f"{jc_srct_identity.adjudication_watermark(adj_db_path)}"
             ),
             (
@@ -589,26 +589,6 @@ def get_fixture_odds(
         )
         for row in fx_store.odds_history(db, fixture_id, market)
     ]
-
-
-@router.post(
-    "/{fixture_id}/join",
-    summary="人工映射欧赔事件",
-    response_model=dict[str, str],
-    responses={404: {"description": "fixture 不存在"}},
-)
-def set_manual_join(
-    fixture_id: int, payload: ManualJoinPayload, db: WritablePeersDbDep
-) -> dict[str, str]:
-    """把 fixture 手工映射到 The Odds API event（join_method=manual）。"""
-    if fx_store.get_fixture(db, fixture_id) is None:
-        raise HTTPException(status_code=404, detail="fixture not found")
-    fx_store.set_odds_api_join(
-        db, fixture_id, payload.event_id, payload.sport_key, "manual"
-    )
-    db.commit()
-    today.invalidate_today_watermarks()
-    return {"status": "joined", "method": "manual"}
 
 
 @router.get(

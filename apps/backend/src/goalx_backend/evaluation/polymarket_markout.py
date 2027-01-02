@@ -21,6 +21,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from goalx_backend.data.ingest import polymarket as pm
+from goalx_backend.data.polymarket_replay import MakerTakerReplayConfig
 from goalx_backend.evaluation import polymarket_replay as pmr
 
 AutoPullReason = Literal["lineup_window_auto_pull", "sharp_velocity_auto_pull"]
@@ -38,12 +39,6 @@ def _require_aware_utc(dt: datetime, label: str) -> datetime:
     if dt.tzinfo is None or dt.utcoffset() is None:
         raise ValueError(f"{label} 必须为带时区时间戳，收到 naive datetime: {dt}")
     return dt.astimezone(UTC)
-
-
-def _require_positive_finite(value: float, label: str) -> float:
-    if not math.isfinite(value) or value <= 0.0:
-        raise ValueError(f"{label} 必须 > 0 且为有限数，收到 {value}")
-    return float(value)
 
 
 def _floor_tick(price: float, tick_size: float) -> float:
@@ -97,64 +92,6 @@ class SharpTimelinePoint:
     fair_prob: float
     sharp_velocity_pp_per_15m: float = 0.0
     synchronous_sharp_count: int = 0
-
-
-@dataclass(frozen=True)
-class MakerTakerReplayConfig:
-    """Maker / Taker 双模因果磁带回放参数（延迟必须显式 > 0）。"""
-
-    cancel_latency_seconds: float = 2.0
-    reaction_delay_seconds: float = 2.0
-    lineup_pull_window_minutes: tuple[float, float] = (80.0, 55.0)
-    velocity_pull_threshold_pp_per_15m: float = 1.5
-    taker_velocity_threshold_pp_per_15m: float = 2.0
-    taker_min_synchronous_sharp_count: int = 2
-    maker_edge_buffer: float = 0.015
-    inventory_skew_per_1000_usdc: float = 0.005
-    order_size_usdc: float = 100.0
-    taker_notional_usdc: float = 500.0
-    tick_size: float = 0.01
-    taker_fee_bps: float = 0.0
-    quote_both_sides: bool = False
-    closing_fair_prob: float | None = None
-
-    def validate(self) -> None:
-        """校验回放延迟与数值边界（延迟 <= 0 强制拒绝）。"""
-        _require_positive_finite(self.cancel_latency_seconds, "cancel_latency_seconds")
-        _require_positive_finite(self.reaction_delay_seconds, "reaction_delay_seconds")
-        _require_positive_finite(self.order_size_usdc, "order_size_usdc")
-        _require_positive_finite(self.taker_notional_usdc, "taker_notional_usdc")
-        _require_positive_finite(
-            self.velocity_pull_threshold_pp_per_15m,
-            "velocity_pull_threshold_pp_per_15m",
-        )
-        _require_positive_finite(
-            self.taker_velocity_threshold_pp_per_15m,
-            "taker_velocity_threshold_pp_per_15m",
-        )
-        if not (math.isfinite(self.tick_size) and 0.0 < self.tick_size < 0.5):  # noqa: PLR2004
-            raise ValueError(f"tick_size 须在 (0, 0.5) 内，收到 {self.tick_size}")
-        if not math.isfinite(self.maker_edge_buffer) or self.maker_edge_buffer < 0.0:
-            raise ValueError(
-                f"maker_edge_buffer 须为非负有限数，收到 {self.maker_edge_buffer}"
-            )
-        if not math.isfinite(self.taker_fee_bps) or self.taker_fee_bps < 0.0:
-            raise ValueError(f"taker_fee_bps 须为非负有限数，收到 {self.taker_fee_bps}")
-        start_m, end_m = self.lineup_pull_window_minutes
-        if not (
-            math.isfinite(start_m) and math.isfinite(end_m) and start_m >= end_m >= 0.0
-        ):
-            raise ValueError(
-                "lineup_pull_window_minutes 须满足 start >= end >= 0，"
-                f"收到 {self.lineup_pull_window_minutes}"
-            )
-        if self.closing_fair_prob is not None and not (
-            math.isfinite(self.closing_fair_prob)
-            and 0.0 <= self.closing_fair_prob <= 1.0
-        ):
-            raise ValueError(
-                f"closing_fair_prob 须在 [0, 1] 内，收到 {self.closing_fair_prob}"
-            )
 
 
 @dataclass(frozen=True)

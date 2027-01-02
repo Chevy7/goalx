@@ -63,6 +63,18 @@ from goalx_backend.data.ingest import (
     understat,
     uniform,
 )
+from goalx_backend.data.team_aliases import (
+    english_alias_census,
+    nonself_srct_aliases,
+    record_srct_aliases,
+    record_srct_en_aliases,
+    srct_alias_rows_for_teams,
+    srct_en_team_ids,
+    sync_clubelo_aliases,
+)
+from goalx_backend.data.team_aliases import (
+    trusted_alias_sets as team_align_trusted_sets,
+)
 from goalx_backend.db import (
     connect,
     connect_research,
@@ -83,18 +95,6 @@ from goalx_backend.markets import SELECTIONS
 from goalx_backend.modelling import calibrated
 from goalx_backend.modelling.forecast import (
     forecasts_for_fixture_between,
-)
-from goalx_backend.modelling.team_align import (
-    english_alias_census,
-    nonself_srct_aliases,
-    record_srct_aliases,
-    record_srct_en_aliases,
-    srct_alias_rows_for_teams,
-    srct_en_team_ids,
-    sync_clubelo_aliases,
-)
-from goalx_backend.modelling.team_align import (
-    trusted_alias_sets as team_align_trusted_sets,
 )
 from goalx_backend.models import BetMode
 from goalx_backend.storage_layout import (

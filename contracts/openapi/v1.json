@@ -411,66 +411,6 @@
         }
       }
     },
-    "/api/v1/fixtures/{fixture_id}/join": {
-      "post": {
-        "tags": [
-          "fixtures"
-        ],
-        "summary": "人工映射欧赔事件",
-        "description": "把 fixture 手工映射到 The Odds API event（join_method=manual）。",
-        "operationId": "set_manual_join_api_v1_fixtures__fixture_id__join_post",
-        "parameters": [
-          {
-            "name": "fixture_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Fixture Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ManualJoinPayload"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Set Manual Join Api V1 Fixtures  Fixture Id  Join Post"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "fixture 不存在"
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/fixtures/{fixture_id}/had-quote": {
       "get": {
         "tags": [
@@ -11609,27 +11549,6 @@
         "title": "M3ProtocolReport",
         "description": "M3 评测协议总报告（契约载荷，票 06 键集冻结）。"
       },
-      "ManualJoinPayload": {
-        "properties": {
-          "event_id": {
-            "type": "string",
-            "minLength": 1,
-            "title": "Event Id"
-          },
-          "sport_key": {
-            "type": "string",
-            "minLength": 1,
-            "title": "Sport Key"
-          }
-        },
-        "type": "object",
-        "required": [
-          "event_id",
-          "sport_key"
-        ],
-        "title": "ManualJoinPayload",
-        "description": "人工映射输入（时间窗 join 残余补齐，票 20）。"
-      },
       "Market": {
         "type": "string",
         "enum": [
@@ -15168,7 +15087,7 @@
           "caliber"
         ],
         "title": "PoolPeriodDetailView",
-        "description": "期次详情：对阵选择档（ttt14 三向 / goals4 进球档）+ 资金状态 + 口径说明。"
+        "description": "期次详情：对阵选择档（ttt14 / goals4 / htft6）+ 资金状态 + 口径说明。"
       },
       "PoolPeriodView": {
         "properties": {
@@ -15938,7 +15857,7 @@
           "period_no"
         ],
         "title": "PoolStateImportPayload",
-        "description": "官方销量/滚存与开奖派彩奖金录入入口（票 43 + WC-10 派彩闭环）。\n\n支持结构化录入 ttt14/pick9/goals4 当期一/二等奖单注官方派彩金额及无效场次标记，\n幂等合并并记录来源与录入时刻；触发该期纸面池票自动核对结算。"
+        "description": "官方销量/滚存与开奖派彩奖金录入入口（票 43 + WC-10 派彩闭环）。\n\n支持结构化录入 ttt14/pick9/goals4/htft6 一/二等奖单注官方派彩金额及无效场次标记，\n幂等合并并记录来源与录入时刻；触发该期纸面池票自动核对结算。"
       },
       "PoolStateImportView": {
         "properties": {

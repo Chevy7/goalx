@@ -32,6 +32,7 @@ from goalx_backend.data import (
     reconcile,
     restore_audit,
 )
+from goalx_backend.data import team_aliases as team_align
 from goalx_backend.data.corpus_store import (
     CorpusStore,
 )
@@ -48,7 +49,6 @@ from goalx_backend.db import (
     migrate,
     table_exists,
 )
-from goalx_backend.modelling import team_align
 from goalx_backend.tasks import (
     draw_results_publish_time_audit,
     mapping_audit,
