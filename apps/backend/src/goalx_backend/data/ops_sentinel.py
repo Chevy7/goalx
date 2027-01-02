@@ -722,15 +722,42 @@ def _verify_sentinel_groups(
             sources[fid].discard("propline:pinnacle")
 
 
+def _effective_receipt_clock(
+    fid: int,
+    now_dt: datetime,
+    close_by_fid: dict[int, datetime] | None,
+) -> datetime:
+    close_dt = close_by_fid.get(fid) if close_by_fid is not None else None
+    return min(now_dt, close_dt) if close_dt is not None else now_dt
+
+
+def _fixture_close_utc(
+    conn: sqlite3.Connection, fid: int, kickoff_raw: object, as_of_iso: str
+) -> datetime | None:
+    ko = fixtures.kickoff_to_utc(str(kickoff_raw or ""))
+    if ko is None:
+        return None
+    stop_dt = decision_window.classify_salestop_window(ko).effective_salestop_utc
+    close_dt = min(ko, stop_dt)
+    sale = fixtures.latest_match_sale_state_asof(conn, fid, as_of_iso)
+    if sale is not None and str(sale["sale_state"]) == "stopped":
+        stopped_dt = _parse_iso_utc(sale["observed_at"])
+        if stopped_dt is not None:
+            close_dt = min(close_dt, stopped_dt)
+    return close_dt
+
+
 def _merge_decision_receipts(
     sources: dict[int, set[str]],
     receipt_age_s: dict[int, float],
     snap_obs_dt: dict[tuple[int, str], datetime],
     receipts: dict[int, dict[decision_supply.Market, decision_supply.Page]],
     now_dt: datetime,
+    close_by_fid: dict[int, datetime] | None = None,
 ) -> None:
     """Merge latest valid receipts while honoring explicit withdrawals."""
     for fid, pages in receipts.items():
+        ref_dt = _effective_receipt_clock(fid, now_dt, close_by_fid)
         for market, page in pages.items():
             if market == "1x2":
                 page_books = {
@@ -742,7 +769,7 @@ def _merge_decision_receipts(
                 if "srct:1x2:177" in page_books:
                     sources[fid].add("srct:1x2:177")
                     receipt_age_s[fid] = max(
-                        0.0, (now_dt - page.received).total_seconds()
+                        0.0, (ref_dt - page.received).total_seconds()
                     )
                 elif snap_dt is None or page.received >= snap_dt:
                     sources[fid].discard("srct:1x2:177")
@@ -765,7 +792,7 @@ def _parse_iso_utc(raw: object) -> datetime | None:
     )
 
 
-def _window_anchor_sources(  # noqa: C901, PLR0912 read-only aggregator
+def _window_anchor_sources(  # noqa: C901, PLR0912, PLR0913 read-only aggregator
     conn: sqlite3.Connection,
     start_iso: str,
     end_iso: str,
@@ -775,6 +802,7 @@ def _window_anchor_sources(  # noqa: C901, PLR0912 read-only aggregator
     receipts: dict[int, dict[decision_supply.Market, decision_supply.Page]]
     | None = None,
     now_dt: datetime | None = None,
+    close_by_fid: dict[int, datetime] | None = None,
 ) -> tuple[dict[int, set[str]], set[int], dict[int, float]]:
     """Measured complete snapshots & latest decision receipts with explicit age."""
     sources: dict[int, set[str]] = defaultdict(set)
@@ -843,6 +871,11 @@ def _window_anchor_sources(  # noqa: C901, PLR0912 read-only aggregator
         }
     if window is not None:
         for fid, pages in window.pages.items():
+            ref_dt = (
+                _effective_receipt_clock(fid, now_dt, close_by_fid)
+                if now_dt is not None
+                else None
+            )
             for market, page in pages.items():
                 bookmakers = {
                     quote.bookmaker
@@ -850,20 +883,28 @@ def _window_anchor_sources(  # noqa: C901, PLR0912 read-only aggregator
                     if quote.bookmaker.startswith(f"srct:{market}:")
                 }
                 sources[fid].update(bookmakers)
-                if "srct:1x2:177" in bookmakers and now_dt is not None:
+                if "srct:1x2:177" in bookmakers and ref_dt is not None:
                     receipt_age_s[fid] = max(
-                        0.0, (now_dt - page.received).total_seconds()
+                        0.0, (ref_dt - page.received).total_seconds()
                     )
         for fid, face in window.faces.items():
             if face.menu.market("had") is not None:
                 sources[fid].add("sporttery")
     if receipts is not None and now_dt is not None:
-        _merge_decision_receipts(sources, receipt_age_s, snap_obs_dt, receipts, now_dt)
+        _merge_decision_receipts(
+            sources,
+            receipt_age_s,
+            snap_obs_dt,
+            receipts,
+            now_dt,
+            close_by_fid=close_by_fid,
+        )
     if now_dt is not None:
         for (fid, src), obs_dt in snap_obs_dt.items():
             if src == "srct:1x2:177" and src in sources[fid]:
+                ref_dt = _effective_receipt_clock(fid, now_dt, close_by_fid)
                 receipt_age_s.setdefault(
-                    fid, max(0.0, (now_dt - obs_dt).total_seconds())
+                    fid, max(0.0, (ref_dt - obs_dt).total_seconds())
                 )
     return sources, linked, receipt_age_s
 
@@ -911,7 +952,7 @@ def anchor_coverage_matrix_detailed(  # noqa: C901
     end_iso = (current + timedelta(days=days)).isoformat(timespec="seconds")
     fixtures_rows = conn.execute(
         """
-        SELECT f.id, c.name AS competition
+        SELECT f.id, f.kickoff_utc, c.name AS competition
         FROM fixtures f
         JOIN competitions c ON c.id = f.competition_id
         WHERE f.kickoff_utc >= ? AND f.kickoff_utc <= ?
@@ -933,6 +974,17 @@ def anchor_coverage_matrix_detailed(  # noqa: C901
         }
 
     fids = {int(f["id"]) for f in fixtures_rows}
+    current_iso = current.isoformat()
+    close_by_fid = {
+        int(f["id"]): close_dt
+        for f in fixtures_rows
+        if (
+            close_dt := _fixture_close_utc(
+                conn, int(f["id"]), f["kickoff_utc"], current_iso
+            )
+        )
+        is not None
+    }
     has_obs = table_exists(conn, "quote_observations")
     window = decision_window.read_window(conn, fids, current) if has_obs else None
     receipts = (
@@ -948,6 +1000,7 @@ def anchor_coverage_matrix_detailed(  # noqa: C901
         window,
         receipts=receipts,
         now_dt=current,
+        close_by_fid=close_by_fid,
     )
 
     grouped: dict[str, dict[str, Any]] = defaultdict(

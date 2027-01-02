@@ -2366,15 +2366,20 @@ def srct_pinnacle_closing_triplet(
     ponytail: odds_change_event 为 3,000 万行级 parquet 视图、sid 无索引，
     单查秒级内——日频对账×个位数腿可接受；腿数上量后按 sid 分区物化。
     """
-    return srct_pinnacle_asof_triplet(
-        con,
-        home,
-        away,
-        kickoff_utc,
-        as_of=kickoff_utc,
-        sid=sid,
-        allow_fallback=allow_fallback,
-    )
+    try:
+        return _srct_pinnacle_asof(
+            con,
+            home,
+            away,
+            kickoff_utc,
+            kickoff_utc,
+            sid,
+            allow_fallback,
+            require_observed_at_cutoff=False,
+        )
+    except duckdb.Error as exc:
+        logger.warning("srct 收盘锚查询降级: {}", exc)
+        return None
 
 
 def srct_pinnacle_asof_triplet(
@@ -2390,20 +2395,44 @@ def srct_pinnacle_asof_triplet(
     """
     源T 主锚三向 as-of 报价（measure-07 账本参考面）：截止 as_of 的最新一笔。
 
-    收盘=as_of 取 kickoff（srct_pinnacle_closing_triplet 同语义）；
-    as-of 语义保证事后计算无前视。``allow_fallback`` 语义见收盘版。
-    异常降级 None（同收盘版惯例）。
+    严格 PIT 预赛读取：要求 ``published_at <= as_of AND observed_at <= as_of``，
+    阻断赛后夜班补采泄漏进赛前时点；事后收盘对账见
+    :func:`srct_pinnacle_closing_triplet`（仅门禁 ``published_at <= kickoff``）。
+    ``allow_fallback`` 语义见收盘版。异常降级 None（同收盘版惯例）。
     """
     try:
         return _srct_pinnacle_asof(
-            con, home, away, kickoff_utc, as_of, sid, allow_fallback
+            con,
+            home,
+            away,
+            kickoff_utc,
+            as_of,
+            sid,
+            allow_fallback,
+            require_observed_at_cutoff=True,
         )
     except duckdb.Error as exc:
         logger.warning("srct as-of 锚查询降级: {}", exc)
         return None
 
 
-def _srct_pinnacle_asof(
+def _oce_closing_order_sql(con: duckdb.DuckDBPyConnection) -> str:
+    try:
+        cols = {
+            str(r[0]).lower()
+            for r in con.execute("DESCRIBE odds_change_event").fetchall()
+        }
+    except duckdb.Error:
+        return "published_at DESC"
+    parts = ["published_at DESC"]
+    if "observed_at" in cols:
+        parts.append("observed_at DESC")
+    if "source_order" in cols:
+        parts.append("source_order DESC")
+    return ", ".join(parts)
+
+
+def _srct_pinnacle_asof(  # noqa: PLR0913 - internal closing vs strict-PIT shared reader
     con: duckdb.DuckDBPyConnection,
     home: str,
     away: str,
@@ -2411,11 +2440,15 @@ def _srct_pinnacle_asof(
     as_of: str,
     sid: str | None,
     allow_fallback: bool = False,
+    *,
+    require_observed_at_cutoff: bool = True,
 ) -> tuple[float, float, float] | None:
     """
     查询体：sid 直传（缺省不兜底）+ published_at ≤ as_of 最新一笔。
 
-    远期行读侧隔离（:mod:`goalx_backend.data.far_rows`）。
+    ``require_observed_at_cutoff=True`` 时同时要求 ``observed_at <= as_of``
+    （赛前严格 PIT）；事后收盘对账（夜班收口终版页 ``observed_at > kickoff``）
+    置 ``False``。远期行读侧隔离（:mod:`goalx_backend.data.far_rows`）。
     """
     cutoff = parse_ts(as_of)
     if sid is None:
@@ -2426,14 +2459,19 @@ def _srct_pinnacle_asof(
         )
     if sid is None:
         return None
-    base = "sid = ? AND bookmaker_id = ? AND published_at <= ? AND observed_at <= ?"
-    params: list[object] = [sid, SRCT_PINNACLE_BOOK, cutoff, cutoff]
+    if require_observed_at_cutoff:
+        base = "sid = ? AND bookmaker_id = ? AND published_at <= ? AND observed_at <= ?"
+        params: list[object] = [sid, SRCT_PINNACLE_BOOK, cutoff, cutoff]
+    else:
+        base = "sid = ? AND bookmaker_id = ? AND published_at <= ?"
+        params = [sid, SRCT_PINNACLE_BOOK, cutoff]
+    order_sql = _oce_closing_order_sql(con)
     event = con.execute(
         f"""
         SELECT odds_home, odds_draw, odds_away FROM odds_change_event
         WHERE {base} AND NOT {far_rows.FAR_EVENT_SQL}
-        ORDER BY published_at DESC LIMIT 1
-        """,  # noqa: S608 base=模块内常量拼装的筛选子句，值全参数绑定
+        ORDER BY {order_sql} LIMIT 1
+        """,  # noqa: S608 base/order_sql=模块内常量白名单子句，值全参数绑定
         params,
     ).fetchone()
     far_rows.note_isolated(
@@ -2546,18 +2584,16 @@ def srct_pinnacle_line_closing(
             )
         if resolved_sid is None:
             return None
-        base = (
-            "sid = ? AND market = ? AND bookmaker_id = ?"
-            " AND published_at <= ? AND observed_at <= ?"
-        )
-        params: list[object] = [resolved_sid, market, book_id, cutoff, cutoff]
+        base = "sid = ? AND market = ? AND bookmaker_id = ? AND published_at <= ?"
+        params: list[object] = [resolved_sid, market, book_id, cutoff]
+        order_sql = _oce_closing_order_sql(con)
         event = con.execute(
             f"""
             SELECT line, home_water, away_water FROM odds_change_event
             WHERE {base} AND NOT {far_rows.FAR_EVENT_SQL}
-            ORDER BY published_at DESC, observed_at DESC, source_order DESC
+            ORDER BY {order_sql}
             LIMIT 1
-            """,  # noqa: S608 base=模块内常量拼装的筛选子句，值全参数绑定
+            """,  # noqa: S608 base/order_sql=模块内常量白名单子句，值全参数绑定
             params,
         ).fetchone()
         far_rows.note_isolated(

@@ -458,6 +458,45 @@ _SALE_OPEN_POLL_START = (
     - timedelta(minutes=30)
 ).time()
 _SALE_OPEN_POLL_END = dtime(12, 30)
+# Yield 12:30 sharp to daily-capture-window (_SALE_OPEN_POLL_END handoff), then
+# keep daytime menu_receipt (<300s) and UI confirmation (<360s) fresh to 22:05.
+_DAYTIME_CONFIRM_START_MIN = 12 * 60 + 31
+_DAYTIME_CONFIRM_END_MIN = 22 * 60 + 5
+# 200s absorbs live HTTP fetch latency + scheduler jitter so every +4m (*/2) tick
+# fires reliably and keeps menu_receipt (<300s) and UI confirmation (<360s) fresh.
+_DAYTIME_CONFIRM_MAX_AGE_SECONDS = 200.0
+
+
+def is_official_poll_due(moment: datetime) -> bool:
+    """True when ``moment`` falls in a pre/post official decision poll band."""
+    return decision_supply.due_official(moment)
+
+
+def is_daytime_confirmation_due(
+    conn: sqlite3.Connection,
+    moment: datetime,
+) -> bool:
+    """Keep official menu receipts & HAD confirmations <300s during daytime sales."""
+    cst = moment.astimezone(CST)
+    hm = cst.hour * 60 + cst.minute
+    if not (_DAYTIME_CONFIRM_START_MIN <= hm <= _DAYTIME_CONFIRM_END_MIN):
+        return False
+    now_iso = moment.isoformat(timespec="seconds")
+    if not fx_store.has_future_on_sale_jingcai_fixture(conn, now_iso):
+        return False
+    latest_obs = fx_store.latest_sporttery_observation_time(conn)
+    if latest_obs is None:
+        return True
+    try:
+        last_dt = datetime.fromisoformat(latest_obs.replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    last_utc = (
+        last_dt.replace(tzinfo=UTC)
+        if last_dt.tzinfo is None
+        else last_dt.astimezone(UTC)
+    )
+    return (moment - last_utc).total_seconds() >= _DAYTIME_CONFIRM_MAX_AGE_SECONDS
 
 
 def _sale_open_poll_due(conn: sqlite3.Connection, moment: datetime) -> bool:
@@ -537,6 +576,7 @@ def probe_sale_stops(
         not candidates
         and not _sale_open_poll_due(conn, moment)
         and not (window_ids and decision_supply.due_official(moment))
+        and not is_daytime_confirmation_due(conn, moment)
     ):
         return probe
     stats, matches, observation_id = _capture_pipeline(

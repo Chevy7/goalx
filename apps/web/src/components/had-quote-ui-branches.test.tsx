@@ -209,6 +209,37 @@ test("EligibilityBadge and EligibleCard cover valid, rejected, unknown, stale_li
 		<EligibilityBadge
 			quote={{
 				as_of: "2027-01-01T12:00:00Z",
+				status: "rejected",
+				reasons: ["stale_source"],
+				sale_state: "on_sale",
+				jc_age_seconds: 2400,
+				jc_observed_age_seconds: 49,
+				eu_books: 0,
+			}}
+		/>,
+	);
+	expect(screen.getByTestId("had-quote-rejected")).toHaveTextContent("在售横盘");
+	expect(screen.getByTestId("had-quote-rejected")).toHaveTextContent("未调盘 >5m · 已确认");
+	expect(screen.queryByText("报价过期")).not.toBeInTheDocument();
+	rerender(
+		<EligibilityBadge
+			quote={{
+				as_of: "2027-01-01T12:00:00Z",
+				status: "rejected",
+				reasons: ["stale_source"],
+				sale_state: "on_sale",
+				jc_age_seconds: 2400,
+				jc_observed_age_seconds: 361,
+				eu_books: 0,
+			}}
+		/>,
+	);
+	expect(screen.getByTestId("had-quote-rejected")).toHaveTextContent("拒绝");
+	expect(screen.getByText("报价过期")).toBeInTheDocument();
+	rerender(
+		<EligibilityBadge
+			quote={{
+				as_of: "2027-01-01T12:00:00Z",
 				status: "unknown",
 				reasons: ["custom_unknown"],
 				eu_books: 0,
