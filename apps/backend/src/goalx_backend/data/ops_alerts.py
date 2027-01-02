@@ -43,6 +43,7 @@ from goalx_backend.db import (
 )
 
 CONSECUTIVE_FAILURE_THRESHOLD = 3
+_REAL_SUBPROCESS_RUN = subprocess.run
 NIGHT_SUMMARY_MAX_AGE_HOURS = 36.0
 _SMTP_SSL_PORT = 465
 _SMTP_STARTTLS_PORT = 587
@@ -282,7 +283,7 @@ def _send_macos_notification(
     if not enabled:
         return "skipped_disabled"
     eff_runner = subprocess.run if runner is None else runner
-    if sys.platform != "darwin" and eff_runner is subprocess.run:
+    if sys.platform != "darwin" and eff_runner is _REAL_SUBPROCESS_RUN:
         return "skipped_unsupported_platform"
     try:
         proc = eff_runner(

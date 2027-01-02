@@ -467,6 +467,7 @@ def test_ex_h4_1_fastlane_blocks_adverse_trap_and_notifies_cross_midnight_clean(
             "run_pre_salestop_fastlane",
             lambda *_a, **_kw: {"raw_new": 1, "candidates": 1},
         )
+        monkeypatch.setattr(ops_alerts.sys, "platform", "linux")
         monkeypatch.setattr(ops_alerts.subprocess, "run", _fake_runner)
 
         res1 = tasks_ingest.srct_pre_salestop_fastlane(
