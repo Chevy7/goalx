@@ -144,6 +144,20 @@ def _active(item: dict[str, object]) -> bool:
     )
 
 
+def _is_full_game_main_market(market: dict[str, object], key: str) -> bool:
+    return (
+        market.get("key") == key
+        and market.get("period") in (None, "full_time", "full_game", "90")
+        and market.get("line_type") in (None, "main")
+        and market.get("team") is None
+    )
+
+
+def _side_matches(outcome: dict[str, object], role: str) -> bool:
+    raw_side = outcome.get("side")
+    return raw_side is None or raw_side == role
+
+
 def _line_prices(  # noqa: PLR0911 逐项拒绝外部无效输入
     market: dict[str, object], home: str, away: str
 ) -> dict[str, float] | None:
@@ -160,7 +174,7 @@ def _line_prices(  # noqa: PLR0911 逐项拒绝外部无效输入
     roles = {home: "home", away: "away", "draw": "draw"}
     for outcome in outcomes:
         role = roles.get(_normalize_name(_get_str(outcome, "name")))
-        if role is None or role[0] in prices or outcome.get("side", role) != role:
+        if role is None or role[0] in prices or not _side_matches(outcome, role):
             return None
         if (
             not _active(outcome)
@@ -193,7 +207,9 @@ def outcome_prices(event: dict[str, Any]) -> dict[str, dict[str, float]]:
             books.pop(key, None)
             continue
         seen.add(key)
-        markets = [m for m in items(book.get("markets")) if m.get("key") == "h2h"]
+        markets = [
+            m for m in items(book.get("markets")) if _is_full_game_main_market(m, "h2h")
+        ]
         if len(markets) == 1 and _active(book):
             prices = _line_prices(markets[0], home, away)
             if prices is not None:
@@ -201,15 +217,22 @@ def outcome_prices(event: dict[str, Any]) -> dict[str, dict[str, float]]:
     return books
 
 
-def _valid_book_version(outcome: dict[str, object]) -> object | None:
-    bv = outcome.get("book_version")
-    if bv is None or isinstance(bv, bool):
+_MISSING_BOOK_VERSION = object()
+
+
+def _normalized_two_way_book_version(outcome: dict[str, object]) -> object:
+    if "book_version" not in outcome:
+        return _MISSING_BOOK_VERSION
+    bv = outcome["book_version"]
+    if bv is None:
         return None
+    if isinstance(bv, bool):
+        return _MISSING_BOOK_VERSION
     if isinstance(bv, str):
-        return bv if bv.strip() else None
+        return bv if bv.strip() else _MISSING_BOOK_VERSION
     if isinstance(bv, int):
         return bv
-    return None
+    return _MISSING_BOOK_VERSION
 
 
 def _finite_point(outcome: dict[str, object]) -> float | None:
@@ -249,8 +272,11 @@ def _spreads_quote(  # noqa: PLR0911
     outcomes = items(market.get("outcomes"))
     if len(outcomes) != _TWO_WAY_COUNT or not _market_header_ok(market):
         return None
-    bv0 = _valid_book_version(outcomes[0])
-    if bv0 is None or _valid_book_version(outcomes[1]) != bv0:
+    bv0 = _normalized_two_way_book_version(outcomes[0])
+    if (
+        bv0 is _MISSING_BOOK_VERSION
+        or _normalized_two_way_book_version(outcomes[1]) != bv0
+    ):
         return None
     roles = {home: "home", away: "away"}
     parsed: dict[str, tuple[float, float]] = {}
@@ -259,7 +285,7 @@ def _spreads_quote(  # noqa: PLR0911
         if (
             role is None
             or role in parsed
-            or outcome.get("side", role) != role
+            or not _side_matches(outcome, role)
             or not _active(outcome)
         ):
             return None
@@ -290,8 +316,11 @@ def _totals_quote(market: dict[str, object]) -> LineQuote | None:  # noqa: PLR09
     outcomes = items(market.get("outcomes"))
     if len(outcomes) != _TWO_WAY_COUNT or not _market_header_ok(market):
         return None
-    bv0 = _valid_book_version(outcomes[0])
-    if bv0 is None or _valid_book_version(outcomes[1]) != bv0:
+    bv0 = _normalized_two_way_book_version(outcomes[0])
+    if (
+        bv0 is _MISSING_BOOK_VERSION
+        or _normalized_two_way_book_version(outcomes[1]) != bv0
+    ):
         return None
     parsed: dict[str, tuple[float, float]] = {}
     for outcome in outcomes:
@@ -299,7 +328,7 @@ def _totals_quote(market: dict[str, object]) -> LineQuote | None:  # noqa: PLR09
         if (
             role not in ("over", "under")
             or role in parsed
-            or outcome.get("side", role) != role
+            or not _side_matches(outcome, role)
             or not _active(outcome)
         ):
             return None
@@ -341,12 +370,12 @@ def line_quotes(event: dict[str, Any]) -> dict[str, dict[LineMarket, LineQuote]]
             continue
         all_markets = items(book.get("markets"))
         book_lines: dict[LineMarket, LineQuote] = {}
-        spreads = [m for m in all_markets if m.get("key") == "spreads"]
+        spreads = [m for m in all_markets if _is_full_game_main_market(m, "spreads")]
         if len(spreads) == 1:
             quote = _spreads_quote(spreads[0], home, away)
             if quote is not None:
                 book_lines["ah"] = quote
-        totals = [m for m in all_markets if m.get("key") == "totals"]
+        totals = [m for m in all_markets if _is_full_game_main_market(m, "totals")]
         if len(totals) == 1:
             quote = _totals_quote(totals[0])
             if quote is not None:

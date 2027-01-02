@@ -37,10 +37,11 @@ FASTLANE_WINDOW_MS = 60 * 60_000
 FASTLANE_MIN_AGE = timedelta(minutes=4)
 _INTERVAL_MINUTES = 15
 _POST_MINUTES = 5
+_OFFICIAL_BAND = range(4, 7)
 _DIGEST_LEN = 64
 _MINUTES_PER_HOUR = 60
 _EVENING = range(18 * 60, 22 * 60, 30)
-_EARLY = (12 * 60 + 30, 16 * 60 + 30)
+_EARLY = range(12 * 60 + 30, 18 * 60, 30)
 _LAST = 21 * 60 + 50
 
 
@@ -290,11 +291,11 @@ def fastlane_candidates(
 
 
 def due_official(now: datetime) -> bool:
-    """Reserve the preceding and following official polls."""
+    """Reserve the preceding and following official polls across */2 and */5 ticks."""
     moment = now.astimezone(sale_clock.BEIJING)
     minute = moment.hour * _MINUTES_PER_HOUR + moment.minute
     return any(
-        abs(minute - target) == _POST_MINUTES for target in (*_EARLY, *_EVENING, _LAST)
+        abs(minute - target) in _OFFICIAL_BAND for target in (*_EARLY, *_EVENING, _LAST)
     )
 
 

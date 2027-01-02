@@ -458,6 +458,54 @@ _SALE_OPEN_POLL_START = (
     - timedelta(minutes=30)
 ).time()
 _SALE_OPEN_POLL_END = dtime(12, 30)
+_DAYTIME_CONFIRM_START_MIN = 11 * 60 + 30
+_DAYTIME_CONFIRM_END_MIN = 22 * 60 + 5
+_DAYTIME_CONFIRM_MAX_AGE_SECONDS = 240.0
+_DAYTIME_CONFIRM_HORIZON_HOURS = 72
+
+
+def is_official_poll_due(moment: datetime) -> bool:
+    """True when ``moment`` falls in a pre/post official decision poll band."""
+    return decision_supply.due_official(moment)
+
+
+def _daytime_confirmation_due(
+    conn: sqlite3.Connection,
+    moment: datetime,
+) -> bool:
+    """Keep official menu receipts & HAD confirmations <300s during daytime sales."""
+    cst = moment.astimezone(CST)
+    hm = cst.hour * 60 + cst.minute
+    if not (_DAYTIME_CONFIRM_START_MIN <= hm <= _DAYTIME_CONFIRM_END_MIN):
+        return False
+    now_iso = moment.isoformat(timespec="seconds")
+    end_iso = (moment + timedelta(hours=_DAYTIME_CONFIRM_HORIZON_HOURS)).isoformat(
+        timespec="seconds"
+    )
+    board_ids = [
+        int(row["id"]) for row in fx_store.fixtures_in_window(conn, now_iso, end_iso)
+    ]
+    linked = mapping.joined_fixture_ids(conn, board_ids) if board_ids else set()
+    if not linked:
+        return False
+    active_rows = fx_store.sale_stop_probe_candidates(
+        conn, now_iso, end_iso, linked_fixture_ids=linked
+    )
+    if not any(str(r["latest_state"]) == "on_sale" for r in active_rows):
+        return False
+    latest_obs = fx_store.latest_sporttery_observation_time(conn)
+    if latest_obs is None:
+        return True
+    try:
+        last_dt = datetime.fromisoformat(latest_obs.replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    last_utc = (
+        last_dt.replace(tzinfo=UTC)
+        if last_dt.tzinfo is None
+        else last_dt.astimezone(UTC)
+    )
+    return (moment - last_utc).total_seconds() >= _DAYTIME_CONFIRM_MAX_AGE_SECONDS
 
 
 def _sale_open_poll_due(conn: sqlite3.Connection, moment: datetime) -> bool:
@@ -537,6 +585,7 @@ def probe_sale_stops(
         not candidates
         and not _sale_open_poll_due(conn, moment)
         and not (window_ids and decision_supply.due_official(moment))
+        and not _daytime_confirmation_due(conn, moment)
     ):
         return probe
     stats, matches, observation_id = _capture_pipeline(

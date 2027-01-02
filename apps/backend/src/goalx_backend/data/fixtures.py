@@ -631,6 +631,15 @@ def latest_observation_time(conn: sqlite3.Connection) -> str | None:
     return None if row is None or row["m"] is None else str(row["m"])
 
 
+def latest_sporttery_observation_time(conn: sqlite3.Connection) -> str | None:
+    """最新竞彩官方原始观测时刻（无行 None）——日间确认新鲜度节流读数。"""
+    row = conn.execute(
+        "SELECT MAX(observed_at) AS m FROM quote_observations"
+        " WHERE source = 'sporttery'"
+    ).fetchone()
+    return None if row is None or row["m"] is None else str(row["m"])
+
+
 def ms_to_iso(ms: int) -> str:
     """毫秒时间戳 → UTC 秒精度 ISO 串（与 ``observed_at`` 现役写入格式同构）。"""
     return datetime.fromtimestamp(ms // 1000, tz=UTC).isoformat(timespec="seconds")

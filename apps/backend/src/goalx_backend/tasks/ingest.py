@@ -234,7 +234,15 @@ def odds_anchor_dense(*, now: datetime | None = None) -> dict[str, object]:
     cst = resolved_now.astimezone(ZoneInfo("Asia/Shanghai"))
     settings = pkg_attr("get_settings", get_settings)()
     with pkg_attr("task_conn", task_conn)() as conn:
-        if cst.minute % 10 != 0 and not _in_golden_sale_window(conn, resolved_now):
+        daytime_on_sale_due = cst.minute % 4 == 0 and bool(
+            fx_store.on_sale_kickoffs(conn)
+        )
+        if (
+            cst.minute % 10 != 0
+            and not daytime_on_sale_due
+            and not sporttery.is_official_poll_due(resolved_now)
+            and not _in_golden_sale_window(conn, resolved_now)
+        ):
             return {
                 "skipped": "off_peak_beat",
                 "sale_stop_probe": {"candidates": 0, "stopped": 0},
@@ -242,7 +250,11 @@ def odds_anchor_dense(*, now: datetime | None = None) -> dict[str, object]:
         with pkg_attr("polite_client", polite_client)() as client:
             try:
                 probe = sporttery.probe_sale_stops(
-                    conn, settings, client, raw_root=settings.observations_dir
+                    conn,
+                    settings,
+                    client,
+                    raw_root=settings.observations_dir,
+                    now=resolved_now if now is not None else None,
                 )
             except (httpx.HTTPError, ValueError, sqlite3.Error) as exc:
                 logger.warning(

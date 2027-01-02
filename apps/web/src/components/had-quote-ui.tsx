@@ -219,7 +219,35 @@ export function makeLeg(
 	};
 }
 
-/** 资格徽章（票 04 编码）：蓝 = 可投 / 红 = 拒绝 + 原因 / 灰框 = 证据未知；无判定弱化。 */
+const MAX_CONFIRMED_OBSERVATION_AGE_SECONDS = 360;
+
+function isFreshlyConfirmedUnchangedQuote(quote: HadQuoteStatus): boolean {
+	const rawReasons = quote.reasons ?? [];
+	const obsAge = quote.jc_observed_age_seconds;
+	return (
+		quote.status === "rejected" &&
+		rawReasons.length === 1 &&
+		rawReasons[0] === "stale_source" &&
+		quote.sale_state === "on_sale" &&
+		obsAge !== null &&
+		obsAge !== undefined &&
+		Number.isFinite(obsAge) &&
+		obsAge >= 0 &&
+		obsAge <= MAX_CONFIRMED_OBSERVATION_AGE_SECONDS
+	);
+}
+
+function unchangedQuoteTooltip(quote: HadQuoteStatus): string {
+	const obsSec = Math.max(0, Math.round(quote.jc_observed_age_seconds ?? 0));
+	const priceAge = quote.jc_age_seconds;
+	const movePart =
+		priceAge !== null && priceAge !== undefined && Number.isFinite(priceAge)
+			? `；竞彩距上次调盘 ${Math.max(1, Math.round(priceAge / 60))}m`
+			: "";
+	return `本机 ${obsSec}s 前确认在售${movePart}（现行 G2=strict_change_5m 仅放行 5m 内新调盘）`;
+}
+
+/** 资格徽章（票 04 编码）：蓝 = 可投 / 灰 = 在售横盘封板 / 红 = 拒绝 + 原因 / 灰框 = 证据未知；无判定弱化。 */
 export function EligibilityBadge({ quote }: { quote: HadQuoteStatus | null | undefined }) {
 	if (!quote) {
 		return <span className="text-xs text-muted-foreground">无判定</span>;
@@ -239,6 +267,20 @@ export function EligibilityBadge({ quote }: { quote: HadQuoteStatus | null | und
 		);
 	}
 	if (quote.status === "rejected") {
+		if (isFreshlyConfirmedUnchangedQuote(quote)) {
+			return (
+				<span
+					className="flex flex-wrap items-center gap-1"
+					data-testid="had-quote-rejected"
+					title={unchangedQuoteTooltip(quote)}
+				>
+					<Badge variant="outline" className="border-border bg-surface-2 text-muted-foreground">
+						在售横盘
+					</Badge>
+					<span className="text-xs text-muted-foreground">未调盘 &gt;5m · 已确认</span>
+				</span>
+			);
+		}
 		return (
 			<span className="flex flex-wrap items-center gap-1" data-testid="had-quote-rejected">
 				<Badge variant="outline" className="border-destructive/40 text-destructive">
