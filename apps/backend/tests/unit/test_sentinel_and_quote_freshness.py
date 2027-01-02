@@ -683,3 +683,195 @@ def test_daytime_confirmation_absorbs_latency_covers_unlinked_and_sleeps_at_nigh
     res_night = tasks.odds_anchor_dense(now=t_overnight)
     assert res_night["skipped"] == "off_peak_beat"
     assert len(calls) == 0
+
+
+def test_backfill_verified_binds_publishes_certified_ah_and_ou_main_lines(
+    db: sqlite3.Connection, tmp_path: Path
+) -> None:
+    """
+    Post-hoc ``propline-verify-bind`` + ``propline-backfill-verified`` must replay
+    not only H2H 1X2 quotes, but also certified AH/OU main-line quotes into
+    ``odds_snapshots`` so weekly ``coverage_second_ah`` / ``coverage_second_ou``
+    and ``propline_pinnacle_closing_line`` see backfilled lines.
+    """
+    import json
+
+    from goalx_backend.data import observations
+    from goalx_backend.data.fixtures import Tier
+    from goalx_backend.data.ingest import propline
+
+    event = {
+        "id": "1029439",
+        "sport_key": "soccer_portugal_primeira_liga",
+        "commence_time": "2026-12-21T20:45:00Z",
+        "home_team": "FC Famalicão",
+        "away_team": "FC Porto",
+        "last_update": "2026-12-21T20:30:00Z",
+        "bookmakers": [
+            {
+                "key": "pinnacle",
+                "markets": [
+                    {
+                        "key": "h2h",
+                        "line_type": "main",
+                        "outcomes": [
+                            {"name": "FC Famalicão", "price": 812, "side": "home"},
+                            {"name": "Draw", "price": 429, "side": "draw"},
+                            {"name": "FC Porto", "price": -279, "side": "away"},
+                        ],
+                    },
+                    {
+                        "key": "spreads",
+                        "line_type": "main",
+                        "outcomes": [
+                            {
+                                "name": "FC Famalicão",
+                                "price": -108,
+                                "point": 1.25,
+                                "book_version": None,
+                            },
+                            {
+                                "name": "FC Porto",
+                                "price": -106,
+                                "point": -1.25,
+                                "book_version": None,
+                            },
+                        ],
+                    },
+                    {
+                        "key": "spreads",
+                        "line_type": "alternate",
+                        "outcomes": [
+                            {"name": "FC Famalicão", "price": -150, "point": 1.5},
+                            {"name": "FC Porto", "price": 130, "point": -1.5},
+                        ],
+                    },
+                    {
+                        "key": "totals",
+                        "line_type": "main",
+                        "team": None,
+                        "outcomes": [
+                            {
+                                "name": "Over",
+                                "price": -110,
+                                "point": 2.75,
+                                "side": None,
+                                "book_version": None,
+                            },
+                            {
+                                "name": "Under",
+                                "price": -104,
+                                "point": 2.75,
+                                "side": None,
+                                "book_version": None,
+                            },
+                        ],
+                    },
+                ],
+            }
+        ],
+    }
+    comp_id = fixtures.upsert_competition(db, "葡超", tier=Tier.TIER2)
+    db.execute(
+        "UPDATE competitions SET odds_api_sport_key='soccer_portugal_primeira_liga' "
+        "WHERE id=?",
+        (comp_id,),
+    )
+    home_id = fixtures.upsert_team(db, "法马利康")
+    away_id = fixtures.upsert_team(db, "波尔图")
+    fid = fixtures.upsert_fixture(db, comp_id, event["commence_time"], home_id, away_id)
+    for tid, alias in ((home_id, "Famalicão"), (away_id, "Porto")):
+        db.execute(
+            "INSERT OR IGNORE INTO team_aliases (team_id, source, alias) "
+            "VALUES (?, 'manual', ?)",
+            (tid, alias),
+        )
+    obs_at = "2026-12-21T20:32:00+00:00"
+    sha, ref = observations.save_raw(tmp_path, "propline", json.dumps([event]).encode())
+    db.execute(
+        """
+        INSERT INTO quote_observations (
+            source, purpose, observed_at, created_at, parse_version, endpoint,
+            raw_sha256, raw_ref
+        ) VALUES ('propline', 'live', ?, ?, 'propline_h2h_v2',
+                  '/sports/soccer_portugal_primeira_liga/odds', ?, ?)
+        """,
+        (obs_at, obs_at, sha, ref),
+    )
+    db.commit()
+
+    ev = propline.verify_event_pair(db, fid, "1029439", raw_root=tmp_path)
+    assert ev["passed"] is True
+    propline.bind_verified(
+        db,
+        fid,
+        "1029439",
+        "soccer_portugal_primeira_liga",
+        ev,
+        raw_root=tmp_path,
+        reviewer="chevy",
+        reference="test-backfill-lines",
+    )
+
+    rep = propline.backfill_verified_binds(db, raw_root=tmp_path, apply=True)
+    # 3 H2H + 2 AH + 2 OU = 7 snapshots
+    assert rep["snapshots"] == 7
+    assert (
+        quote_evidence.propline_pinnacle_closing_triplet(
+            db, fid, event["commence_time"], raw_root=tmp_path
+        )
+        is not None
+    )
+    ah_q = quote_evidence.propline_pinnacle_closing_line(
+        db, fid, event["commence_time"], market="ah", raw_root=tmp_path
+    )
+    ou_q = quote_evidence.propline_pinnacle_closing_line(
+        db, fid, event["commence_time"], market="ou", raw_root=tmp_path
+    )
+    assert ah_q is not None
+    assert ah_q.line == pytest.approx(1.25)
+    assert ou_q is not None
+    assert ou_q.line == pytest.approx(2.75)
+
+    again = propline.backfill_verified_binds(db, raw_root=tmp_path, apply=True)
+    assert again["snapshots"] == 0
+    assert again["duplicate_snapshots"] == 7
+
+
+def test_official_face_stop_falls_back_to_base_salestop_when_play_absent() -> None:
+    """OfficialFace.stop must not raise KeyError when HAD/HHAD play is suspended."""
+    from goalx_backend.data import decision_window, jc_menu, sale_clock
+
+    ko = datetime(2027, 1, 2, 19, 0, tzinfo=UTC)
+    obs = datetime(2027, 1, 2, 10, 0, tzinfo=UTC)
+    listing = decision_supply.Listing(
+        kickoff=ko,
+        business_date="2027-01-02",
+        code="周六009",
+        on_sale=True,
+        home="主队",
+        away="客队",
+        plays={},
+    )
+    face = decision_window.OfficialFace(
+        page=decision_supply.Official(
+            oid=1, seen=obs, ready=obs, digest="d" * 64, listings={"m9": listing}
+        ),
+        listing=listing,
+        menu=jc_menu.AnchorMenu(
+            source="forward",
+            anchor_ms=int(obs.timestamp() * 1000),
+            match_id="m9",
+            fixture_id=9,
+            kickoff_ms=int(ko.timestamp() * 1000),
+            business_date="2027-01-02",
+            markets={},
+        ),
+        tier="tier1",
+        competition="英超",
+    )
+    expected = datetime.fromtimestamp(
+        sale_clock.sale_stop_ms(int(ko.timestamp() * 1000)) / 1000, UTC
+    )
+    assert face.stop("had") == expected
+    assert face.stop("hhad") == expected

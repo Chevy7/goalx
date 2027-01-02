@@ -767,21 +767,46 @@ def backfill_verified_binds(
                 entry["raw_unreadable"] += 1
                 continue
             event = _replay(obs, page, signed)
-            if event is None:
+            line_replay = _replay_lines(obs, page, signed)
+            if event is None and line_replay is None:
                 continue
+            books = set(event.books if event is not None else ())
+            if line_replay is not None:
+                books.update(line_replay[0])
             entry["observations_with_event"] += 1
             entry["events"].append(
-                {"observed_at": event.observed_at, "books": sorted(event.books)}
+                {
+                    "observed_at": (
+                        event.observed_at
+                        if event is not None
+                        else str(obs["observed_at"])
+                    ),
+                    "books": sorted(books),
+                }
             )
+            backfill_meta = {
+                "backfill": "srct-identity-batch3",
+                "bind": f"{fid}:{eid}",
+            }
             if apply:
-                _publish(
-                    conn,
-                    obs,
-                    [(signed, event)],
-                    stats,
-                    purpose=SnapshotPurpose.CLOSING,
-                    meta={"backfill": "srct-identity-batch3", "bind": f"{fid}:{eid}"},
-                )
+                if event is not None:
+                    _publish(
+                        conn,
+                        obs,
+                        [(signed, event)],
+                        stats,
+                        purpose=SnapshotPurpose.CLOSING,
+                        meta=backfill_meta,
+                    )
+                if line_replay is not None:
+                    _publish_lines(
+                        conn,
+                        obs,
+                        [(signed, line_replay[0], line_replay[1])],
+                        stats,
+                        purpose=SnapshotPurpose.CLOSING,
+                        meta=backfill_meta,
+                    )
         entry.update(
             snapshots=stats.snapshots, duplicate_snapshots=stats.duplicate_snapshots
         )

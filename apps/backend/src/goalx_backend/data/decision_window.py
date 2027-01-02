@@ -51,7 +51,8 @@ class OfficialFace:
         base = datetime.fromtimestamp(
             sale_clock.sale_stop_ms(_ms(self.listing.kickoff)) / 1000, UTC
         )
-        closes = self.listing.plays[market].closes
+        play = self.listing.plays.get(market)
+        closes = play.closes if play is not None else None
         return min(base, closes) if closes else base
 
 
