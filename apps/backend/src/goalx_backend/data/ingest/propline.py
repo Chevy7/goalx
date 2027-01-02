@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -43,7 +44,7 @@ from goalx_backend.data.ingest.oddsapi import (
     ParsedEvent,
     day_start_utc,
 )
-from goalx_backend.data.leagues import LEAGUE_TO_FD
+from goalx_backend.data.leagues import PROPLINE_FD_LEAGUES
 from goalx_backend.db import atomic, utc_now_iso
 from goalx_backend.errors import GoalxError
 from goalx_backend.models import (
@@ -78,6 +79,8 @@ def parse_events(
     *,
     observed_at: str | None = None,
     observation_id: int | None = None,
+    home_aliases: Collection[str] = (),
+    away_aliases: Collection[str] = (),
 ) -> list[ParsedEvent]:
     """保留无价竞争对象。运动、时区、双方或事件缺失不得绑定。"""
     parsed: list[ParsedEvent] = []
@@ -95,7 +98,11 @@ def parse_events(
                 home_team=fields["home_team"],
                 away_team=fields["away_team"],
                 commence_utc=fields["commence_time"],
-                books=_outcome_prices(event),
+                books=_outcome_prices(
+                    event,
+                    home_aliases=home_aliases,
+                    away_aliases=away_aliases,
+                ),
                 last_update_utc=source.isoformat() if source else None,
                 observed_at=observed_at,
                 observation_id=observation_id,
@@ -179,7 +186,7 @@ def sentinel_sport_keys(conn: sqlite3.Connection, now: datetime) -> list[str]:
     linked_until = (now + timedelta(hours=SENTINEL_LINKED_HOURS)).isoformat()
     pending_until = (now + timedelta(days=SENTINEL_PENDING_DAYS)).isoformat()
     now_iso = now.isoformat()
-    placeholders = ",".join("?" for _ in LEAGUE_TO_FD)
+    placeholders = ",".join("?" for _ in PROPLINE_FD_LEAGUES)
     linked = conn.execute(
         """
         SELECT DISTINCT c.odds_api_sport_key
@@ -202,7 +209,7 @@ def sentinel_sport_keys(conn: sqlite3.Connection, now: datetime) -> list[str]:
           AND c.name IN ({placeholders})
           AND f.kickoff_utc >= ? AND f.kickoff_utc <= ?
         """,  # noqa: S608 联赛名=模块常量；窗=调用方时钟推导
-        (*LEAGUE_TO_FD, now_iso, pending_until),
+        (*PROPLINE_FD_LEAGUES, now_iso, pending_until),
     ).fetchall()
     return sorted({str(row["odds_api_sport_key"]) for row in (*linked, *pending)})
 
@@ -485,16 +492,28 @@ def bind_verified(  # noqa: PLR0913
 
 
 def _replay(
-    obs: sqlite3.Row, page: list[dict[str, object]], approved: dict[str, Any]
+    obs: sqlite3.Row,
+    page: list[dict[str, object]],
+    approved: dict[str, Any],
+    *,
+    current_scope: Mapping[str, Any] | None = None,
 ) -> ParsedEvent | None:
-    item = proof.unique(page, approved["scope"], approved["event_id"])
+    effective_scope = (
+        dict(current_scope) if current_scope is not None else approved["scope"]
+    )
+    item = proof.unique(page, effective_scope, approved["event_id"])
     if item is None or proof.signature(item) != approved["event"]:
         return None
     sport = approved["scope"]["sport_key"]
     if obs["endpoint"] != f"/sports/{sport}/odds":
         return None
     parsed = parse_events(
-        sport, [item], observed_at=obs["observed_at"], observation_id=obs["id"]
+        sport,
+        [item],
+        observed_at=obs["observed_at"],
+        observation_id=obs["id"],
+        home_aliases=effective_scope.get("home_names", ()),
+        away_aliases=effective_scope.get("away_names", ()),
     )
     if not parsed:
         return None
@@ -573,8 +592,13 @@ def _replay_lines(
     obs: sqlite3.Row,
     page: list[dict[str, object]],
     approved: dict[str, Any],
+    *,
+    current_scope: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, dict[proof.LineMarket, proof.LineQuote]], str] | None:
-    item = proof.unique(page, approved["scope"], approved["event_id"])
+    effective_scope = (
+        dict(current_scope) if current_scope is not None else approved["scope"]
+    )
+    item = proof.unique(page, effective_scope, approved["event_id"])
     if item is None or proof.signature(item) != approved["event"]:
         return None
     sport = approved["scope"]["sport_key"]
@@ -593,7 +617,11 @@ def _replay_lines(
         or seen >= min(kickoff, commence)
     ):
         return None
-    quotes = proof.line_quotes(item)
+    quotes = proof.line_quotes(
+        item,
+        home_aliases=effective_scope.get("home_names", ()),
+        away_aliases=effective_scope.get("away_names", ()),
+    )
     if not quotes:
         return None
     return quotes, moved.isoformat()
@@ -665,6 +693,19 @@ def _publish_lines(
                             stats.snapshots += 1
 
 
+def _same_parsed_header(lhs: ParsedEvent, rhs: ParsedEvent) -> bool:
+    return (
+        lhs.event_id == rhs.event_id
+        and lhs.sport_key == rhs.sport_key
+        and lhs.home_team == rhs.home_team
+        and lhs.away_team == rhs.away_team
+        and lhs.commence_utc == rhs.commence_utc
+        and lhs.last_update_utc == rhs.last_update_utc
+        and lhs.observed_at == rhs.observed_at
+        and lhs.observation_id == rhs.observation_id
+    )
+
+
 def _collect_accepted_for_obs(
     conn: sqlite3.Connection,
     oid: int,
@@ -698,9 +739,15 @@ def _collect_accepted_for_obs(
         signed = proof.approval(conn, row, names)
         if signed is None:
             continue
-        if _replay(obs, page, signed) == event:
-            accepted.append((signed, event))
-        line_replay = _replay_lines(obs, page, signed)
+        cur_scope = proof.scope(row, names)
+        replayed = _replay(obs, page, signed, current_scope=cur_scope)
+        if (
+            replayed is not None
+            and _same_parsed_header(replayed, event)
+            and event.books.items() <= replayed.books.items()
+        ):
+            accepted.append((signed, replayed))
+        line_replay = _replay_lines(obs, page, signed, current_scope=cur_scope)
         if line_replay is not None:
             accepted_lines.append((signed, line_replay[0], line_replay[1]))
     return accepted, accepted_lines
@@ -735,12 +782,69 @@ def store_events(
     return stats
 
 
+def _backfill_bind_on_page(  # noqa: PLR0913
+    conn: sqlite3.Connection,
+    obs: sqlite3.Row,
+    page: list[dict[str, object]],
+    entry: dict[str, Any],
+    signed: dict[str, Any],
+    cur_scope: Mapping[str, Any],
+    stats: OddsIngestStats,
+    *,
+    apply: bool,
+) -> None:
+    entry["observations_scanned"] += 1
+    fid, eid = entry["fixture_id"], entry["event_id"]
+    event = _replay(obs, page, signed, current_scope=cur_scope)
+    line_replay = _replay_lines(obs, page, signed, current_scope=cur_scope)
+    if event is None and line_replay is None:
+        return
+    books = set(event.books if event is not None else ())
+    if line_replay is not None:
+        books.update(line_replay[0])
+    entry["observations_with_event"] += 1
+    entry["events"].append(
+        {
+            "observed_at": (
+                event.observed_at if event is not None else str(obs["observed_at"])
+            ),
+            "books": sorted(books),
+        }
+    )
+    if not apply:
+        return
+    backfill_meta = {"backfill": "srct-identity-batch3", "bind": f"{fid}:{eid}"}
+    if event is not None:
+        _publish(
+            conn,
+            obs,
+            [(signed, event)],
+            stats,
+            purpose=SnapshotPurpose.CLOSING,
+            meta=backfill_meta,
+        )
+    if line_replay is not None:
+        _publish_lines(
+            conn,
+            obs,
+            [(signed, line_replay[0], line_replay[1])],
+            stats,
+            purpose=SnapshotPurpose.CLOSING,
+            meta=backfill_meta,
+        )
+
+
 def backfill_verified_binds(
     conn: sqlite3.Connection, *, raw_root: Path, apply: bool = True
 ) -> dict[str, Any]:
-    """只处理当前仍有效的签认。逐观测回填只供事后诊断。"""
+    """只处理当前仍有效的签认。按 sport 单遍解压归档原文重验回填。"""
     report: dict[str, Any] = {"binds": [], "snapshots": 0, "duplicate_snapshots": 0}
     names = proof.independent_names(conn)
+    active_by_sport: dict[
+        str,
+        list[tuple[dict[str, Any], dict[str, Any], dict[str, Any], OddsIngestStats]],
+    ] = {}
+    all_active: list[tuple[dict[str, Any], OddsIngestStats]] = []
     for fid, eid, sport in conn.execute(
         "SELECT fixture_id,event_id,sport_key FROM propline_verified_binds "
         "ORDER BY fixture_id"
@@ -757,56 +861,36 @@ def backfill_verified_binds(
             "events": [],
         }
         report["binds"].append(entry)
-        if not entry["binding_current"] or signed is None:
+        if not entry["binding_current"] or signed is None or row is None:
             continue
         stats = OddsIngestStats()
+        cur_scope = proof.scope(row, names)
+        active_by_sport.setdefault(str(sport), []).append(
+            (entry, signed, cur_scope, stats)
+        )
+        all_active.append((entry, stats))
+
+    for sport, active_binds in active_by_sport.items():
         for obs in _index(conn, sport):
-            entry["observations_scanned"] += 1
             page = proof.archive(raw_root, obs)
             if page is None:
-                entry["raw_unreadable"] += 1
+                for entry, _signed, _cur_scope, _stats in active_binds:
+                    entry["observations_scanned"] += 1
+                    entry["raw_unreadable"] += 1
                 continue
-            event = _replay(obs, page, signed)
-            line_replay = _replay_lines(obs, page, signed)
-            if event is None and line_replay is None:
-                continue
-            books = set(event.books if event is not None else ())
-            if line_replay is not None:
-                books.update(line_replay[0])
-            entry["observations_with_event"] += 1
-            entry["events"].append(
-                {
-                    "observed_at": (
-                        event.observed_at
-                        if event is not None
-                        else str(obs["observed_at"])
-                    ),
-                    "books": sorted(books),
-                }
-            )
-            backfill_meta = {
-                "backfill": "srct-identity-batch3",
-                "bind": f"{fid}:{eid}",
-            }
-            if apply:
-                if event is not None:
-                    _publish(
-                        conn,
-                        obs,
-                        [(signed, event)],
-                        stats,
-                        purpose=SnapshotPurpose.CLOSING,
-                        meta=backfill_meta,
-                    )
-                if line_replay is not None:
-                    _publish_lines(
-                        conn,
-                        obs,
-                        [(signed, line_replay[0], line_replay[1])],
-                        stats,
-                        purpose=SnapshotPurpose.CLOSING,
-                        meta=backfill_meta,
-                    )
+            for entry, signed, cur_scope, stats in active_binds:
+                _backfill_bind_on_page(
+                    conn,
+                    obs,
+                    page,
+                    entry,
+                    signed,
+                    cur_scope,
+                    stats,
+                    apply=apply,
+                )
+
+    for entry, stats in all_active:
         entry.update(
             snapshots=stats.snapshots, duplicate_snapshots=stats.duplicate_snapshots
         )

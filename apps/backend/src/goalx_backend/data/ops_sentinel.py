@@ -21,7 +21,7 @@ import shutil
 import sqlite3
 import threading
 from collections import OrderedDict, defaultdict
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -249,8 +249,10 @@ def adjudication_queue_snapshot(
     *,
     limit: int = 100,
     store: CorpusStore | None = None,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     """Build /api/v1/ops/adjudications payload backed by real pool orders & scores."""
+    resolved_today = (now or datetime.now(UTC)).astimezone(UTC).date()
     pool_orders = pool_orders_if_present(conn)
     official_scores = official_scores_by_jc_id(conn)
     uniform_scores = results.uniform_score_strings_by_jc_id(conn)
@@ -266,6 +268,7 @@ def adjudication_queue_snapshot(
             pool_order_resolver=identity_repair.pool_order_verdict,
             live_fixtures=live_fixtures,
             srct_scores=srct_scores,
+            today=resolved_today,
         )
     )
     history = jc_srct_identity.list_adjudication_history(rconn, limit=limit)
@@ -491,10 +494,14 @@ def _sentinel_adjudication_watermark(
     rconn: sqlite3.Connection,
     store: CorpusStore,
     settings: Settings,
+    *,
+    today: date | None = None,
 ) -> tuple[str, ...]:
     """Composite watermark across catalog, adjudications, runtime & day_catalog."""
+    resolved_today = today if today is not None else datetime.now(UTC).date()
     return (
         _research_db_path(rconn, settings.research_db_path),
+        f"pending_day:{resolved_today.isoformat()}",
         *_research_adjudication_watermarks(rconn),
         *_runtime_match_watermarks(conn),
         *_runtime_result_watermarks(conn),
@@ -507,8 +514,13 @@ def _cached_adjudication_counts(
     rconn: sqlite3.Connection,
     store: CorpusStore,
     settings: Settings,
+    *,
+    today: date | None = None,
 ) -> tuple[bool, int, int]:
-    key = _sentinel_adjudication_watermark(conn, rconn, store, settings)
+    resolved_today = today if today is not None else datetime.now(UTC).date()
+    key = _sentinel_adjudication_watermark(
+        conn, rconn, store, settings, today=resolved_today
+    )
     with _SENTINEL_CACHE_LOCK:
         hit = _SENTINEL_ADJUDICATION_CACHE.get(key)
         if hit is not None:
@@ -530,6 +542,7 @@ def _cached_adjudication_counts(
             pool_order_resolver=identity_repair.pool_order_verdict,
             live_fixtures=live_fixtures,
             srct_scores=srct_scores,
+            today=resolved_today,
         )
     )
     value = (catalog_present, catalog_total_rows, total_unruled)
@@ -652,7 +665,7 @@ def ops_sentinel_snapshot(
     )
 
     catalog_present, catalog_total_rows, total_unruled = _cached_adjudication_counts(
-        conn, rconn, store, settings
+        conn, rconn, store, settings, today=current.astimezone(UTC).date()
     )
     if catalog_present:
         pending_adjudications: int | None = total_unruled

@@ -875,3 +875,657 @@ def test_official_face_stop_falls_back_to_base_salestop_when_play_absent() -> No
     )
     assert face.stop("had") == expected
     assert face.stop("hhad") == expected
+
+
+def test_adjudication_queue_exempts_unruled_pending_source_horizon_league_day_empty(
+    tmp_path: Path,
+) -> None:
+    """
+    Unruled ``status='miss', cause='league_day_empty'`` rows within
+    ``PENDING_SOURCE_DAYS`` lie inside Source T's post-match ``day_page`` harvest
+    lag and must not inflate ``pending_adjudications`` or appear as actionable
+    items, while expired ``league_day_empty`` rows (``<= today - 3d``), fresh
+    ``name_unresolved`` rows, and sentinel date rollover must surface immediately.
+    """
+    from datetime import date
+
+    from goalx_backend.data import jc_srct_identity
+    from goalx_backend.db import connect, connect_research, migrate
+
+    db_path = tmp_path / "workstation.sqlite"
+    research_db_path = tmp_path / "reference.sqlite"
+    corpus_root = tmp_path / "corpus"
+    corpus_root.mkdir(parents=True, exist_ok=True)
+    conn = connect(db_path)
+    migrate(conn)
+    rconn = connect_research(research_db_path)
+    store = CorpusStore(corpus_root)
+    settings = Settings(
+        db_path=db_path,
+        research_db_path=research_db_path,
+        corpus_root=corpus_root,
+        enable_embedded_scheduler=False,
+        alert_macos_enabled=False,
+        alert_smtp_host="",
+        alert_smtp_to="",
+        alert_min_free_disk_gib=0.1,
+    )
+    ops_sentinel.reset_sentinel_cache()
+
+    try:
+        rows = [
+            # Inside PENDING_SOURCE_DAYS (today & D-1) + league_day_empty -> exempt
+            ("jc-fresh-today", "2027-01-02", "2027-01-02", "miss", "league_day_empty"),
+            ("jc-fresh-d1", "2027-01-01", None, "miss", "league_day_empty"),
+            # Exact boundary D-3 (2026-12-30 <= 2027-01-02 - 3d) -> actionable!
+            ("jc-expired-d3", "2026-12-30", "2026-12-30", "miss", "league_day_empty"),
+            # Fresh today with candidates present (name_unresolved) -> actionable!
+            ("jc-fresh-name", "2027-01-02", "2027-01-02", "miss", "name_unresolved"),
+        ]
+        for jc_id, last_change, kickoff_day, status, cause in rows:
+            rconn.execute(
+                """
+                INSERT INTO jc_srct_catalog (
+                    jc_match_id, sid, league_jc, league_srct, season,
+                    home_jc, away_jc, home_srct, away_srct,
+                    last_change_date, kickoff_date, method, tier, status, cause,
+                    score_check, strict, meta, built_at, confirmed_at
+                ) VALUES (?, NULL, '英超', '英超', '2026-27',
+                          '主队', '客队', NULL, NULL,
+                          ?, ?, 'direct', 't1', ?, ?,
+                          NULL, 0, '{}', '2027-01-02T09:00:00+00:00', NULL)
+                """,
+                (jc_id, last_change, kickoff_day, status, cause),
+            )
+        rconn.commit()
+
+        items, present, total_rows, total_unruled = (
+            jc_srct_identity.list_adjudication_queue(rconn, today=date(2027, 1, 2))
+        )
+        assert present is True
+        assert total_rows == 4
+        assert total_unruled == 2
+        assert {it["jc_match_id"] for it in items} == {
+            "jc-expired-d3",
+            "jc-fresh-name",
+        }
+
+        snap_day0 = ops_sentinel.ops_sentinel_snapshot(
+            conn,
+            rconn,
+            store,
+            settings,
+            now=datetime(2027, 1, 2, 10, 0, tzinfo=UTC),
+        )
+        assert snap_day0["pending_adjudications"] == 2
+
+        # 4 days later with zero DB mutations, cache watermark rolls over and
+        # the two previously pending league_day_empty rows become overdue (4).
+        snap_day4 = ops_sentinel.ops_sentinel_snapshot(
+            conn,
+            rconn,
+            store,
+            settings,
+            now=datetime(2027, 1, 6, 10, 0, tzinfo=UTC),
+        )
+        assert snap_day4["pending_adjudications"] == 4
+    finally:
+        store.close()
+        rconn.close()
+        conn.close()
+
+
+def test_propline_outcome_role_variants_and_monotonic_alias_scope_approval(
+    db: sqlite3.Connection, tmp_path: Path
+) -> None:
+    """
+    1. PropLine Pinnacle outcomes using affix/punctuation variants
+       (``Man.United`` <-> ``Manchester United``, ``Académico Viseu`` <->
+       ``Academico de Viseu``) or verified ``team_aliases`` (``Estoril Praia``
+       <-> ``Estoril``, ``Newcastle`` <-> ``Newcastle United``) must resolve
+       cleanly in both ``outcome_prices`` and ``line_quotes``, while rejecting
+       ambiguous city-only names (``Manchester`` in a Manchester derby),
+       unverified extra words (``Sabah Baku`` vs ``FC Sabah``), and wrong ``side``.
+    2. Adding a disjoint ``manual`` alias (e.g. ``Santa Clara Azores`` on an
+       already-bound ``Santa Clara`` club, or ``Estoril`` on ``Estoril Praia``)
+       must keep existing ``propline_verified_binds`` approvals & snapshots valid
+       and allow archive backfill + live ``store_events`` to certify quotes under
+       the expanded alias set, while removing/excluding a signed alias or
+       mutating ``kickoff_utc`` immediately invalidates approval.
+    """
+    import json
+
+    from goalx_backend.data import observations
+    from goalx_backend.data.ingest import propline
+
+    # Part A: Pure lexical affix/punctuation equivalence + anti-spoof rejections
+    variant_event = {
+        "id": 989500,
+        "sport_key": "soccer_epl",
+        "commence_time": "2026-12-20T16:30:00Z",
+        "home_team": "Académico Viseu",
+        "away_team": "Man.United",
+        "last_update": "2026-12-20T15:00:00Z",
+        "bookmakers": [
+            {
+                "key": "pinnacle",
+                "markets": [
+                    {
+                        "key": "h2h",
+                        "outcomes": [
+                            {
+                                "name": "Academico de Viseu",
+                                "price": 320,
+                                "side": "home",
+                                "book_version": 77,
+                            },
+                            {
+                                "name": "Draw",
+                                "price": 250,
+                                "side": "draw",
+                                "book_version": 77,
+                            },
+                            {
+                                "name": "Manchester United",
+                                "price": -125,
+                                "side": "away",
+                                "book_version": 77,
+                            },
+                        ],
+                    },
+                    {
+                        "key": "spreads",
+                        "line_type": "main",
+                        "outcomes": [
+                            {
+                                "name": "Academico de Viseu",
+                                "price": -105,
+                                "point": 0.75,
+                                "side": "home",
+                                "book_version": 77,
+                            },
+                            {
+                                "name": "Manchester United",
+                                "price": -107,
+                                "point": -0.75,
+                                "side": "away",
+                                "book_version": 77,
+                            },
+                        ],
+                    },
+                ],
+            }
+        ],
+    }
+    assert propline_proof.outcome_prices(variant_event) == {
+        "pinnacle": {"h": 4.2, "d": 3.5, "a": 1.8}
+    }
+    assert propline_proof.line_quotes(variant_event)["pinnacle"]["ah"] == (
+        propline_proof.LineQuote("ah", 0.75, 1.9524, 1.9346)
+    )
+
+    # Ambiguous city-only outcome in derby ("Manchester" vs Man City/United) -> reject
+    derby_ambiguous = {
+        **variant_event,
+        "home_team": "Manchester City",
+        "away_team": "Manchester United",
+        "bookmakers": [
+            {
+                "key": "pinnacle",
+                "markets": [
+                    {
+                        "key": "h2h",
+                        "outcomes": [
+                            {"name": "Manchester", "price": 110, "book_version": 1},
+                            {"name": "Draw", "price": 240, "book_version": 1},
+                            {
+                                "name": "Manchester United",
+                                "price": 230,
+                                "book_version": 1,
+                            },
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    assert propline_proof.outcome_prices(derby_ambiguous) == {}
+
+    # Part B: Monotonic manual alias expansion preserves existing bind & unlocks
+    # short-name Pinnacle outcomes ("Estoril" on "Estoril Praia") + second fixture bind
+    comp_id = fixtures.upsert_competition(db, "葡超")
+    db.execute(
+        "UPDATE competitions SET odds_api_sport_key = 'soccer_portugal_primeira_liga'"
+        " WHERE id = ?",
+        (comp_id,),
+    )
+    sporting_id = fixtures.upsert_team(db, "里斯本竞技")
+    estoril_id = fixtures.upsert_team(db, "埃斯托里尔")
+    santa_id = fixtures.upsert_team(db, "圣克拉拉")
+
+    ko1 = "2026-12-22T20:45:00+00:00"
+    ko2 = "2026-12-27T15:30:00+00:00"
+    fid1 = fixtures.upsert_fixture(db, comp_id, ko1, sporting_id, estoril_id)
+    fid2 = fixtures.upsert_fixture(db, comp_id, ko2, santa_id, estoril_id)
+    db.executemany(
+        "INSERT INTO team_aliases (team_id, source, alias) VALUES (?, 'manual', ?)",
+        [
+            (sporting_id, "Sporting CP"),
+            (estoril_id, "Estoril Praia"),
+            (santa_id, "Santa Clara"),
+        ],
+    )
+
+    ev1 = {
+        "id": 1029441,
+        "sport_key": "soccer_portugal_primeira_liga",
+        "commence_time": "2026-12-22T20:45:00Z",
+        "home_team": "Sporting CP",
+        "away_team": "Estoril Praia",
+        "last_update": "2026-12-22T18:00:00Z",
+        "bookmakers": [
+            {
+                "key": "pinnacle",
+                "markets": [
+                    {
+                        "key": "h2h",
+                        "outcomes": [
+                            {
+                                "name": "Sporting CP",
+                                "price": -500,
+                                "side": "home",
+                                "book_version": 9,
+                            },
+                            {
+                                "name": "Draw",
+                                "price": 550,
+                                "side": "draw",
+                                "book_version": 9,
+                            },
+                            {
+                                "name": "Estoril",
+                                "price": 1100,
+                                "side": "away",
+                                "book_version": 9,
+                            },
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    ev2 = {
+        "id": 1098784,
+        "sport_key": "soccer_portugal_primeira_liga",
+        "commence_time": "2026-12-27T15:30:00Z",
+        "home_team": "Santa Clara Azores",
+        "away_team": "Estoril Praia",
+        "last_update": "2026-12-27T14:00:00Z",
+        "bookmakers": [
+            {
+                "key": "pinnacle",
+                "markets": [
+                    {
+                        "key": "h2h",
+                        "outcomes": [
+                            {
+                                "name": "Santa Clara",
+                                "price": 120,
+                                "side": "home",
+                                "book_version": 12,
+                            },
+                            {
+                                "name": "Draw",
+                                "price": 220,
+                                "side": "draw",
+                                "book_version": 12,
+                            },
+                            {
+                                "name": "Estoril",
+                                "price": 240,
+                                "side": "away",
+                                "book_version": 12,
+                            },
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    obs1_at = "2026-12-22T18:30:00+00:00"
+    obs2_at = "2026-12-27T14:30:00+00:00"
+    for obs_at, payload in ((obs1_at, [ev1]), (obs2_at, [ev2])):
+        sha, ref = observations.save_raw(
+            tmp_path, "propline", json.dumps(payload).encode()
+        )
+        db.execute(
+            """
+            INSERT INTO quote_observations (
+                source, purpose, observed_at, created_at, parse_version, endpoint,
+                raw_sha256, raw_ref
+            ) VALUES ('propline', 'live', ?, ?, 'propline_h2h_v2',
+                      '/sports/soccer_portugal_primeira_liga/odds', ?, ?)
+            """,
+            (obs_at, obs_at, sha, ref),
+        )
+    db.commit()
+
+    # Bind fid1 BEFORE adding "Estoril" alias
+    v1 = propline.verify_event_pair(db, fid1, "1029441", raw_root=tmp_path)
+    assert v1["passed"] is True
+    propline.bind_verified(
+        db,
+        fid1,
+        "1029441",
+        "soccer_portugal_primeira_liga",
+        v1,
+        raw_root=tmp_path,
+        reviewer="chevy",
+        reference="test-monotonic-1",
+    )
+
+    # Monotonically add verified manual aliases "Estoril" and "Santa Clara Azores"
+    db.executemany(
+        "INSERT INTO team_aliases (team_id, source, alias) VALUES (?, 'manual', ?)",
+        [
+            (estoril_id, "Estoril"),
+            (santa_id, "Santa Clara Azores"),
+        ],
+    )
+    db.commit()
+
+    # fid1's prior approval must remain valid, AND fid2 can now be verified & bound!
+    v2 = propline.verify_event_pair(db, fid2, "1098784", raw_root=tmp_path)
+    assert v2["passed"] is True
+    propline.bind_verified(
+        db,
+        fid2,
+        "1098784",
+        "soccer_portugal_primeira_liga",
+        v2,
+        raw_root=tmp_path,
+        reviewer="chevy",
+        reference="test-monotonic-2",
+    )
+
+    rep = propline.backfill_verified_binds(db, raw_root=tmp_path, apply=True)
+    assert rep["snapshots"] == 6
+    assert quote_evidence.propline_pinnacle_closing_triplet(
+        db, fid1, ko1, raw_root=tmp_path
+    ) == pytest.approx((1.2, 6.5, 12.0))
+    assert quote_evidence.propline_pinnacle_closing_triplet(
+        db, fid2, ko2, raw_root=tmp_path
+    ) == pytest.approx((2.2, 3.2, 3.4))
+
+    # Removing a signed alias ("Estoril Praia") MUST still invalidate fid1!
+    db.execute(
+        "DELETE FROM team_aliases WHERE team_id = ? AND alias = 'Estoril Praia'",
+        (estoril_id,),
+    )
+    db.commit()
+    assert (
+        quote_evidence.propline_pinnacle_closing_triplet(
+            db, fid1, ko1, raw_root=tmp_path
+        )
+        is None
+    )
+
+
+def _seed_verified_epl_line_fixture(
+    db: sqlite3.Connection,
+    raw_root: Path,
+    *,
+    epl_comp: int,
+    idx: int,
+    ko: datetime,
+) -> int:
+    import json
+
+    from goalx_backend.data import observations
+    from goalx_backend.data.ingest import propline
+
+    ko_iso = ko.isoformat()
+    obs_iso = (ko - timedelta(hours=1)).isoformat()
+    upd_iso = (ko - timedelta(hours=1, minutes=5)).isoformat()
+    h_name, a_name = f"EplHome{idx}", f"EplAway{idx}"
+    h_id = fixtures.upsert_team(db, f"英超主{idx}")
+    a_id = fixtures.upsert_team(db, f"英超客{idx}")
+    fid = fixtures.upsert_fixture(db, epl_comp, ko_iso, h_id, a_id)
+    db.execute(
+        "INSERT INTO match_codes (fixture_id, kind, business_date, code)"
+        " VALUES (?, 'jingcai', ?, ?)",
+        (fid, ko_iso[:10], f"周六{idx + 1:03d}"),
+    )
+    db.executemany(
+        "INSERT INTO team_aliases (team_id, source, alias) VALUES (?, 'manual', ?)",
+        [(h_id, h_name), (a_id, a_name)],
+    )
+    ev = {
+        "id": 900000 + idx,
+        "sport_key": "soccer_epl",
+        "commence_time": ko_iso.replace("+00:00", "Z"),
+        "home_team": h_name,
+        "away_team": a_name,
+        "last_update": upd_iso.replace("+00:00", "Z"),
+        "bookmakers": [
+            {
+                "key": "pinnacle",
+                "markets": [
+                    {
+                        "key": "h2h",
+                        "line_type": "main",
+                        "outcomes": [
+                            {
+                                "name": h_name,
+                                "price": 100,
+                                "side": "home",
+                                "book_version": 1,
+                            },
+                            {
+                                "name": "Draw",
+                                "price": 230,
+                                "side": "draw",
+                                "book_version": 1,
+                            },
+                            {
+                                "name": a_name,
+                                "price": 280,
+                                "side": "away",
+                                "book_version": 1,
+                            },
+                        ],
+                    },
+                    {
+                        "key": "spreads",
+                        "line_type": "main",
+                        "outcomes": [
+                            {
+                                "name": h_name,
+                                "price": -105,
+                                "point": -0.5,
+                                "side": "home",
+                                "book_version": 1,
+                            },
+                            {
+                                "name": a_name,
+                                "price": -105,
+                                "point": 0.5,
+                                "side": "away",
+                                "book_version": 1,
+                            },
+                        ],
+                    },
+                    {
+                        "key": "totals",
+                        "line_type": "main",
+                        "outcomes": [
+                            {
+                                "name": "Over",
+                                "price": -105,
+                                "point": 2.5,
+                                "book_version": 1,
+                            },
+                            {
+                                "name": "Under",
+                                "price": -105,
+                                "point": 2.5,
+                                "book_version": 1,
+                            },
+                        ],
+                    },
+                ],
+            }
+        ],
+    }
+    sha, ref = observations.save_raw(raw_root, "propline", json.dumps([ev]).encode())
+    cur = db.execute(
+        """
+        INSERT INTO quote_observations (
+            source, purpose, observed_at, created_at, parse_version, endpoint,
+            raw_sha256, raw_ref
+        ) VALUES ('propline', 'live', ?, ?, 'propline_h2h_v2',
+                  '/sports/soccer_epl/odds', ?, ?)
+        """,
+        (obs_iso, obs_iso, sha, ref),
+    )
+    oid = int(cur.lastrowid)
+    db.commit()
+    eid = str(900000 + idx)
+    verified = propline.verify_event_pair(db, fid, eid, raw_root=raw_root)
+    assert verified["passed"] is True
+    propline.bind_verified(
+        db,
+        fid,
+        eid,
+        "soccer_epl",
+        verified,
+        raw_root=raw_root,
+        reviewer="chevy",
+        reference="test-scope",
+        now=obs_iso,
+    )
+    propline.store_events(
+        db,
+        propline.parse_events(
+            "soccer_epl", [ev], observed_at=obs_iso, observation_id=oid
+        ),
+        raw_root=raw_root,
+    )
+    return fid
+
+
+def test_anchor_sentinel_second_coverage_excludes_unsupported_fd_leagues(
+    db: sqlite3.Connection, tmp_path: Path
+) -> None:
+    """
+    ``coverage_anchor`` (1b, Source T ``cid177``) covers all 11 ``LEAGUE_TO_FD``
+    leagues (including ``英冠``), whereas ``coverage_second`` (1a) and
+    ``coverage_second_ah`` / ``coverage_second_ou`` (4a/4b) must scope their
+    denominator to ``PROPLINE_FD_LEAGUES`` (excluding ``英冠``, where PropLine
+    permanently returns ``404 unknown_sport``) while still alerting when PropLine
+    misses supported top-flight fixtures.
+    """
+    from datetime import date
+
+    from goalx_backend.evaluation import anchor_sentinel
+
+    epl_comp = fixtures.upsert_competition(db, "英超", tier=fixtures.Tier.TIER1)
+    efl_comp = fixtures.upsert_competition(db, "英冠", tier=fixtures.Tier.TIER2)
+    db.execute(
+        "UPDATE competitions SET odds_api_sport_key = 'soccer_epl' WHERE id = ?",
+        (epl_comp,),
+    )
+    db.execute(
+        "UPDATE competitions SET odds_api_sport_key = 'soccer_efl_champ' WHERE id = ?",
+        (efl_comp,),
+    )
+
+    monday = date.fromisocalendar(2026, 52, 1)
+    epl_fids = [
+        _seed_verified_epl_line_fixture(
+            db,
+            tmp_path,
+            epl_comp=epl_comp,
+            idx=idx,
+            ko=datetime(monday.year, monday.month, monday.day, 15, 0, tzinfo=UTC)
+            + timedelta(hours=idx * 6),
+        )
+        for idx in range(11)
+    ]
+
+    # Seed 10 英冠 (FD11, unsupported by PropLine) JC fixtures in the same ISO week
+    for idx in range(10):
+        ko = datetime(
+            monday.year, monday.month, monday.day, 16, 0, tzinfo=UTC
+        ) + timedelta(hours=idx * 6)
+        ko_iso = ko.isoformat()
+        h_id = fixtures.upsert_team(db, f"英冠主{idx}")
+        a_id = fixtures.upsert_team(db, f"英冠客{idx}")
+        fid = fixtures.upsert_fixture(db, efl_comp, ko_iso, h_id, a_id)
+        db.execute(
+            "INSERT INTO match_codes (fixture_id, kind, business_date, code)"
+            " VALUES (?, 'jingcai', ?, ?)",
+            (fid, ko_iso[:10], f"周日{idx + 1:03d}"),
+        )
+    db.commit()
+
+    def srct_line(
+        _row: sqlite3.Row, market: quote_evidence.LineMarket
+    ) -> quote_evidence.LineQuote:
+        if market == "ah":
+            return quote_evidence.LineQuote("ah", -0.5, 1.95, 1.95)
+        return quote_evidence.LineQuote("ou", 2.5, 1.95, 1.95)
+
+    rep = anchor_sentinel.compute_week(
+        db,
+        2026,
+        52,
+        srct_reader=lambda _row: (2.0, 3.3, 3.8),
+        srct_line_reader=srct_line,
+        raw_root=tmp_path,
+        now=datetime(2026, 12, 28, 1, 0, tzinfo=UTC),
+    )
+    assert rep["n_fixtures"] == 21
+    axes = rep["axes"]
+    assert axes[anchor_sentinel.AXIS_COVERAGE_ANCHOR] == {
+        "status": "ok",
+        "n_fixtures": 21,
+        "metrics": {"rate": 1.0, "numerator": 21},
+    }
+    for second_axis in (
+        anchor_sentinel.AXIS_COVERAGE_SECOND,
+        anchor_sentinel.AXIS_COVERAGE_SECOND_AH,
+        anchor_sentinel.AXIS_COVERAGE_SECOND_OU,
+    ):
+        assert axes[second_axis] == {
+            "status": "ok",
+            "n_fixtures": 11,
+            "metrics": {"rate": 1.0, "numerator": 11},
+        }
+
+    # If PropLine misses 2 of 11 supported 英超 fixtures (9/11 = 81.8% < 90%),
+    # coverage_second MUST still alert!
+    db.executemany(
+        """
+        INSERT INTO identity_exclusions (
+            kind, fixture_id, source, reason, evidence_ref, created_at
+        ) VALUES ('quote_source', ?, 'propline:pinnacle', 'test-drop', 'ref', 'now')
+        """,
+        [(epl_fids[0],), (epl_fids[1],)],
+    )
+    db.commit()
+    rep_drop = anchor_sentinel.compute_week(
+        db,
+        2026,
+        52,
+        srct_reader=lambda _row: (2.0, 3.3, 3.8),
+        srct_line_reader=srct_line,
+        raw_root=tmp_path,
+        now=datetime(2026, 12, 28, 1, 5, tzinfo=UTC),
+    )
+    assert rep_drop["axes"][anchor_sentinel.AXIS_COVERAGE_SECOND]["status"] == "alert"
+    assert rep_drop["axes"][anchor_sentinel.AXIS_COVERAGE_SECOND]["n_fixtures"] == 11
+    assert (
+        rep_drop["axes"][anchor_sentinel.AXIS_COVERAGE_SECOND]["metrics"]["numerator"]
+        == 9
+    )

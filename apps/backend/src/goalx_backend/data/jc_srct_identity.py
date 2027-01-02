@@ -89,7 +89,7 @@ import re
 import sqlite3
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -2721,6 +2721,17 @@ def _prepend_open_sale_reversed_items(
     return extra_unruled
 
 
+def _is_pending_source_horizon_miss(row: sqlite3.Row, pending_cutoff: str) -> bool:
+    """待源窗（anchor > today - PENDING_SOURCE_DAYS）内的日页空行未到收编时点。"""
+    if (
+        str(row["status"]) != STATUS_MISS
+        or str(row["cause"] or "") != "league_day_empty"
+    ):
+        return False
+    anchor = str(row["kickoff_date"] or row["last_change_date"] or "")[:10]
+    return bool(anchor and anchor > pending_cutoff)
+
+
 def list_adjudication_queue(  # noqa: PLR0913 - 只读注入面覆盖名单序/双比分/在售场
     rconn: sqlite3.Connection,
     *,
@@ -2732,10 +2743,13 @@ def list_adjudication_queue(  # noqa: PLR0913 - 只读注入面覆盖名单序/�
     | None = None,
     live_fixtures: Mapping[str, tuple[str, str]] | None = None,
     srct_scores: Mapping[str, tuple[int, int]] | None = None,
+    today: date | None = None,
 ) -> tuple[list[dict[str, Any]], bool, int, int]:
     """Return (items, catalog_present, catalog_total_rows, total_unruled)."""
     if not table_exists(rconn, "jc_srct_catalog"):
         return [], False, 0, 0
+    resolved_today = today if today is not None else datetime.now(UTC).date()
+    pending_cutoff = (resolved_today - timedelta(days=PENDING_SOURCE_DAYS)).isoformat()
     catalog_total_rows = int(
         rconn.execute("SELECT COUNT(*) FROM jc_srct_catalog").fetchone()[0]
     )
@@ -2796,6 +2810,8 @@ def list_adjudication_queue(  # noqa: PLR0913 - 只读注入面覆盖名单序/�
             continue
         active_rulings = _active_rulings_for_subject(active_by_kind, subject)
         if not active_rulings:
+            if _is_pending_source_horizon_miss(row, pending_cutoff):
+                continue
             total_unruled += 1
         if len(items) >= limit:
             continue
