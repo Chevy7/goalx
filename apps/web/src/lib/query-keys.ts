@@ -176,9 +176,14 @@ export const stakeAdviceKey = (input: {
 	mode: "paper" | "live";
 	/** 票 05 E16：undefined=读取中（disabled 不发请求，仅占缓存键位）。 */
 	bankroll: number | null | undefined;
-	ev: number | null;
+	ev?: number | null | undefined;
 	odds: number | null;
 	cap: number;
+	tax_group?: string | null | undefined;
+	p_hat?: number | null | undefined;
+	sigma_p?: number | null | undefined;
+	same_group_existing_prize?: number | null | undefined;
+	shrinkage_factor?: number | null | undefined;
 }) => ["stake-advice", input] as const;
 
 /** Ticket 11: 税阶悬崖评估键（结构哈希入参）。 */

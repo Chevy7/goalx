@@ -155,15 +155,25 @@ export function fetchStakeAdvice(payload: StakeAdviceInput): Promise<StakeAdvice
 }
 
 export function stakeAdviceQueryOptions(params: { payload: StakeAdviceInput; enabled?: boolean | undefined }) {
+	const { payload } = params;
 	return queryOptions({
 		queryKey: stakeAdviceKey({
-			mode: params.payload.mode,
-			bankroll: params.payload.bankroll,
-			ev: params.payload.ev,
-			odds: params.payload.odds,
-			cap: params.payload.cap_fraction ?? 0.05,
+			mode: payload.mode,
+			bankroll: payload.bankroll,
+			ev: payload.ev ?? null,
+			odds: payload.odds,
+			cap: payload.cap_fraction ?? 0.05,
+			...(payload.tax_group !== undefined && payload.tax_group !== null ? { tax_group: payload.tax_group } : {}),
+			...(payload.p_hat !== undefined && payload.p_hat !== null ? { p_hat: payload.p_hat } : {}),
+			...(payload.sigma_p !== undefined && payload.sigma_p !== null ? { sigma_p: payload.sigma_p } : {}),
+			...(payload.same_group_existing_prize !== undefined && payload.same_group_existing_prize !== null
+				? { same_group_existing_prize: payload.same_group_existing_prize }
+				: {}),
+			...(payload.shrinkage_factor !== undefined && payload.shrinkage_factor !== null
+				? { shrinkage_factor: payload.shrinkage_factor }
+				: {}),
 		}),
-		queryFn: () => fetchStakeAdvice(params.payload),
+		queryFn: () => fetchStakeAdvice(payload),
 		...(params.enabled === undefined ? {} : { enabled: params.enabled }),
 	});
 }

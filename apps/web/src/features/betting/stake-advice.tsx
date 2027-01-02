@@ -77,10 +77,15 @@ export type StakeAdviceNoteProps = {
 	mode: "paper" | "live";
 	/** bankroll 真金余额；null = 资金池读取失败（诚实降级）；undefined = 读取中（票 05 E16，禁用不冒充 0）。 */
 	bankroll: number | null | undefined;
-	ev: number | null;
+	ev?: number | null | undefined;
 	odds: number | null;
 	/** live 单注上限（1%–5%，默认 5%；票 wb-07 三档复用）。 */
 	capFraction?: number;
+	/** 目标竞彩计税组（如 "2027-01-02"）：live 模式下由服务端实时查询在途真金潜在派彩。 */
+	taxGroup?: string | null | undefined;
+	/** 校准点概率与标准差（可选）：live 模式下由服务端自动施加 Baker-McHale 收缩与保守下界。 */
+	pHat?: number | null | undefined;
+	sigmaP?: number | null | undefined;
 	/** 标题覆盖（默认"建议仓位"；票 wb-07 三档传档位名）。 */
 	label?: string | undefined;
 	/** 口径补充（如"串关注额=单关口径""按最优注口径"）。 */
@@ -88,11 +93,35 @@ export type StakeAdviceNoteProps = {
 	testid: string;
 };
 
-export function StakeAdviceNote({ mode, bankroll, ev, odds, capFraction, label, note, testid }: StakeAdviceNoteProps) {
-	const enabled = bankroll !== undefined && bankroll !== null && ev !== null && odds !== null;
+export function StakeAdviceNote({
+	mode,
+	bankroll,
+	ev = null,
+	odds,
+	capFraction,
+	taxGroup,
+	pHat,
+	sigmaP,
+	label,
+	note,
+	testid,
+}: StakeAdviceNoteProps) {
+	const hasEv = ev !== null && ev !== undefined && Number.isFinite(ev);
+	const hasProb = pHat !== null && pHat !== undefined && Number.isFinite(pHat);
+	const hasSigma = sigmaP !== null && sigmaP !== undefined && Number.isFinite(sigmaP);
+	const enabled = bankroll !== undefined && bankroll !== null && odds !== null && (hasEv || hasProb);
 	const cap = capFraction ?? 0.05;
 	const body: StakeAdviceInput | null = enabled
-		? { mode, bankroll, ev, odds, cap_fraction: cap, same_group_existing_prize: 0, shrinkage_factor: 1 }
+		? {
+				mode,
+				bankroll,
+				...(hasEv ? { ev } : {}),
+				odds,
+				cap_fraction: cap,
+				...(taxGroup ? { tax_group: taxGroup } : {}),
+				...(hasProb ? { p_hat: pHat } : {}),
+				...(hasSigma ? { sigma_p: sigmaP } : {}),
+			}
 		: null;
 	const adviceQuery = useQuery(
 		stakeAdviceQueryOptions({
@@ -102,8 +131,9 @@ export function StakeAdviceNote({ mode, bankroll, ev, odds, capFraction, label, 
 				ev: 0,
 				odds: 1,
 				cap_fraction: cap,
-				same_group_existing_prize: 0,
-				shrinkage_factor: 1,
+				...(taxGroup ? { tax_group: taxGroup } : {}),
+				...(hasProb ? { p_hat: pHat } : {}),
+				...(hasSigma ? { sigma_p: sigmaP } : {}),
 			},
 			enabled,
 		}),
@@ -114,7 +144,7 @@ export function StakeAdviceNote({ mode, bankroll, ev, odds, capFraction, label, 
 		detail = "资金池读取中…";
 	} else if (bankroll === null) {
 		detail = "资金池读取失败——建议仓位暂缺（去资金页重试后再看）";
-	} else if (ev === null || odds === null) {
+	} else if (odds === null || (!hasEv && !hasProb)) {
 		detail = "该选择缺 EV/赔率数据——不给注额建议（无 EV 不伪造建议，见词典 EV 词条）";
 	} else if (adviceQuery.isPending) {
 		detail = "建议计算中…";

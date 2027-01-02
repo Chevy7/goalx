@@ -16,6 +16,7 @@ import { submitBasketUnits } from "../../lib/basket-submit";
 import { type SlipForm, type SlipFormPlan, slipFormSummary } from "../../lib/combo-engine";
 import { invalidateLegQuoteQueries } from "../../lib/query-keys";
 import { eligible, selectionSnapshot } from "../../lib/selection-valuation";
+import { taxGroupForLegs } from "../../lib/tax-exposure";
 import { errorText, TABULAR_NUMS } from "../../lib/ui";
 import { createBet } from "./queries";
 
@@ -71,16 +72,29 @@ export function useHadBasket(now: number, fixtures: TodayFixture[], probabilityA
 			? {
 					ev: legEv(firstLeg),
 					odds: firstLeg.odds,
+					taxGroup: taxGroupForLegs([firstLeg]),
+					pHat: firstLeg.valuation?.p_hat ?? null,
+					sigmaP: firstLeg.valuation?.sigma_p ?? null,
 					note: "单关注额口径：每注独立（示例第一腿，第二腿同法各算各的）",
 				}
 			: multiLeg
 				? {
 						ev: null,
 						odds: combinedOdds,
+						taxGroup: taxGroupForLegs(legs),
+						pHat: null,
+						sigmaP: null,
 						note: "串关税后下界见整票核价",
 					}
 				: legs.length === 1 && legs[0] !== undefined
-					? { ev: legEv(legs[0]), odds: legs[0].odds, note: "单关税前下界" }
+					? {
+							ev: legEv(legs[0]),
+							odds: legs[0].odds,
+							taxGroup: taxGroupForLegs([legs[0]]),
+							pHat: legs[0].valuation?.p_hat ?? null,
+							sigmaP: legs[0].valuation?.sigma_p ?? null,
+							note: "单关税前下界",
+						}
 					: null;
 
 	const planTicketLegs =

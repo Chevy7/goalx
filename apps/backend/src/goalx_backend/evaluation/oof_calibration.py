@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -58,6 +58,7 @@ class CalibrationSample:
     classic_triple: tuple[float, float, float] | None = None
     overdispersed_triple: tuple[float, float, float] | None = None
     market_board: market_panel.MarketBoard | None = None
+    micro_sigma: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -280,6 +281,7 @@ def _rolling_folds(  # noqa: C901, PLR0915 - single forward-only fold audit loop
                     probability=p_c,
                     hit=vs.hit,
                     delta=vs.delta_log,
+                    micro_sigma=vs.micro_sigma,
                 )
             )
         folds.append(
@@ -350,6 +352,9 @@ def run_oof_calibration_pipeline(  # noqa: PLR0913 - explicit pipeline contract
         or s.policy != policy_version
         or not (0.0 < s.probability < 1.0)
         or not all(math.isfinite(x) for x in s.delta_log)
+        or isinstance(s.micro_sigma, bool)
+        or not math.isfinite(s.micro_sigma)
+        or s.micro_sigma < 0.0
         for s in samples
     ):
         raise ValueError("invalid calibration sample")
@@ -422,27 +427,7 @@ def run_oof_calibration_pipeline(  # noqa: PLR0913 - explicit pipeline contract
         version_prefix=version_prefix,
     )
     final_version = prelim.artifact_version
-    stamped_cells = {
-        b: calibrated.Cell(
-            version=final_version,
-            model=c.model,
-            policy=c.policy,
-            bucket=c.bucket,
-            available=c.available,
-            expires=c.expires,
-            floor=c.floor,
-            shocks=c.shocks,
-            validated=c.validated,
-            shrinkage_level=c.shrinkage_level,
-            source_bucket=c.source_bucket,
-            support_matches=c.support_matches,
-            support_weeks=c.support_weeks,
-            insufficient_support=c.insufficient_support,
-            calibration_slope=c.calibration_slope,
-            calibration_intercept=c.calibration_intercept,
-        )
-        for b, c in raw_cells.items()
-    }
+    stamped_cells = {b: replace(c, version=final_version) for b, c in raw_cells.items()}
     artifact = CalibrationArtifact.build(
         model_version=MODEL,
         policy_version=policy_version,
@@ -499,6 +484,7 @@ def _parse_calibration_sample(raw: Mapping[str, Any]) -> CalibrationSample:
         float(delta_raw[3]),
     )
     over_raw = raw.get("overdispersed_probability")
+    micro_sigma = _parse_sample_micro_sigma(raw)
     return CalibrationSample(
         trial=Trial(key=key, features_at=features_at, ready=ready),
         bucket=Bucket.from_dict(raw["bucket"]),
@@ -513,7 +499,38 @@ def _parse_calibration_sample(raw: Mapping[str, Any]) -> CalibrationSample:
         market_group=str(raw["market_group"]),
         delta_log=delta,
         overdispersed_probability=float(over_raw) if over_raw is not None else None,
+        micro_sigma=micro_sigma,
     )
+
+
+def _parse_nonneg_float(raw_val: object, *, label: str) -> float:
+    if isinstance(raw_val, bool) or not isinstance(raw_val, int | float):
+        raise ValueError(f"{label} must be a finite non-negative number")
+    val = float(raw_val)
+    if not math.isfinite(val) or val < 0.0:
+        raise ValueError(f"{label} must be a finite non-negative number")
+    return val
+
+
+def _parse_sample_micro_sigma(raw: Mapping[str, Any]) -> float:
+    micro_raw = raw.get("micro_sigma")
+    if micro_raw is not None:
+        return _parse_nonneg_float(micro_raw, label="sample.micro_sigma")
+    disp_raw = raw.get("cross_book_dispersion")
+    rmse_raw = raw.get("fit_rmse")
+    if disp_raw is None and rmse_raw is None:
+        return 0.0
+    disp = (
+        _parse_nonneg_float(disp_raw, label="sample.cross_book_dispersion")
+        if disp_raw is not None
+        else 0.0
+    )
+    rmse = (
+        _parse_nonneg_float(rmse_raw, label="sample.fit_rmse")
+        if rmse_raw is not None
+        else 0.0
+    )
+    return math.hypot(disp, rmse)
 
 
 def _resolve_design_and_sealed_start(
